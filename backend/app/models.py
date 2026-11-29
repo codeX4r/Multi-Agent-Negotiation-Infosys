@@ -195,8 +195,28 @@ class NegotiationContext(BaseModel):
     round_number: int
     max_rounds: int
     current_offer: Terms
+    offer_by: Optional[str] = None
     previous_offer: Optional[Terms] = None
     conversation_history: list[dict[str, Any]]
+
+
+class NegotiationState(BaseModel):
+    scenario: Literal["vendor", "job", "budget"]
+    round_number: int = 0
+    max_rounds: int = 12
+    turn_count: int = 0
+    turn_order: list[str] = Field(default_factory=list)
+    current_turn_index: int = 0
+    current_speaker_id: Optional[str] = None
+    offer_on_table: Optional[Terms] = None
+    offer_by: Optional[str] = None
+    approvals: list[str] = Field(default_factory=list)
+    last_offers: dict[str, Optional[Terms]] = Field(default_factory=dict)
+    stalled_rounds: int = 0
+    deadlock_after_stalled_rounds: int = 3
+    status: Literal["initialized", "running", "deal", "breakdown", "deadlock"] = "initialized"
+    outcome_reason: str = ""
+    transcript: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class Decision(BaseModel):

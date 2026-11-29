@@ -180,6 +180,10 @@ def generate_wording(
 
         result = _get_engine().reason_dict(request)
 
+        # In offline mode let the deterministic message formatter handle phrasing.
+        if result.get("source") == "offline":
+            return None
+
         # Only use the public message. Never replace evaluator decisions or offers.
         message = result.get("message")
         return message.strip() if isinstance(message, str) and message.strip() else None

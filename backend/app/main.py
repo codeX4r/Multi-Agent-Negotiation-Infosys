@@ -1,4 +1,4 @@
-﻿from typing import Literal, Optional
+from typing import Literal, Optional
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -140,6 +140,7 @@ class RunRequest(BaseModel):
     responder_personality: Personality | None = None
     max_rounds: int = Field(default=12, ge=1, le=100)
     config: NegotiationConfig | None = None
+    provider: Literal["auto", "gemini", "claude", "openai", "ollama", "offline"] = "auto"
 
     @model_validator(mode="after")
     def validate_config_scenario(self):
@@ -169,6 +170,7 @@ async def negotiate(req: RunRequest):
         req.responder_personality or default_responder,
         req.max_rounds,
         req.config,
+        provider=req.provider,
     )
 
 
