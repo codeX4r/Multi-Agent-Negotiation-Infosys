@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Optional, Protocol
 
 # Import the existing provider infrastructure
+import llm_wording_engine.llm_client as _llm_client_module
 from llm_wording_engine.llm_client import LLMClient, LLMError, make_client
 
 
@@ -116,6 +117,7 @@ def create_provider(config: Optional[ProviderConfig] = None) -> Optional[LLMProv
     if config is None:
         config = ProviderConfig()
 
+    _llm_client_module.load_dotenv()
     config = _resolve_env_vars(config)
 
     if config.provider.lower() == "offline":
@@ -123,11 +125,16 @@ def create_provider(config: Optional[ProviderConfig] = None) -> Optional[LLMProv
 
     try:
         # Use the existing make_client which handles provider selection and key validation
-        client = make_client(
-            provider=config.provider,
-            model=config.model,
-            temperature=config.temperature,
-        )
+        kwargs = {
+            "provider": config.provider,
+            "model": config.model,
+            "temperature": config.temperature,
+        }
+        if config.api_key:
+            kwargs["api_key"] = config.api_key
+        if config.base_url:
+            kwargs["base_url"] = config.base_url
+        client = make_client(**kwargs)
         if client is None:
             return None
         return _ProviderWrapper(client)

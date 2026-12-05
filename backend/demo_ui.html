@@ -323,11 +323,14 @@
     function formatTerms(terms, scenario) {
       const number = value => Number(value).toLocaleString('en-IN');
       if (scenario === 'vendor') {
+        const delivery = terms.delivery_days ?? terms.delivery ?? 0;
+        const warranty = terms.warranty_months ?? terms.warranty ?? 0;
+        const payment = terms.payment_days ?? terms.payment ?? 30;
         return [
           ['Price', `₹${number(terms.price)}`],
-          ['Delivery', `${number(terms.delivery)} days`],
-          ['Warranty', `${number(terms.warranty)} months`],
-          ['Payment', `Net-${number(terms.payment)}`]
+          ['Delivery', `${number(delivery)} days`],
+          ['Warranty', `${number(warranty)} months`],
+          ['Payment', `Net-${number(payment)}`]
         ];
       }
       if (scenario === 'job') {
@@ -392,6 +395,13 @@
             .join(' &nbsp;·&nbsp; ')}
         </div>` : '';
 
+      const analytics = data.analytics ? `
+        <div class="summary-terms">
+          ZOPA possible: <strong>${data.analytics.zopa?.deal_possible ? 'Yes' : 'No'}</strong>
+          &nbsp;·&nbsp; Avg overlap: <strong>${Math.round((data.analytics.zopa?.average_overlap_ratio ?? 0) * 100)}%</strong>
+          ${data.analytics.pareto ? `&nbsp;·&nbsp; Pareto efficiency: <strong>${Math.round((data.analytics.pareto.efficiency_score ?? 0) * 100)}%</strong> (${data.analytics.pareto.is_pareto_optimal ? 'Optimal' : 'Suboptimal'})` : ''}
+        </div>` : '';
+
       out.innerHTML = `
         <div class="panel transcript">
           <div class="transcript-top"><span>${escapeHtml(data.personalities ? Object.keys(data.personalities).join(' vs ') : 'Negotiation parties')}</span><span>${escapeHtml(data.rounds)} rounds · ${escapeHtml(data.scenario)}</span></div>
@@ -399,7 +409,9 @@
         </div>
         <div class="panel summary">
           <div class="summary-head"><h3>Final outcome · ${escapeHtml(data.rounds)} rounds</h3><span class="outcome ${outcome}">${outcome.toUpperCase()}</span></div>
+          <div class="summary-terms">${escapeHtml(data.outcome_reason)}</div>
           ${terms}
+          ${analytics}
           <div class="satisfaction">${scores}</div>
         </div>`;
     }
@@ -410,7 +422,7 @@
       roundTag.textContent = 'AGENTS ARE NEGOTIATING';
       out.innerHTML = '<div class="panel empty"><div class="empty-icon" aria-hidden="true">…</div><strong>Offers are on the table</strong>The agents are working toward an agreement.</div>';
       try {
-        const response = await fetch('http://localhost:8000/negotiate/run', {
+        const response = await fetch('/api/v1/negotiate/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -420,7 +432,7 @@
           })
         });
         const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || `Request failed (${response.status})`);
+        if (!response.ok) throw new Error(data.message || data.detail || `Request failed (${response.status})`);
         if (!Array.isArray(data.transcript) || !data.satisfaction) throw new Error('The backend response is missing negotiation results.');
         renderResult(data);
         roundTag.textContent = `${data.rounds} ROUNDS · ${String(data.outcome).toUpperCase()}`;

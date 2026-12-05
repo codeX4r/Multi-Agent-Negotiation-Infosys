@@ -39,6 +39,23 @@ WEIGHT_ALIASES = {
 }
 
 
+# Scenario bounds & steps so Annika's safety guardrails snap values cleanly.
+ISSUE_BOUNDS = {
+    "price": (900000, 1300000, 10000),
+    "delivery": (10, 45, 1),
+    "warranty": (6, 36, 6),
+    "payment": (0, 60, 15),
+    "salary": (12, 24, 0.5),
+    "bonus": (0, 3, 0.25),
+    "start": (2, 12, 1),
+    "remote": (0, 5, 1),
+    "eng": (8, 34, 1),
+    "mkt": (6, 30, 1),
+    "ops": (5, 28, 1),
+    "timeline": (3, 9, 1),
+}
+
+
 def _get_engine():
     global _ENGINE
     if _ENGINE is None:
@@ -46,7 +63,7 @@ def _get_engine():
     return _ENGINE
 
 
-def generate_wording(
+def generate_wording_result(
     agent: AgentProfile,
     scenario: str,
     decision: str,
@@ -57,8 +74,7 @@ def generate_wording(
     approved_terms=None,
     deal_reached: bool = False,
 ):
-    """Return an LLM-generated public message, or None if integration fails."""
-
+    """Return full WordingEngine metadata dict (message, source, provider, model), or None on failure."""
     try:
         issue_ids = {
             "vendor": ["price", "delivery", "warranty", "payment"],
@@ -80,6 +96,7 @@ def generate_wording(
             weight = agent.weights.get(
                 issue_id, agent.weights.get(weight_key, 1.0)
             )
+            min_val, max_val, step_val = ISSUE_BOUNDS[issue_id]
 
             issues.append(Issue(
                 id=issue_id,
@@ -88,6 +105,9 @@ def generate_wording(
                 limit=float(limit),
                 weight=float(weight),
                 unit=unit,
+                min=min_val,
+                max=max_val,
+                step=step_val,
             ))
 
         if not issues:
@@ -112,12 +132,14 @@ def generate_wording(
                 "deal_reached": item.get("deal_reached", False),
             })
 
-        # Include the opening offer in history for the first turn.
-        if decision == "open":
+        offer_dump = current_offer.model_dump(exclude_none=True) if current_offer else None
+
+        # Include the opening offer in history for the first turn when provided.
+        if decision == "open" and offer_dump is not None:
             history.append({
                 "speaker": agent.role,
                 "message": "Opening offer.",
-                "offer": current_offer.model_dump(exclude_none=True),
+                "offer": offer_dump,
                 "decision": "open",
                 "round": 0,
                 "deal_reached": False,
@@ -163,6 +185,9 @@ def generate_wording(
                         "limit": issue.limit,
                         "weight": issue.weight,
                         "unit": issue.unit,
+                        "min": issue.min,
+                        "max": issue.max,
+                        "step": issue.step,
                     }
                     for issue in issues
                 ],
@@ -171,10 +196,7 @@ def generate_wording(
             },
             "scenario": scenario,
             "history": history,
-            "offer_on_table": (
-                None if decision == "open"
-                else current_offer.model_dump(exclude_none=True)
-            ),
+            "offer_on_table": None if decision == "open" else offer_dump,
             "offer_by": agent.id if decision == "open" else offer_by,
             "round": round_number,
             "max_rounds": max_rounds,
@@ -183,11 +205,44 @@ def generate_wording(
         }
 
         result = _get_engine().reason_dict(request)
-
-        # Only use the public message. Never replace evaluator decisions or offers.
         message = result.get("message")
-        return message.strip() if isinstance(message, str) and message.strip() else None
+        cleaned = message.strip() if isinstance(message, str) and message.strip() else None
+        if cleaned is None:
+            return None
+        return {
+            "message": cleaned,
+            "source": "llm" if result.get("source") == "llm" else "fallback",
+            "provider": result.get("provider"),
+            "model": result.get("model"),
+            "guardrail_notes": result.get("guardrail_notes", []),
+        }
 
     except Exception as error:
         print(f"LLM wording integration failed: {error}")
         return None
+
+
+def generate_wording(
+    agent: AgentProfile,
+    scenario: str,
+    decision: str,
+    current_offer,
+    transcript: list,
+    round_number: int,
+    max_rounds: int,
+    approved_terms=None,
+    deal_reached: bool = False,
+):
+    """Return an LLM-generated public message, or None if integration fails."""
+    result = generate_wording_result(
+        agent=agent,
+        scenario=scenario,
+        decision=decision,
+        current_offer=current_offer,
+        transcript=transcript,
+        round_number=round_number,
+        max_rounds=max_rounds,
+        approved_terms=approved_terms,
+        deal_reached=deal_reached,
+    )
+    return result["message"] if result else None

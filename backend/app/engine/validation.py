@@ -6,10 +6,11 @@ Enforces business rules separately from LLM reasoning.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, List
+from typing import Any, Optional, List
 from math import isclose
 
-from app.models import Terms, NegotiationIssue, SumConstraint, NegotiationContext
+from app.engine.evaluation import first_issue_beyond_batna
+from app.models import AgentProfile, Terms, NegotiationIssue, SumConstraint, NegotiationContext
 from app.schemas.llm_negotiation import LLMAgentDecision
 
 
@@ -82,25 +83,126 @@ def validate_terms(
     return errors
 
 
+def _agent_allowed_range(
+    issue_id: str,
+    lo: float,
+    hi: float,
+    agent: Optional[AgentProfile],
+) -> tuple[float, float]:
+    if agent is None:
+        return lo, hi
+    field = ISSUE_TO_FIELD[issue_id]
+    target = getattr(agent.target, field)
+    walk_away = getattr(agent.batna, field)
+    if target is None or walk_away is None:
+        return lo, hi
+    if target > walk_away:
+        lo = max(lo, float(walk_away))
+    elif target < walk_away:
+        hi = min(hi, float(walk_away))
+    else:
+        lo = hi = float(walk_away)
+    return lo, hi
+
+
+def normalize_budget_terms(
+    raw_terms: dict[str, Any],
+    issues: Optional[List[NegotiationIssue]] = None,
+    constraint: Optional[SumConstraint] = None,
+    agent: Optional[AgentProfile] = None,
+) -> dict[str, Any]:
+    """Deterministically repair budget terms so eng + mkt + ops == total and all issues stay in range."""
+    terms = dict(raw_terms)
+    bounds = {
+        "eng": (8.0, 34.0, 1.0),
+        "mkt": (6.0, 30.0, 1.0),
+        "ops": (5.0, 28.0, 1.0),
+        "timeline": (3.0, 9.0, 1.0),
+    }
+    if issues:
+        for issue in issues:
+            bounds[issue.id] = (float(issue.min), float(issue.max), float(issue.step))
+
+    total = float(constraint.total) if constraint else 50.0
+    if terms.get("eng") is not None and terms.get("mkt") is not None:
+        eng_min, eng_max, eng_step = bounds["eng"]
+        mkt_min, mkt_max, mkt_step = bounds["mkt"]
+        ops_min, ops_max, _ = bounds["ops"]
+
+        eng_lo, eng_hi = _agent_allowed_range("eng", eng_min, eng_max, agent)
+        mkt_lo, mkt_hi = _agent_allowed_range("mkt", mkt_min, mkt_max, agent)
+        ops_lo, ops_hi = _agent_allowed_range("ops", ops_min, ops_max, agent)
+
+        eng_raw = max(eng_lo, min(eng_hi, float(terms["eng"])))
+        eng = int(round(eng_min + round((eng_raw - eng_min) / eng_step) * eng_step))
+        eng = max(int(eng_lo), min(int(eng_hi), eng))
+
+        eff_mkt_min = max(mkt_lo, total - ops_hi - eng)
+        eff_mkt_max = min(mkt_hi, total - ops_lo - eng)
+        if eff_mkt_min <= eff_mkt_max:
+            mkt_raw = max(eff_mkt_min, min(eff_mkt_max, float(terms["mkt"])))
+            mkt = int(round(mkt_min + round((mkt_raw - mkt_min) / mkt_step) * mkt_step))
+            mkt = max(int(eff_mkt_min), min(int(eff_mkt_max), mkt))
+        else:
+            # Adjust eng as well so mkt and ops both fit inside their allowed bounds
+            mkt = int(round(max(mkt_lo, min(mkt_hi, float(terms["mkt"])))))
+            target_ops = int(round(max(ops_lo, min(ops_hi, total - eng - mkt))))
+            delta = (total - target_ops) - (eng + mkt)
+            adjustable = sorted(
+                [("eng", eng_lo, eng_hi), ("mkt", mkt_lo, mkt_hi)],
+                key=lambda item: agent.weights.get(item[0], 0.25) if agent else 0.25,
+            )
+            vals = {"eng": eng, "mkt": mkt}
+            for iid, lo, hi in adjustable:
+                if delta == 0:
+                    break
+                cur = vals[iid]
+                nxt = int(round(max(lo, min(hi, cur + delta))))
+                delta -= (nxt - cur)
+                vals[iid] = nxt
+            eng, mkt = vals["eng"], vals["mkt"]
+
+        terms["eng"] = eng
+        terms["mkt"] = mkt
+        terms["ops"] = int(round(total - eng - mkt))
+
+    if terms.get("timeline") is not None:
+        tl_min, tl_max, _ = bounds["timeline"]
+        tl_lo, tl_hi = _agent_allowed_range("timeline", tl_min, tl_max, agent)
+        terms["timeline"] = int(round(max(tl_lo, min(tl_hi, float(terms["timeline"])))))
+
+    return terms
+
+
 def validate_decision(
     decision: LLMAgentDecision,
     context: NegotiationContext,
     issues: List[NegotiationIssue],
-    constraint: Optional[SumConstraint]
+    constraint: Optional[SumConstraint],
+    agent: Optional[AgentProfile] = None,
 ) -> ValidationResult:
-    """Validate an LLM agent decision against business rules."""
+    """Validate an LLM agent decision against business rules and optional agent BATNA."""
     errors = []
 
     # Validate proposed terms if present
     if decision.proposed_terms is not None:
         errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
+        if agent is not None and decision.action in ("open", "counter"):
+            beyond_idx = first_issue_beyond_batna(agent, decision.proposed_terms, issues)
+            if beyond_idx is not None:
+                bad_issue = issues[beyond_idx]
+                field = ISSUE_TO_FIELD[bad_issue.id]
+                errors.append(
+                    f"Proposed {bad_issue.id} ({getattr(decision.proposed_terms, field)}) "
+                    f"crosses walk-away limit ({getattr(agent.batna, field)})"
+                )
 
     # Action-specific validation
     if decision.action == "accept":
         if decision.proposed_terms is not None:
             errors.append("accept action must not include proposed_terms")
 
-        # Accept must match current offer exactly
+        # Accept must match current offer and stay within agent BATNA
         if context.current_offer is not None:
             current = context.current_offer
             proposed = decision.proposed_terms
@@ -115,6 +217,15 @@ def validate_decision(
                             f"accept proposed_terms {issue.id} ({getattr(proposed, field)}) "
                             f"does not match current offer ({getattr(current, field)})"
                         )
+            if agent is not None:
+                beyond_idx = first_issue_beyond_batna(agent, current, issues)
+                if beyond_idx is not None:
+                    bad_issue = issues[beyond_idx]
+                    field = ISSUE_TO_FIELD[bad_issue.id]
+                    errors.append(
+                        f"Cannot accept offer: {bad_issue.id} ({getattr(current, field)}) "
+                        f"crosses walk-away limit ({getattr(agent.batna, field)})"
+                    )
 
     elif decision.action == "reject":
         if decision.proposed_terms is not None:
@@ -133,4 +244,4 @@ def validate_decision(
     return ValidationResult(is_valid=len(errors) == 0, errors=errors)
 
 
-__all__ = ["ValidationResult", "validate_terms", "validate_decision"]
+__all__ = ["ValidationResult", "normalize_budget_terms", "validate_terms", "validate_decision"]

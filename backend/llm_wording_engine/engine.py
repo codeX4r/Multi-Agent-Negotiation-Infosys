@@ -117,9 +117,9 @@ class WordingEngine:
         offer = data.get("offer") if isinstance(data.get("offer"), dict) else None
         if decision == "accept":
             offer = None
-        elif decision == "counter" and not offer:
+        elif decision in ("open", "counter") and not offer:
             offer = fallback_offer(a, req.round, req.max_rounds, own_last)
-            notes.append("model gave no terms for its counter; generated terms from the concession schedule")
+            notes.append(f"model gave no terms for its {decision}; generated terms from the concession schedule")
         if offer:
             offer, n = check_offer(a, offer, reference=req.offer_on_table or own_last)
             notes += n
