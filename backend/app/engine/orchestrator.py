@@ -6,6 +6,7 @@ Replaces the deterministic rule-based engine with LLM-powered agents.
 from __future__ import annotations
 from app.engine import llm_provider
 from app.engine.analytics import analyze_zopa, pareto_efficiency
+from app.engine.deadlock import DeadlockDetector
 import logging
 from typing import Optional
 
@@ -105,7 +106,11 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
     approvals = set()  # Parties who accepted the CURRENT offer
     transcript = []
     seen_offers = set()
-    stalled_rounds = 0
+    detector = DeadlockDetector(
+        threshold=config.deadlock_after_stalled_rounds,
+        autonomy=config.orchestrator_autonomy,
+    )
+    last_proposer_id: Optional[str] = None
     counter_index = 0
     outcome = "deadlock"
     outcome_reason = f"No agreement was reached within {config.rounds_limit} rounds."
@@ -138,6 +143,7 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
         opening_reasoning = f"Opening with {opener_profile.role}'s target terms."
 
     last_offer_by_party[opener_id] = on_table
+    last_proposer_id = opener_id
     approvals = {opener_id}  # Opener implicitly accepts their own offer
     counter_index += 1
 
@@ -292,6 +298,7 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
                 # New counteroffer: reset approvals (only countering party "accepts" their own offer)
                 approvals = {speaker_id}
                 on_table = next_offer
+                last_proposer_id = speaker_id
                 counter_index += 1
 
                 offer_key = tuple(sorted(next_offer.model_dump(exclude_none=True).items()))
@@ -320,13 +327,43 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
         if ended:
             break
 
-        # Track stalled rounds for deadlock detection
-        stalled_rounds = 0 if round_had_new_offer else stalled_rounds + 1
-        if stalled_rounds >= config.deadlock_after_stalled_rounds:
-            outcome_reason = (
-                f"No new offer appeared for {stalled_rounds} consecutive rounds; "
-                "the configured deadlock limit was reached."
+        # Deadlock detection & mediator resolution
+        waiting_agents = [
+            agent_profiles[p.id] for p in config.parties if p.id != last_proposer_id
+        ]
+        margin = detector.compute_margin(waiting_agents, on_table, issues)
+        detector.record_round(round_no, config.rounds_limit, round_had_new_offer, margin)
+
+        if detector.should_trigger():
+            last_offers = [o for o in last_offer_by_party.values() if o is not None]
+            res_action, compromise, res_reason = detector.resolve(
+                round_no, last_offers, issues, config.constraint, seen_offers
             )
+            if res_action == "mediate" and compromise is not None:
+                on_table = compromise
+                approvals = set()
+                last_proposer_id = "mediator"
+                offer_key = tuple(sorted(compromise.model_dump(exclude_none=True).items()))
+                seen_offers.add(offer_key)
+                avg_util = round(
+                    sum(utility(a, compromise, issues) for a in agent_profiles.values())
+                    / max(1, len(agent_profiles)),
+                    3,
+                )
+                transcript.append({
+                    "round": round_no,
+                    "speaker": "Mediator",
+                    "speaker_id": "mediator",
+                    "decision": "counter",
+                    "utility": avg_util,
+                    "message": f"Mediator intervention: {res_reason}",
+                    "offer": compromise.model_dump(exclude_none=True),
+                    "reasoning": res_reason,
+                    "deal_reached": False,
+                })
+                continue
+            outcome = "deadlock"
+            outcome_reason = res_reason
             break
 
     # Build final response
@@ -363,6 +400,7 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
         "analytics": {
             "zopa": zopa_report,
             "pareto": pareto_report,
+            "deadlock": detector.summary(),
         },
     }
 
