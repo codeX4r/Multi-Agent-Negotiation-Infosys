@@ -88,7 +88,7 @@ export function OutcomeScreen() {
           </div>
         </div>
 
-        <div className="grid g4" style={{ marginTop: 14 }}>
+        <div className="grid g5" style={{ marginTop: 14 }}>
           <Card>
             <span className={`pill ${report.deal ? 'live' : 'bad'}`}>RESULT</span>
             <div className="kpi">{report.deal ? 'Agreement' : 'Breakdown'}</div>
@@ -109,6 +109,20 @@ export function OutcomeScreen() {
             <div className="kpi">{report.fairness}</div>
             <p className="mini">{report.fairnessGap} pt gap best to worst</p>
           </Card>
+          {report.pareto && (
+            <Card>
+              <span className={`pill ${report.pareto.is_pareto_optimal ? 'live' : 'warn'}`}>
+                {report.pareto.is_pareto_optimal ? 'PARETO OPTIMAL' : 'SUBOPTIMAL'}
+              </span>
+              <div className="kpi">{(report.pareto.efficiency_score * 100).toFixed(0)}%</div>
+              <p className="mini">
+                Joint: {report.pareto.agreement_joint_utility.toFixed(2)} / {report.pareto.best_feasible_joint_utility.toFixed(2)}
+                {report.pareto.value_left_on_table > 0 && (
+                  <span style={{ color: 'var(--amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
+                )}
+              </p>
+            </Card>
+          )}
         </div>
 
         <div className="grid g2" style={{ marginTop: 14 }}>
@@ -242,6 +256,15 @@ interface Report {
   risk: number[];
   fairness: string;
   fairnessGap: number;
+  // Pareto efficiency
+  pareto?: {
+    is_pareto_optimal: boolean;
+    efficiency_score: number;
+    agreement_joint_utility: number;
+    best_feasible_joint_utility: number;
+    value_left_on_table: number;
+    party_utilities: Record<string, number>;
+  };
 }
 
 function generateReport(): Report | null {
@@ -337,6 +360,49 @@ function generateReport(): Report | null {
   const fairnessGap = per.length ? Math.max(...per.map((p: any) => p.sat)) - Math.min(...per.map((p: any) => p.sat)) : 0;
   const fairness = fairnessGap <= 15 ? 'Balanced' : fairnessGap <= 30 ? 'Uneven' : 'Lopsided';
 
+  // Pareto Efficiency Computation
+  let pareto: Report['pareto'] = undefined;
+  if (deal && engineState.table) {
+    // Compute Pareto efficiency for the final deal
+    const finalTerms = engineState.table.x;
+    const partyUtilities: Record<string, number> = {};
+    let agreementJointUtility = 0;
+
+    for (const agent of engineState.agents) {
+      const u = calculateUtility(agent, finalTerms, scenario);
+      partyUtilities[agent.id] = u;
+      agreementJointUtility += u;
+    }
+
+    // Find best feasible joint utility by checking all offers
+    let bestFeasibleJointUtility = 0;
+    const allOffers = [...engineState.offers];
+    if (engineState.table) allOffers.push(engineState.table);
+
+    for (const offer of allOffers) {
+      let sumU = 0;
+      for (const agent of engineState.agents) {
+        sumU += calculateUtility(agent, offer.x, scenario);
+      }
+      if (sumU > bestFeasibleJointUtility) {
+        bestFeasibleJointUtility = sumU;
+      }
+    }
+
+    const valueLeftOnTable = bestFeasibleJointUtility - agreementJointUtility;
+    const isParetoOptimal = valueLeftOnTable < 0.02; // Small threshold for numerical precision
+    const efficiencyScore = bestFeasibleJointUtility > 0 ? agreementJointUtility / bestFeasibleJointUtility : 0;
+
+    pareto = {
+      is_pareto_optimal: isParetoOptimal,
+      efficiency_score: Math.max(0, Math.min(1, efficiencyScore)),
+      agreement_joint_utility: Math.round(agreementJointUtility * 100) / 100,
+      best_feasible_joint_utility: Math.round(bestFeasibleJointUtility * 100) / 100,
+      value_left_on_table: Math.round(valueLeftOnTable * 100) / 100,
+      party_utilities: partyUtilities,
+    };
+  }
+
   return {
     deal,
     reason: engineState.endReason,
@@ -354,6 +420,7 @@ function generateReport(): Report | null {
     risk: engineState.deadlock.riskHist,
     fairness,
     fairnessGap,
+    pareto,
   };
 }
 

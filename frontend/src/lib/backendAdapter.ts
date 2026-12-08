@@ -280,6 +280,8 @@ export interface BackendArenaUpdate {
   analytics?: BackendAnalytics | null;
 }
 
+// API URL configuration - supports NEXT_PUBLIC_API_URL or NEXT_PUBLIC_API_BASE_URL
+// Defaults to localhost:8000 for development, should be set in production
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
