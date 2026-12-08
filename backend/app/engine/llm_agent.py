@@ -183,7 +183,16 @@ class LLMAgent:
         self.provider = provider
         self.max_retries = max_retries
         self._scenario_issues = _get_issues_for_scenario(config.target.__class__.__name__.lower() if hasattr(config.target, '__class__') else "vendor")
-        # We'll get the actual issues from context when needed
+        # Token tracking - accumulate across retries
+        self._total_input_tokens = 0
+        self._total_output_tokens = 0
+
+    def get_token_usage(self) -> dict:
+        """Return accumulated token usage for this agent."""
+        return {
+            "input": self._total_input_tokens,
+            "output": self._total_output_tokens
+        }
 
     def _build_prompt(self, context: NegotiationContext) -> tuple[str, str]:
         """Build system and user prompts with all negotiation context."""
@@ -359,7 +368,12 @@ Make your decision now. Return ONLY the JSON object."""
         last_exception = None
         for attempt in range(self.max_retries):
             try:
-                raw = self.provider.complete(system_prompt, user_prompt)
+                # Use complete_with_tokens to track token usage
+                raw, input_tokens, output_tokens = self.provider.complete_with_tokens(system_prompt, user_prompt)
+                # Accumulate token usage (include retry tokens)
+                self._total_input_tokens += input_tokens
+                self._total_output_tokens += output_tokens
+
                 is_last_attempt = attempt == self.max_retries - 1
                 decision = self._parse_response(
                     raw,
@@ -378,6 +392,10 @@ Make your decision now. Return ONLY the JSON object."""
 
             except Exception as e:
                 last_exception = e
+                # Try to get token usage from provider even on error
+                token_usage = self.provider.get_token_usage()
+                self._total_input_tokens += token_usage.get("input", 0)
+                self._total_output_tokens += token_usage.get("output", 0)
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
                 logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
 

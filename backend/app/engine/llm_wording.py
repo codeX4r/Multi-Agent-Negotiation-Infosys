@@ -186,7 +186,15 @@ def generate_wording(
 
         # Only use the public message. Never replace evaluator decisions or offers.
         message = result.get("message")
-        return message.strip() if isinstance(message, str) and message.strip() else None
+
+        # Extract token usage if available
+        token_usage = result.get("token_usage")
+
+        # Return both message and token usage
+        return {
+            "message": message.strip() if isinstance(message, str) and message.strip() else None,
+            "token_usage": token_usage
+        }
 
     except Exception as error:
         print(f"LLM wording integration failed: {error}")

@@ -110,6 +110,17 @@ class WordingRequest:
 
 
 @dataclass
+class TokenUsage:
+    """Token usage for a single LLM call."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class WordingResult:
     agent_id: str
     decision: str
@@ -124,6 +135,10 @@ class WordingResult:
     utility_of_offer: Optional[float] = None
     guardrail_notes: List[str] = field(default_factory=list)
     latency_ms: int = 0
+    token_usage: Optional[TokenUsage] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        if self.token_usage:
+            d["token_usage"] = self.token_usage.to_dict()
+        return d

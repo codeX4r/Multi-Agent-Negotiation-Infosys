@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 
 class LLMError(RuntimeError):
@@ -83,6 +83,16 @@ def _get(url: str, headers: Optional[dict] = None, timeout: int = 30) -> dict:
         raise LLMError(f"network error: {e}")
 
 
+from dataclasses import dataclass
+
+@dataclass
+class LLMResponse:
+    """Response from an LLM call including the text and token usage."""
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class LLMClient:
     provider = "base"
 
@@ -90,7 +100,7 @@ class LLMClient:
         self.model = model or ""
         self.temperature = temperature
 
-    def complete(self, system: str, user: str) -> str:  # pragma: no cover - interface
+    def complete(self, system: str, user: str) -> LLMResponse:  # pragma: no cover - interface
         raise NotImplementedError
 
 
@@ -175,7 +185,14 @@ class GeminiClient(LLMClient):
                 raise
         try:
             parts = r["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+            # Extract token usage from Gemini response
+            usage = r.get("usageMetadata", {})
+            input_tokens = usage.get("promptTokenCount", 0)
+            output_tokens = usage.get("candidatesTokenCount", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected Gemini response: {json.dumps(r)[:300]}")
 
@@ -195,7 +212,14 @@ class ClaudeClient(LLMClient):
                    "messages": [{"role": "user", "content": user}]},
                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
         try:
-            return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+            text = "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+
+            # Extract token usage from Anthropic response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("input_tokens", 0)
+            output_tokens = usage.get("output_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, TypeError):
             raise LLMError(f"unexpected Claude response: {json.dumps(r)[:300]}")
 
@@ -215,7 +239,14 @@ class OpenAIClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {"Authorization": f"Bearer {self.key}"})
         try:
-            return r["choices"][0]["message"]["content"]
+            text = r["choices"][0]["message"]["content"]
+
+            # Extract token usage from OpenAI response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("prompt_tokens", 0)
+            output_tokens = usage.get("completion_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected OpenAI response: {json.dumps(r)[:300]}")
 
@@ -233,7 +264,14 @@ class OllamaClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {}, timeout=180, attempts=2)
         try:
-            return r["message"]["content"]
+            text = r["message"]["content"]
+
+            # Extract token usage from Ollama response
+            # Ollama returns usage in prompt_eval_count and eval_count
+            input_tokens = r.get("prompt_eval_count", 0)
+            output_tokens = r.get("eval_count", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except KeyError:
             raise LLMError(f"unexpected Ollama response: {json.dumps(r)[:300]}")
 
@@ -242,7 +280,7 @@ class ScriptedClient(LLMClient):
     """Returns pre-written replies in order. Used by the tests; not a model."""
     provider = "scripted"
 
-    def __init__(self, replies: List[str]):
+    def __init__(self, replies: List[Union[str, LLMResponse]]):
         super().__init__("scripted")
         self.replies = list(replies)
         self.calls: List[tuple] = []
@@ -254,7 +292,9 @@ class ScriptedClient(LLMClient):
         r = self.replies.pop(0)
         if isinstance(r, Exception):
             raise r
-        return r
+        if isinstance(r, LLMResponse):
+            return r
+        return LLMResponse(text=r)
 
 
 PROVIDERS = {"gemini": GeminiClient, "claude": ClaudeClient, "openai": OpenAIClient, "ollama": OllamaClient}

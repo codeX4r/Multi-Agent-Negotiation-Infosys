@@ -46,6 +46,11 @@ export interface WordingResponse {
   source: 'llm' | 'fallback';
   provider: string | null;
   model: string | null;
+  token_usage?: {
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+  };
 }
 
 // Frontend UI scenario IDs (for display)
@@ -149,6 +154,8 @@ interface BackendRunResponse {
   }>;
   transcript: BackendTranscriptEntry[];
   analytics?: BackendAnalytics | null;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
 }
 
 export interface BackendScenarioConfig {
@@ -365,7 +372,10 @@ function isBackendResponse(
       typeof entry.message === 'string' &&
       typeof entry.reasoning === 'string' &&
       (entry.offer === null || isBackendTerms(entry.offer, expectedScenario)),
-    );
+    ) &&
+    // Token usage fields are optional but must be non-negative integers if present
+    (value.total_input_tokens === undefined || isNonNegativeInteger(value.total_input_tokens)) &&
+    (value.total_output_tokens === undefined || isNonNegativeInteger(value.total_output_tokens));
 }
 
 function toBackendPersonality(personality: Agent['personality']): BackendPersonality {

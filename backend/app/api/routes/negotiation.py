@@ -112,7 +112,7 @@ async def get_wording(req: WordingRequest):
     agent = AgentProfile(**agent_data)
 
     # Generate wording using the adapter
-    message = generate_wording(
+    result = generate_wording(
         agent=agent,
         scenario=req.scenario,
         decision=req.decision,
@@ -128,9 +128,13 @@ async def get_wording(req: WordingRequest):
     from app.engine.llm_wording import _get_engine
     engine = _get_engine()
 
+    # Import TokenUsage schema
+    from app.schemas.negotiation import TokenUsage
+
     return WordingResponse(
-        message=message,
+        message=result["message"],
         source="llm" if engine.client else "fallback",
         provider=engine.provider if engine.client else None,
         model=engine.model if engine.client else None,
+        token_usage=TokenUsage(**result["token_usage"]) if result.get("token_usage") else None,
     )

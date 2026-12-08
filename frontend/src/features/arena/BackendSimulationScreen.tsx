@@ -1,7 +1,7 @@
 "use client";
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Play } from "lucide-react";
+import { ArrowLeft, Play, MessageSquare } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { useConfigStore } from "@/stores/config-store";
@@ -154,6 +154,8 @@ export function BackendSimulationScreen() {
                 personality: party.personality,
                 skill: party.skill,
               })),
+              total_input_tokens: response.total_input_tokens,
+              total_output_tokens: response.total_output_tokens,
             });
           } catch {
             // Don't fail the UI if saving fails
@@ -221,6 +223,22 @@ export function BackendSimulationScreen() {
                 </div>
               ) : <p className="mini">No agreement was reached.</p>}
             </Card>
+            {result.total_input_tokens !== undefined && result.total_output_tokens !== undefined && (
+              <Card className="backend-summary-card">
+                <span className="pill info">LLM TOKENS</span>
+                <div className="backend-term-list">
+                  <div className="metricline">
+                    <span>Input</span><strong>{result.total_input_tokens?.toLocaleString()}</strong>
+                  </div>
+                  <div className="metricline">
+                    <span>Output</span><strong>{result.total_output_tokens?.toLocaleString()}</strong>
+                  </div>
+                  <div className="metricline">
+                    <span>Total</span><strong>{(result.total_input_tokens + result.total_output_tokens)?.toLocaleString()}</strong>
+                  </div>
+                </div>
+              </Card>
+            )}
           </div>
 
           <Card className="backend-satisfaction-card">

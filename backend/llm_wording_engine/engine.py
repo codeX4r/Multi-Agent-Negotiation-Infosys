@@ -11,14 +11,17 @@ something unusable, an offline writer takes over so a session never stalls.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any, Dict, List, Optional
 
 from . import prompts
-from .llm_client import LLMClient, LLMError, make_client
+from .llm_client import LLMClient, LLMError, LLMResponse, make_client
 from .safety import check_decision, check_offer, fallback_offer, utility
-from .schema import AgentProfile, WordingRequest, WordingResult
+from .schema import AgentProfile, TokenUsage, WordingRequest, WordingResult
+
+logger = logging.getLogger(__name__)
 
 # Counter line variants for offline mode (same as app/engine/messages.py)
 COUNTER_LINES = {
@@ -95,11 +98,30 @@ class WordingEngine:
         notes: List[str] = []
         source = "llm" if self.client else "offline"
         data: Dict[str, Any]
+        token_usage: Optional[TokenUsage] = None
 
         if self.client:
             try:
-                raw = self.client.complete(prompts.system_prompt(a, req.scenario), prompts.user_prompt(req))
-                data = parse_json(raw)
+                response: LLMResponse = self.client.complete(prompts.system_prompt(a, req.scenario), prompts.user_prompt(req))
+                data = parse_json(response.text)
+
+                # Capture token usage from the LLM response (always for LLM source)
+                token_usage = TokenUsage(
+                    input_tokens=response.input_tokens,
+                    output_tokens=response.output_tokens,
+                    total_tokens=response.input_tokens + response.output_tokens
+                )
+
+                # Log token usage to console after every conversation
+                if response.input_tokens or response.output_tokens:
+                    total = response.input_tokens + response.output_tokens
+                    logger.info(
+                        f"LLM Token Usage - Provider: {self.provider}, "
+                        f"Model: {self.model}, "
+                        f"Input: {response.input_tokens} tokens, "
+                        f"Output: {response.output_tokens} tokens, "
+                        f"Total: {total} tokens"
+                    )
             except (LLMError, ValueError, json.JSONDecodeError) as e:
                 notes.append(f"model output unusable ({str(e)[:120]}); offline writer used")
                 data, source = self._offline(req), "fallback"
@@ -155,7 +177,8 @@ class WordingEngine:
             agent_id=a.id, decision=decision, reasoning=reasoning, message=message, offer=offer, tone=tone,
             source=source, provider=self.provider, model=self.model,
             utility_of_table=utility(a, req.offer_on_table), utility_of_offer=utility(a, offer),
-            guardrail_notes=notes, latency_ms=int((time.time() - t0) * 1000))
+            guardrail_notes=notes, latency_ms=int((time.time() - t0) * 1000),
+            token_usage=token_usage)
 
     def reason_dict(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Same as reason() but dict in, dict out: handy for an HTTP endpoint."""

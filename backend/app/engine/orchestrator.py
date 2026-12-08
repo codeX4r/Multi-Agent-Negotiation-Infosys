@@ -9,7 +9,8 @@ import logging
 from typing import Optional
 
 from app.engine.llm_agent import LLMAgent
-from app.engine.llm_provider import create_provider
+from app.schemas.llm_negotiation import LLMAgentDecision, Concession
+from app.engine.llm_provider import create_provider, LLMProvider
 from app.engine.validation import validate_decision
 from app.models import (
     NegotiationConfig,
@@ -67,6 +68,10 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
 
     if provider is None:
         raise RuntimeError("No LLM provider configured. Set LLM_PROVIDER and API key.")
+
+    # Track total token usage across all LLM calls
+    total_input_tokens = 0
+    total_output_tokens = 0
 
     # Convert NegotiationParty to AgentProfile for utility calculations
     agent_profiles = {}
@@ -298,6 +303,12 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
         if outcome == "deal" and on_table is not None
         else None
     )
+    # Calculate total token usage from all agents
+    for agent in llm_agents.values():
+        usage = agent.get_token_usage()
+        total_input_tokens += usage.get("input", 0)
+        total_output_tokens += usage.get("output", 0)
+
     return {
         "scenario": scenario,
         "personalities": {party.role: party.personality for party in config.parties},
@@ -323,6 +334,8 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
             "zopa": zopa_report,
             "pareto": pareto_report,
         },
+        "total_input_tokens": total_input_tokens,
+        "total_output_tokens": total_output_tokens,
     }
 
 
