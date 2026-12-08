@@ -66,6 +66,7 @@ export function useSimulation() {
     useShallow((s) => ({
       setEngineState: s.setEngineState,
       setBackendAnalytics: s.setBackendAnalytics,
+      setTokenUsage: s.setTokenUsage,
       setTranscript: s.setTranscript,
       appendTranscript: s.appendTranscript,
       setTableOffer: s.setTableOffer,
@@ -451,6 +452,15 @@ export function useSimulation() {
       // Play back the transcript progressively
       const update = adaptBackendResult(backendResult, state, engineConfig.agents);
       session.setBackendAnalytics(update.analytics ?? null);
+      // Store token usage from the backend response
+      if (update.totalInputTokens !== undefined && update.totalOutputTokens !== undefined) {
+        session.setTokenUsage({
+          input: update.totalInputTokens,
+          output: update.totalOutputTokens,
+        });
+      } else {
+        session.setTokenUsage(null);
+      }
       // Base state carries the UI scenario id; getScenario needs the canonical id
       update.state.scenario = backendScenario;
       await playBackendTranscript(

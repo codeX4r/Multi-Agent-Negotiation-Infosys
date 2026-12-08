@@ -285,6 +285,8 @@ export interface BackendArenaUpdate {
   transcript: TranscriptEntry[];
   tableOffer: Offer | null;
   analytics?: BackendAnalytics | null;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
 }
 
 // API URL configuration - supports NEXT_PUBLIC_API_URL or NEXT_PUBLIC_API_BASE_URL
@@ -714,7 +716,14 @@ export function adaptBackendResult(
     backendOutcome: result.outcome,
   };
 
-  return { state, transcript, tableOffer, analytics: result.analytics ?? null };
+  return {
+    state,
+    transcript,
+    tableOffer,
+    analytics: result.analytics ?? null,
+    totalInputTokens: result.total_input_tokens,
+    totalOutputTokens: result.total_output_tokens,
+  };
 }
 
 // ─── LLM Wording API ───
