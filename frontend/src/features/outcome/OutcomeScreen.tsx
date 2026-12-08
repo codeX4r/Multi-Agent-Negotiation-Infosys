@@ -16,7 +16,7 @@ import type { Agent, Scenario, SimulationState } from '@/engine/types';
 
 export function OutcomeScreen() {
   const { setScreen, go } = useUIStore();
-  const { engineState, transcript, backendAnalytics } = useSessionStore();
+  const { engineState, transcript, backendAnalytics, tokenUsage } = useSessionStore();
   const { draft, buildEngineConfig, getResolvedScenario } = useConfigStore();
 
   const scenario = engineState ? getResolvedScenario(engineState.scenario) : null;
@@ -228,9 +228,20 @@ export function OutcomeScreen() {
       </div>
       {backendAnalytics && (
           <div style={{ marginTop: 14 }}>
-            <AnalyticsSummaryCard analytics={backendAnalytics} />
+            <AnalyticsSummaryCard analytics={backendAnalytics} tokenUsage={tokenUsage} />
           </div>
         )}
+      {tokenUsage && !backendAnalytics && (
+        <Card style={{ marginTop: 14 }}>
+          <div className="metricline">
+            <span>LLM Tokens</span>
+            <strong>
+              {tokenUsage.input.toLocaleString()} in / {tokenUsage.output.toLocaleString()} out
+              {' '}({(tokenUsage.input + tokenUsage.output).toLocaleString()} total)
+            </strong>
+          </div>
+        </Card>
+      )}
     </section>
   );
 }
