@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnalyticsSummaryCard } from '@/features/arena/AnalyticsSummaryCard';
 import {
   ArrowLeft, ArrowRight, CheckCircle, XCircle,
-  TrendingUp, Download, RotateCcw, BarChart2, Plus
+  TrendingUp, Download, RotateCcw, BarChart2, Plus,
+  FileText, FileJson, Table, ChevronDown, Loader2
 } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -13,6 +14,14 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { getScenario, PERSONALITIES, CLIMATES, BACKDROPS, AUTONOMY, SEAT_COLORS, fmtVal } from '@/engine/scenarios';
 import type { Agent, Scenario, SimulationState } from '@/engine/types';
+import {
+  buildExportData,
+  downloadJsonExport,
+  downloadCsvExport,
+  downloadPdfExport,
+  type ExportOptions,
+  type ExportFormat,
+} from '@/lib/export';
 
 export function OutcomeScreen() {
   const { setScreen, go } = useUIStore();
@@ -49,9 +58,56 @@ export function OutcomeScreen() {
     useUIStore.getState().setScreen('replay');
   };
 
-  const handleExport = () => {
-    // Export functionality
-    exportReport();
+  // Export state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportLoading, setExportLoading] = useState<ExportFormat | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExport = (format: ExportFormat) => {
+    setExportOpen(false);
+    setExportLoading(format);
+    setExportError(null);
+
+    if (!engineState || !scenario || !config) {
+      setExportError('No negotiation data available for export');
+      setExportLoading(null);
+      return;
+    }
+
+    try {
+      // Build export data
+      const exportData = buildExportData(
+        engineState,
+        scenario,
+        config,
+        backendAnalytics,
+        tokenUsage
+      );
+
+      const options: ExportOptions = {
+        format,
+        includeTranscript: true,
+        includeOffers: true,
+        includeAnalytics: true,
+        includeTokenUsage: true,
+      };
+
+      switch (format) {
+        case 'pdf':
+          downloadPdfExport(exportData, options);
+          break;
+        case 'json':
+          downloadJsonExport(exportData, options);
+          break;
+        case 'csv':
+          downloadCsvExport(exportData);
+          break;
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExportLoading(null);
+    }
   };
 
   if (!engineState || !scenario || !report) {
@@ -79,9 +135,68 @@ export function OutcomeScreen() {
             <Button className="primary" onClick={handleOpenReplay}>
               <RotateCcw size={16} /> Open Replay Lab
             </Button>
-            <Button onClick={handleExport}>
-              <Download size={16} /> Export
-            </Button>
+
+            {/* Export Dropdown */}
+            <div className="dropdown">
+              <Button
+                onClick={() => setExportOpen(!exportOpen)}
+                disabled={exportLoading !== null}
+              >
+                <Download size={16} />
+                {exportLoading ? (
+                  <Loader2 size={16} className="spin" />
+                ) : (
+                  <>
+                    Export
+                    <ChevronDown size={12} style={{ marginLeft: 4 }} />
+                  </>
+                )}
+              </Button>
+
+              {exportOpen && (
+                <div className="dropdown-menu" role="menu">
+                  <div className="dropdown-header">
+                    <FileText size={14} /> Export Report
+                  </div>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('pdf')}
+                    disabled={exportLoading !== null}
+                  >
+                    <FileText size={14} />
+                    <span>Download PDF Report</span>
+                    <span className="dropdown-desc">Professional formatted report</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('json')}
+                    disabled={exportLoading !== null}
+                  >
+                    <FileJson size={14} />
+                    <span>Download JSON Data</span>
+                    <span className="dropdown-desc">Complete structured data</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('csv')}
+                    disabled={exportLoading !== null}
+                  >
+                    <Table size={14} />
+                    <span>Download CSV Transcript</span>
+                    <span className="dropdown-desc">Spreadsheet-compatible</span>
+                  </button>
+                  {exportError && (
+                    <div className="dropdown-error" role="alert">
+                      {exportError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <Button className="ghost" onClick={handleNewSession}>
               <Plus size={16} /> New session
             </Button>
@@ -232,7 +347,7 @@ export function OutcomeScreen() {
           </div>
         )}
       {tokenUsage && !backendAnalytics && (
-        <Card style={{ marginTop: 14 }}>
+        <Card className="mt-14">
           <div className="metricline">
             <span>LLM Tokens</span>
             <strong>
