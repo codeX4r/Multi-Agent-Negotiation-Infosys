@@ -97,7 +97,7 @@ def test_orchestrator_three_party_budget():
                 personality="aggressive",
                 skill="skilled",
                 target={"eng": 18, "mkt": 20, "ops": 12, "timeline": 6},
-                walk_away={"eng": 10, "mkt": 15, "ops": 25, "timeline": 3},
+                walk_away={"eng": 12, "mkt": 13, "ops": 25, "timeline": 3},
                 weights={"eng": 0.2, "mkt": 0.5, "ops": 0.2, "timeline": 0.1}
             ),
             NegotiationParty(
@@ -106,7 +106,7 @@ def test_orchestrator_three_party_budget():
                 personality="risk_averse",
                 skill="expert",
                 target={"eng": 18, "mkt": 12, "ops": 20, "timeline": 6},
-                walk_away={"eng": 10, "mkt": 8, "ops": 32, "timeline": 3},
+                walk_away={"eng": 12, "mkt": 10, "ops": 28, "timeline": 3},
                 weights={"eng": 0.2, "mkt": 0.1, "ops": 0.6, "timeline": 0.1}
             ),
         ],
@@ -176,18 +176,54 @@ def test_orchestrator_round_limit_deadlock():
 
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
-        # Keep countering without accepting
+        # Keep countering without accepting (1 open + 2 rounds * 2 parties = 5 turns)
         mock_provider.complete.side_effect = [
             '{"action": "open", "reasoning_summary": "Opening", "message": "Offer", "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30}, "concessions": [], "confidence": 0.9}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1000000, "delivery_days": 20, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1100000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1050000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
+            '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1080000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
         ]
         mock_create.return_value = mock_provider
 
         result = run_negotiation("vendor", "aggressive", "collaborative", 2, config=config)
 
         assert result["outcome"] in ["deadlock", "breakdown"]
+
+
+def test_orchestrator_three_party_job():
+    """Test orchestrator handles 3-party job scenario end-to-end with mocked LLM."""
+    from app.engine.scenarios import build_frontend_config
+
+    config = build_frontend_config("job", "collaborative", "collaborative", 6)
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = Mock()
+        mock_provider.complete.side_effect = [
+            '{"action": "open", "reasoning_summary": "Opening within band", "message": "Opening at 16 LPA.", "proposed_terms": {"salary": 16.0, "bonus": 1.0, "start": 4, "remote": 2}, "concessions": [], "confidence": 0.85}',
+            '{"action": "counter", "reasoning_summary": "Need earlier start", "message": "Can we do 18 LPA and 3 weeks?", "proposed_terms": {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}, "concessions": [], "confidence": 0.8}',
+            '{"action": "accept", "reasoning_summary": "Matches band and start date", "message": "That works for us.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
+            '{"action": "accept", "reasoning_summary": "Within band", "message": "Agreed.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
+        ]
+        mock_create.return_value = mock_provider
+
+        result = run_negotiation("job", "collaborative", "collaborative", 6, config=config)
+
+        assert result["outcome"] == "deal"
+        assert result["final_terms"] == {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}
+        assert result["analytics"]["zopa"]["deal_possible"] is True
+
+
+def test_orchestrator_offline_fallback_without_provider():
+    """When no LLM provider is configured, orchestrator falls back to rule-based engine."""
+    with patch("app.engine.llm_provider.create_provider", return_value=None):
+        result = run_negotiation("budget", "aggressive", "collaborative", 8)
+
+    assert result["outcome"] in ("deal", "breakdown", "deadlock")
+    assert len(result["transcript"]) >= 2
+    for entry in result["transcript"]:
+        if entry["offer"] is not None:
+            assert entry["offer"]["eng"] + entry["offer"]["mkt"] + entry["offer"]["ops"] == 50
 
 
 if __name__ == "__main__":

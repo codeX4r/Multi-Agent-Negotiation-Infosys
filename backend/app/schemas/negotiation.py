@@ -41,6 +41,7 @@ class WordingRequest(BaseModel):
     round_number: int
     max_rounds: int
     deal_reached: bool = False
+    approved_terms: dict[str, Any] | None = None
 
     model_config = {
         "extra": "allow",

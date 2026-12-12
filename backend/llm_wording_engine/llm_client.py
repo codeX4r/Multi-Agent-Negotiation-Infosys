@@ -35,7 +35,15 @@ def _log(msg: str) -> None:
 
 def load_dotenv(path: Optional[str] = None) -> None:
     """Minimal .env reader (KEY=VALUE lines). Existing environment values win."""
-    candidates = [Path(path)] if path else [Path(__file__).resolve().parent / ".env", Path.cwd() / ".env"]
+    candidates = (
+        [Path(path)]
+        if path
+        else [
+            Path(__file__).resolve().parent / ".env",
+            Path(__file__).resolve().parent.parent / ".env",
+            Path.cwd() / ".env",
+        ]
+    )
     for p in candidates:
         if p.is_file():
             for line in p.read_text(encoding="utf-8").splitlines():
@@ -261,7 +269,13 @@ PROVIDERS = {"gemini": GeminiClient, "claude": ClaudeClient, "openai": OpenAICli
 KEY_ENV = {"gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "claude": ("ANTHROPIC_API_KEY",), "openai": ("OPENAI_API_KEY",)}
 
 
-def make_client(provider: str = "auto", model: Optional[str] = None, temperature: float = 0.7) -> Optional[LLMClient]:
+def make_client(
+    provider: str = "auto",
+    model: Optional[str] = None,
+    temperature: float = 0.7,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Optional[LLMClient]:
     """Build a client. 'auto' picks the first provider with a key; 'offline' returns None."""
     load_dotenv()
     p = (provider or "auto").lower()
@@ -269,9 +283,13 @@ def make_client(provider: str = "auto", model: Optional[str] = None, temperature
         return None
     if p == "auto":
         for name, envs in KEY_ENV.items():
-            if any(os.environ.get(e) for e in envs):
-                return PROVIDERS[name](model=model, temperature=temperature)
+            if api_key or any(os.environ.get(e) for e in envs):
+                if name == "ollama":
+                    return PROVIDERS[name](model=model, temperature=temperature, host=base_url)
+                return PROVIDERS[name](model=model, temperature=temperature, api_key=api_key)
         return None
     if p not in PROVIDERS:
         raise LLMError(f"unknown provider '{provider}', choose from {', '.join(PROVIDERS)} or offline")
-    return PROVIDERS[p](model=model, temperature=temperature)
+    if p == "ollama":
+        return PROVIDERS[p](model=model, temperature=temperature, host=base_url)
+    return PROVIDERS[p](model=model, temperature=temperature, api_key=api_key)

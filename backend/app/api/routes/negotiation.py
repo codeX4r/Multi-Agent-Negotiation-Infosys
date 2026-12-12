@@ -7,7 +7,7 @@ from app.services.negotiation_service import run_negotiation
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
 from app.database import get_database
-from app.engine.llm_wording import generate_wording
+from app.engine.llm_wording import generate_wording, generate_wording_result
 from app.models import AgentProfile, Terms
 
 router = APIRouter(prefix="/negotiate", tags=["negotiation"])
@@ -25,9 +25,13 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):
-    """Save negotiation session to MongoDB."""
+    """Save negotiation session to MongoDB if connected."""
     try:
         db = get_database()
+    except RuntimeError:
+        # MongoDB not configured/running locally; skip persistence cleanly.
+        return
+    try:
         session = NegotiationSessionCreate(
             scenario=req.scenario,
             opener_personality=req.opener_personality or "aggressive",
@@ -112,7 +116,7 @@ async def get_wording(req: WordingRequest):
     agent = AgentProfile(**agent_data)
 
     # Generate wording using the adapter
-    message = generate_wording(
+    wording_result = generate_wording_result(
         agent=agent,
         scenario=req.scenario,
         decision=req.decision,
@@ -124,13 +128,17 @@ async def get_wording(req: WordingRequest):
         approved_terms=approved_terms,
     )
 
-    # Get engine info for response metadata
-    from app.engine.llm_wording import _get_engine
-    engine = _get_engine()
+    if wording_result is not None:
+        return WordingResponse(
+            message=wording_result["message"],
+            source=wording_result["source"],
+            provider=wording_result.get("provider"),
+            model=wording_result.get("model"),
+        )
 
     return WordingResponse(
-        message=message,
-        source="llm" if engine.client else "fallback",
-        provider=engine.provider if engine.client else None,
-        model=engine.model if engine.client else None,
+        message=None,
+        source="fallback",
+        provider=None,
+        model=None,
     )

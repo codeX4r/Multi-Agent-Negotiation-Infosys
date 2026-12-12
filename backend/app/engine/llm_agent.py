@@ -10,9 +10,19 @@ import logging
 import re
 from typing import Optional, List, Dict, Any
 
+from app.engine.evaluation import first_issue_beyond_batna
 from app.engine.llm_provider import LLMProvider
+from app.engine.validation import normalize_budget_terms, validate_terms
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision, Concession
-from app.models import NegotiationContext, Terms, SCENARIO_ISSUES, IssueTermField, NegotiationIssue
+from app.models import (
+    AgentProfile,
+    IssueTermField,
+    NegotiationContext,
+    NegotiationIssue,
+    SCENARIO_ISSUES,
+    SumConstraint,
+    Terms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -178,16 +188,36 @@ def _parse_json_response(response: str) -> Dict[str, Any]:
 class LLMAgent:
     """LLM-driven negotiation agent with private context and validation retries."""
 
-    def __init__(self, config: LLMAgentConfig, provider: LLMProvider, max_retries: int = 3):
+    def __init__(
+        self,
+        config: LLMAgentConfig,
+        provider: LLMProvider,
+        max_retries: int = 3,
+        issues: Optional[List[NegotiationIssue]] = None,
+        constraint: Optional[SumConstraint] = None,
+    ):
         self.config = config
         self.provider = provider
         self.max_retries = max_retries
-        self._scenario_issues = _get_issues_for_scenario(config.target.__class__.__name__.lower() if hasattr(config.target, '__class__') else "vendor")
-        # We'll get the actual issues from context when needed
+        self.issues = issues
+        self.constraint = constraint
+        self._agent_profile = AgentProfile(
+            id=config.agent_id,
+            role=config.role,
+            personality=config.personality,
+            skill=config.skill_level,
+            wants_higher_price=config.role.lower() in ("vendor", "supplier", "seller"),
+            target=config.target,
+            batna=config.walk_away,
+            weights=config.weights,
+        )
+
+    def _resolve_issues(self, scenario: str) -> List[NegotiationIssue]:
+        return self.issues if self.issues is not None else _get_issues_for_scenario(scenario)
 
     def _build_prompt(self, context: NegotiationContext) -> tuple[str, str]:
         """Build system and user prompts with all negotiation context."""
-        issues = _get_issues_for_scenario(context.scenario)
+        issues = self._resolve_issues(context.scenario)
 
         # Format target summary
         target_summary = _format_terms_summary(self.config.target, issues)
@@ -288,21 +318,13 @@ Make your decision now. Return ONLY the JSON object."""
         proposed_terms = None
         if data.get("proposed_terms") is not None:
             raw_terms = dict(data["proposed_terms"])
-            if (
-                normalize_budget
-                and scenario == "budget"
-                and raw_terms.get("eng") is not None
-                and raw_terms.get("mkt") is not None
-            ):
-                eng = int(round(max(8, min(34, float(raw_terms["eng"])))))
-                mkt_min = max(6, 50 - 28 - eng)
-                mkt_max = min(30, 50 - 5 - eng)
-                mkt = int(round(max(mkt_min, min(mkt_max, float(raw_terms["mkt"])))))
-                raw_terms["eng"] = eng
-                raw_terms["mkt"] = mkt
-                raw_terms["ops"] = 50 - eng - mkt
-                if raw_terms.get("timeline") is not None:
-                    raw_terms["timeline"] = int(round(max(3, min(9, float(raw_terms["timeline"])))))
+            if normalize_budget and scenario == "budget":
+                raw_terms = normalize_budget_terms(
+                    raw_terms,
+                    issues=self.issues,
+                    constraint=self.constraint,
+                    agent=self._agent_profile,
+                )
             proposed_terms = Terms(**raw_terms)
 
         return LLMAgentDecision(
@@ -315,39 +337,33 @@ Make your decision now. Return ONLY the JSON object."""
         )
 
     def _validate_terms(self, decision: LLMAgentDecision, context: NegotiationContext) -> List[str]:
-        """Validate proposed terms against business rules."""
-        errors = []
+        """Validate proposed terms against business rules, sum constraints, and BATNA limits."""
+        issues = self._resolve_issues(context.scenario)
+        constraint = self.constraint
+        if constraint is None and context.scenario == "budget":
+            constraint = SumConstraint(type="sum", total=50, derived="ops", of=["eng", "mkt"])
 
-        if decision.proposed_terms is None:
-            return errors
+        errors: List[str] = []
+        if decision.proposed_terms is not None:
+            errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
+            if decision.action in ("open", "counter"):
+                beyond_idx = first_issue_beyond_batna(self._agent_profile, decision.proposed_terms, issues)
+                if beyond_idx is not None:
+                    bad_issue = issues[beyond_idx]
+                    field = IssueTermField[bad_issue.id]
+                    errors.append(
+                        f"Proposed {bad_issue.id} ({getattr(decision.proposed_terms, field)}) "
+                        f"crosses walk-away limit ({getattr(self.config.walk_away, field)})"
+                    )
 
-        terms = decision.proposed_terms
-        issues = _get_issues_for_scenario(context.scenario)
-
-        # Check each issue range and step
-        for issue in issues:
-            field = IssueTermField[issue.id]
-            value = getattr(terms, field)
-
-            if value < issue.min or value > issue.max:
+        if decision.action == "accept" and context.current_offer is not None and context.round_number > 0:
+            beyond_idx = first_issue_beyond_batna(self._agent_profile, context.current_offer, issues)
+            if beyond_idx is not None:
+                bad_issue = issues[beyond_idx]
+                field = IssueTermField[bad_issue.id]
                 errors.append(
-                    f"{issue.id} value {value} outside allowed range [{issue.min}, {issue.max}]"
-                )
-
-            # Check step alignment
-            units = (value - issue.min) / issue.step
-            if abs(units - round(units)) > 1e-8:
-                errors.append(
-                    f"{issue.id} value {value} does not align with step size {issue.step} "
-                    f"(must be {issue.min} + n*{issue.step})"
-                )
-
-        # Check sum constraint for budget scenario
-        if context.scenario == "budget":
-            total = terms.eng + terms.mkt + terms.ops
-            if abs(total - 50) > 1e-8:
-                errors.append(
-                    f"Budget sum constraint violated: eng + mkt + ops = {total}, must equal 50"
+                    f"Cannot accept offer: {bad_issue.id} ({getattr(context.current_offer, field)}) "
+                    f"crosses walk-away limit ({getattr(self.config.walk_away, field)})"
                 )
 
         return errors
