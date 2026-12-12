@@ -22,6 +22,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 field=field_path,
                 message=err["msg"],
             ))
+        print(f"\n[422 VALIDATION ERROR] {request.method} {request.url.path} -> {[d.model_dump() for d in details]}", flush=True)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content=ErrorResponse(

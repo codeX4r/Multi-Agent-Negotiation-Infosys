@@ -1,4 +1,5 @@
 "use client";
+import { saveNegotiationSession } from '@/features/sessions/session-api';
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -30,6 +31,14 @@ import {
   type WordingResponse,
 } from "@/lib/backendAdapter";
 import {
+  createHumanBackendCursor,
+  callHumanNegotiationStep,
+  mapStepEntriesToTranscript,
+  applyStepResponseToState,
+  type HumanBackendCursor,
+  type HumanStepActionPayload,
+} from "@/lib/humanStepAdapter";
+import {
   computeConcessionLines,
   computeStanceBars,
   computeZopaOverlap,
@@ -39,6 +48,7 @@ import { clamp, r2 } from "@/engine/types";
 
 
 let activeSim: Simulation | null = null;
+let humanBackendCursor: HumanBackendCursor | null = null;
 
 export function useSimulation() {
   const simRef = useRef<Simulation | null>(activeSim);
@@ -325,6 +335,10 @@ export function useSimulation() {
         await sim.init(engineConfig);
         activeSim = sim;
         simRef.current = sim;
+        humanBackendCursor =
+          engineConfig.mode === 'practice'
+            ? createHumanBackendCursor(engineConfig)
+            : null;
 
         const initialState = sim.getState();
         if (initialState) {
@@ -488,7 +502,56 @@ export function useSimulation() {
           return;
         }
 
-        // For practice mode, start local simulation loop
+        // For practice mode on built-in scenarios, advance initial AI turns via FastAPI
+        if (humanBackendCursor) {
+          void (async () => {
+            try {
+              const stepRes = await callHumanNegotiationStep(humanBackendCursor!, null);
+              humanBackendCursor = {
+                ...humanBackendCursor!,
+                roundNumber: stepRes.round_number,
+                turnIndex: stepRes.turn_index,
+                tableOffer: stepRes.table_offer,
+                lastProposerId: stepRes.last_proposer_id,
+                approvals: stepRes.approvals,
+                lastOffersByParty: stepRes.last_offers_by_party,
+                transcript: stepRes.transcript,
+                stalledRounds: stepRes.stalled_rounds,
+              };
+              const curState = useSessionStore.getState().engineState ?? { ...state, status: "running" };
+              const added = mapStepEntriesToTranscript(
+                stepRes.new_entries,
+                curState.agents,
+                curState.turnCount,
+              );
+              const { nextState, tableOffer } = applyStepResponseToState(curState, stepRes, added);
+              session.setEngineState(nextState);
+              if (tableOffer) session.setTableOffer(tableOffer);
+              if (stepRes.analytics) session.setBackendAnalytics(stepRes.analytics);
+
+              const scenario = getScenario(nextState.scenario);
+              session.setConcessionLines(computeConcessionLines(nextState, scenario));
+              session.setStanceBars(computeStanceBars(nextState, scenario));
+              session.setZopaOverlap(computeZopaOverlap(nextState, scenario));
+              session.setDeadlockRisk(nextState.deadlock.risk);
+              session.setDeadlockStalled(nextState.deadlock.stalled);
+              session.setAgreementLikelihood(computeAgreementLikelihood(nextState, scenario));
+
+              const humanAgent = nextState.agents.find((a) => a.human);
+              if (stepRes.waiting_human && humanAgent) {
+                session.setCurrentSpeaker(humanAgent.id);
+                session.updateAgentState(humanAgent.id, { lastDecision: "your-turn" });
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : "Failed to start online Practice Mode";
+              ui.showToast(msg);
+              console.error("Online Practice Mode step error:", err);
+            }
+          })();
+          return;
+        }
+
+        // For custom practice mode, start local simulation loop
         ui.setArenaPlaying(true);
         ui.setArenaPaused(false);
         runLoop(true);
@@ -698,6 +761,189 @@ export function useSimulation() {
     ui.showToast(paused ? "Paused, the turn timer is frozen." : "Resumed.");
   }, [ui]);
 
+  const startPracticeSession = useCallback(async () => {
+    const curState = useSessionStore.getState().engineState;
+    if (!humanBackendCursor || !curState) return null;
+    if (humanBackendCursor.transcript.length > 0) return null;
+
+    try {
+      const stepRes = await callHumanNegotiationStep(humanBackendCursor, null);
+      humanBackendCursor = {
+        ...humanBackendCursor,
+        roundNumber: stepRes.round_number,
+        turnIndex: stepRes.turn_index,
+        tableOffer: stepRes.table_offer,
+        lastProposerId: stepRes.last_proposer_id,
+        approvals: stepRes.approvals,
+        lastOffersByParty: stepRes.last_offers_by_party,
+        transcript: stepRes.transcript,
+        stalledRounds: stepRes.stalled_rounds,
+      };
+
+      const added = mapStepEntriesToTranscript(
+        stepRes.new_entries,
+        curState.agents,
+        curState.turnCount,
+      );
+      const { nextState, tableOffer } = applyStepResponseToState(curState, stepRes, added);
+      session.setEngineState(nextState);
+      session.setTranscript(nextState.transcript);
+      if (tableOffer) session.setTableOffer(tableOffer);
+      if (stepRes.analytics) session.setBackendAnalytics(stepRes.analytics);
+
+      const scenario = getScenario(nextState.scenario);
+      session.setConcessionLines(computeConcessionLines(nextState, scenario));
+      session.setStanceBars(computeStanceBars(nextState, scenario));
+      session.setZopaOverlap(computeZopaOverlap(nextState, scenario));
+      session.setDeadlockRisk(nextState.deadlock.risk);
+      session.setDeadlockStalled(nextState.deadlock.stalled);
+      session.setAgreementLikelihood(computeAgreementLikelihood(nextState, scenario));
+
+      // Show speaking bubble on the last AI speaker
+      const lastAi = [...added].reverse().find((e) => !e.human && e.by !== "orchestrator");
+      if (lastAi) {
+        const seatEl = document.getElementById(`seat-${lastAi.by}`);
+        const bubble = seatEl?.querySelector(".bubble");
+        if (seatEl && bubble) {
+          document.querySelectorAll(".seat").forEach((s) => s.classList.remove("speaking", "waiting"));
+          seatEl.classList.add("speaking");
+          bubble.className = "bubble show";
+          bubble.textContent =
+            lastAi.text && lastAi.text.length > 120 ? lastAi.text.slice(0, 117) + "…" : lastAi.text || "";
+          setTimeout(() => {
+            bubble.classList.remove("show");
+            seatEl.classList.remove("speaking");
+          }, 2600);
+        }
+      }
+
+      const humanAgent = nextState.agents.find((a) => a.human);
+      if (stepRes.waiting_human && humanAgent) {
+        session.setCurrentSpeaker(humanAgent.id);
+        session.updateAgentState(humanAgent.id, { lastDecision: "your-turn" });
+        setTimeout(() => {
+          document.getElementById("msginput")?.focus();
+        }, 80);
+      }
+
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to start online Practice Mode";
+      ui.showToast(msg);
+      console.error("Online Practice Mode opener error:", err);
+      return { err: msg };
+    }
+  }, [session, ui]);
+
+  const submitBackendHumanAction = useCallback(
+    async (action: HumanStepActionPayload, toneResult?: ToneResult) => {
+      const curState = useSessionStore.getState().engineState;
+      if (!humanBackendCursor || !curState) return null;
+
+      try {
+        const stepRes = await callHumanNegotiationStep(humanBackendCursor, action);
+        humanBackendCursor = {
+          ...humanBackendCursor,
+          roundNumber: stepRes.round_number,
+          turnIndex: stepRes.turn_index,
+          tableOffer: stepRes.table_offer,
+          lastProposerId: stepRes.last_proposer_id,
+          approvals: stepRes.approvals,
+          lastOffersByParty: stepRes.last_offers_by_party,
+          transcript: stepRes.transcript,
+          stalledRounds: stepRes.stalled_rounds,
+        };
+
+        const added = mapStepEntriesToTranscript(
+          stepRes.new_entries,
+          curState.agents,
+          curState.turnCount,
+          toneResult,
+        );
+        const { nextState, tableOffer } = applyStepResponseToState(curState, stepRes, added);
+        session.setEngineState(nextState);
+        session.setTranscript(nextState.transcript);
+        if (tableOffer) session.setTableOffer(tableOffer);
+
+        const lastAi = [...added].reverse().find((e) => !e.human && e.by !== "orchestrator");
+        if (lastAi) {
+          const seatEl = document.getElementById(`seat-${lastAi.by}`);
+          const bubble = seatEl?.querySelector(".bubble");
+          if (seatEl && bubble) {
+            document.querySelectorAll(".seat").forEach((s) => s.classList.remove("speaking", "waiting"));
+            seatEl.classList.add("speaking");
+            bubble.className = "bubble show";
+            bubble.textContent =
+              lastAi.text && lastAi.text.length > 120 ? lastAi.text.slice(0, 117) + "…" : lastAi.text || "";
+            setTimeout(() => {
+              bubble.classList.remove("show");
+              seatEl.classList.remove("speaking");
+            }, 2600);
+          }
+        }
+        if (stepRes.analytics) session.setBackendAnalytics(stepRes.analytics);
+
+        const scenario = getScenario(nextState.scenario);
+        session.setConcessionLines(computeConcessionLines(nextState, scenario));
+        session.setStanceBars(computeStanceBars(nextState, scenario));
+        session.setZopaOverlap(computeZopaOverlap(nextState, scenario));
+        session.setDeadlockRisk(nextState.deadlock.risk);
+        session.setDeadlockStalled(nextState.deadlock.stalled);
+        session.setAgreementLikelihood(computeAgreementLikelihood(nextState, scenario));
+
+        const humanAgent = nextState.agents.find((a) => a.human);
+        if (stepRes.waiting_human && humanAgent) {
+          session.setCurrentSpeaker(humanAgent.id);
+          session.updateAgentState(humanAgent.id, { lastDecision: "your-turn" });
+        }
+
+        if (nextState.status === "deal" || nextState.status === "breakdown") {
+          void saveNegotiationSession({
+            scenario: humanBackendCursor.scenario,
+            opener_personality: nextState.agents[0]?.personality ?? 'aggressive',
+            responder_personality: nextState.agents[1]?.personality ?? 'collaborative',
+            max_rounds: nextState.maxRounds,
+            config: null,
+            outcome: stepRes.outcome ?? (nextState.status === 'deal' ? 'deal' : 'breakdown'),
+            outcome_reason:
+              stepRes.outcome_reason ??
+              (nextState.status === 'deal'
+                ? 'Deal reached in Practice mode.'
+                : 'Negotiation ended without agreement.'),
+            rounds: stepRes.round_number,
+            final_terms: stepRes.table_offer ?? null,
+            satisfaction: stepRes.utilities,
+            transcript: stepRes.transcript,
+            analytics: (stepRes.analytics as unknown as Record<string, unknown> | null) ?? null,
+            parties: nextState.agents.map((a) => ({
+              id: a.id,
+              role: a.name,
+              personality: a.personality,
+              skill: a.skill,
+            })),
+          }).catch((saveErr) => {
+            console.warn('Could not persist Practice session to MongoDB:', saveErr);
+          });
+
+          if (nextState.status === "deal") {
+            ui.showToast("Deal reached! Saved session & opening outcome report...");
+            setTimeout(() => ui.setScreen("outcome"), 2200);
+          } else {
+            ui.showToast("No deal. Saved session & opening outcome report...");
+            setTimeout(() => ui.setScreen("outcome"), 2200);
+          }
+        }
+
+        return { ok: true, tone: toneResult };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Invalid move";
+        ui.showToast(msg);
+        return { err: msg };
+      }
+    },
+    [session, ui],
+  );
+
   const handleSend = useCallback(
     async (text: string, x?: Record<string, number>) => {
       const sim = simRef.current || activeSim;
@@ -713,33 +959,119 @@ export function useSimulation() {
         toneResult = toneModel.classify(text);
       }
 
+      if (humanBackendCursor) {
+        let resolvedTerms = x;
+        if (!resolvedTerms && text.trim()) {
+          const curState = useSessionStore.getState().engineState;
+          if (curState) {
+            const scen = getScenario(curState.scenario);
+            const baseOffer = { ...(curState.table?.x ?? {}) };
+            const parsed: Record<string, number> = {};
+            const lower = text.toLowerCase();
+
+            for (const issue of scen.issues) {
+              if (issue.derived) continue;
+              const aliases = (issue.aliases ?? [issue.id]).map((a) =>
+                a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+              );
+              const aliasGroup = aliases.join("|");
+              const reAfter = new RegExp(`(?:${aliasGroup})\\s*[:=₹$]?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(l|lakh|lakhs|lpa|k)?`, "i");
+              const reBefore = new RegExp(`([0-9]+(?:\\.[0-9]+)?)\\s*(l|lakh|lakhs|lpa|k)?\\s*(?:${aliasGroup})`, "i");
+              const m = lower.match(reAfter) || lower.match(reBefore);
+              if (m) {
+                let val = parseFloat(m[1]);
+                const unit = (m[2] || "").toLowerCase();
+                if (issue.id === "price" && (unit === "l" || unit === "lakh" || unit === "lakhs" || val < 100)) {
+                  val = val * 100000;
+                } else if (issue.id === "price" && unit === "k") {
+                  val = val * 1000;
+                }
+                if (val >= issue.min && val <= issue.max) {
+                  parsed[issue.id] = issue.min + Math.round((val - issue.min) / issue.step) * issue.step;
+                }
+              }
+            }
+
+            // Single standalone number (e.g. "1050000" or "10.5L") applies to primary issue if within valid range
+            if (Object.keys(parsed).length === 0) {
+              const lone = lower.trim().match(/^₹?\s*([0-9]+(?:\.[0-9]+)?)\s*(l|lakh|lakhs|lpa|k)?$/i);
+              const primary = scen.issues[0];
+              if (lone && primary && !primary.derived) {
+                let val = parseFloat(lone[1]);
+                const unit = (lone[2] || "").toLowerCase();
+                if (primary.id === "price" && (unit === "l" || unit === "lakh" || unit === "lakhs" || (val > 0 && val < 100))) {
+                  val = val * 100000;
+                } else if (primary.id === "price" && unit === "k") {
+                  val = val * 1000;
+                }
+                if (val >= primary.min && val <= primary.max) {
+                  parsed[primary.id] = primary.min + Math.round((val - primary.min) / primary.step) * primary.step;
+                }
+              }
+            }
+
+            if (Object.keys(parsed).length > 0) {
+              const merged: Record<string, number> = { ...baseOffer, ...parsed };
+              for (const issue of scen.issues) {
+                if (merged[issue.id] === undefined) {
+                  merged[issue.id] = issue.min + Math.round(((issue.min + issue.max) / 2 - issue.min) / issue.step) * issue.step;
+                }
+              }
+              if (scen.constraint?.type === "sum") {
+                const { total, derived, of } = scen.constraint;
+                merged[derived] = Number((total - of.reduce((s, id) => s + (merged[id] ?? 0), 0)).toFixed(4));
+              }
+              resolvedTerms = merged;
+            }
+          }
+        }
+
+        const backendRes = await submitBackendHumanAction(
+          { type: resolvedTerms ? "offer" : "message", terms: resolvedTerms, text },
+          toneResult,
+        );
+        if (backendRes) return backendRes;
+      }
+
       const result = sim.humanAct({ type: x ? "offer" : "message", text, x });
       session.setEngineState(sim.getState());
       return { ...result, tone: toneResult };
     },
-    [session],
+    [session, submitBackendHumanAction],
   );
 
   const acceptOffer = useCallback(
     async (text?: string) => {
       const sim = simRef.current || activeSim;
       if (!sim) return { err: "Not initialized" };
+
+      if (humanBackendCursor) {
+        const backendRes = await submitBackendHumanAction({ type: "accept", text });
+        if (backendRes) return backendRes;
+      }
+
       const result = sim.humanAct({ type: "accept", text });
       session.setEngineState(sim.getState());
       return result;
     },
-    [session],
+    [session, submitBackendHumanAction],
   );
 
   const walkAway = useCallback(
     async (text?: string) => {
       const sim = simRef.current || activeSim;
       if (!sim) return { err: "Not initialized" };
+
+      if (humanBackendCursor) {
+        const backendRes = await submitBackendHumanAction({ type: "walk", text });
+        if (backendRes) return backendRes;
+      }
+
       const result = sim.humanAct({ type: "walk", text });
       session.setEngineState(sim.getState());
       return result;
     },
-    [session],
+    [session, submitBackendHumanAction],
   );
 
   const suggestConcession = useCallback(() => {
@@ -767,6 +1099,7 @@ export function useSimulation() {
     isInitialized,
     error,
     initialize,
+    startPracticeSession,
     togglePlay,
     stepOnce,
     togglePause,

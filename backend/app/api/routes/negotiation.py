@@ -1,8 +1,10 @@
+from app.engine.human_turn import run_ai_turns
 """Negotiation endpoints."""
 
 from fastapi import APIRouter, BackgroundTasks
 
 from app.schemas.negotiation import RunRequest, NegotiationResponse, WordingRequest, WordingResponse
+from app.schemas.human_step import HumanStepRequest, HumanStepResponse
 from app.services.negotiation_service import run_negotiation
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
@@ -142,3 +144,48 @@ async def get_wording(req: WordingRequest):
         provider=None,
         model=None,
     )
+
+@router.post("/step", response_model=HumanStepResponse)
+async def step_human_negotiation_route(req: HumanStepRequest, background_tasks: BackgroundTasks):
+    """Advance a turn-by-turn Human vs AI negotiation step."""
+    from fastapi import HTTPException
+    from app.engine.human_turn import run_ai_turns, step_human_negotiation
+    from app.schemas.human_step import HumanStepRequest
+
+    try:
+        step_result = step_human_negotiation(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    if step_result.status != "running" and step_result.outcome is not None:
+        result_dict = {
+            "outcome": step_result.outcome,
+            "outcome_reason": step_result.outcome_reason or "Human vs AI session completed.",
+            "rounds": step_result.round_number,
+            "final_terms": step_result.table_offer if step_result.outcome == "deal" else None,
+            "satisfaction": step_result.utilities,
+            "transcript": step_result.transcript,
+            "analytics": step_result.analytics,
+            "parties": step_result.parties,
+        }
+        pseudo_run = RunRequest(
+            scenario=req.scenario,
+            max_rounds=req.config.rounds_limit,
+            config=req.config,
+        )
+        background_tasks.add_task(_save_negotiation_session, result_dict, pseudo_run)
+
+    return step_result
+
+
+@router.post(
+    "/ai-turn",
+    response_model=HumanStepResponse,
+    summary="Execute AI counterparties' negotiation turns",
+    description=(
+        "Advances the AI opponents' turns (opening offer, counter-offer, accept, or reject) "
+        "until control returns to the human seat or the negotiation concludes."
+    ),
+)
+async def post_negotiate_ai_turn(request: HumanStepRequest) -> HumanStepResponse:
+    return run_ai_turns(request)

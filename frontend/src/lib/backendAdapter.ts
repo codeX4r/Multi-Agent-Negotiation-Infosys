@@ -201,13 +201,18 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
     const target: Record<string, number> = {};
     const walkAway: Record<string, number> = {};
     const weights: Record<string, number> = {};
-    for (const { id } of issues) {
+    for (const issue of engineConfig.scenarioDef.issues) {
+      const { id, min, max, step } = issue;
       const preference = agent.prefs[id];
       if (!preference) {
         throw new Error(`${agent.name} is missing preferences for the ${id} issue.`);
       }
-      target[id] = preference.ideal;
-      walkAway[id] = preference.reserve;
+      const snapVal = (raw: number) => {
+        const clamped = Math.max(min, Math.min(max, raw));
+        return Number((min + Math.round((clamped - min) / step) * step).toFixed(6));
+      };
+      target[id] = snapVal(preference.ideal);
+      walkAway[id] = snapVal(preference.reserve);
       weights[id] = agent.w[id] ?? preference.w;
     }
 

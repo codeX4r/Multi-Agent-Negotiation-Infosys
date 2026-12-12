@@ -416,7 +416,7 @@ export function ArenaScreen() {
   const { engineState, transcript, tableOffer, concessionLines, stanceBars,
     zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore();
 
-  const { initialize, togglePlay, stepOnce, togglePause, sendMessage,
+  const { initialize, startPracticeSession, togglePlay, stepOnce, togglePause, sendMessage,
     acceptOffer, walkAway, suggestConcession,
     runLoop } = useSimulation();
 
@@ -439,8 +439,8 @@ export function ArenaScreen() {
         const state = useSessionStore.getState().engineState;
 
         if (state?.agents.some((agent) => agent.human)) {
-          // Practice mode: just initialize, wait for user to press Play
-          // The human turn will be triggered when user presses Play
+          // Practice mode: immediately trigger AI opener via POST /api/v1/negotiate/ai-turn
+          await startPracticeSession();
           return;
         }
 
@@ -496,8 +496,13 @@ export function ArenaScreen() {
   */
   const autoStartedRef = useRef(false);
   useEffect(() => {
-    if (engineState && isSim && engineState.status === 'running' && !replayPlaying && !autoStartedRef.current) {
-      // Auto-start once; the manual Play button drives subsequent runs.
+    if (
+      engineState &&
+      (engineState.status === 'idle' || (isSim && engineState.status === 'running')) &&
+      !replayPlaying &&
+      !autoStartedRef.current
+    ) {
+      // Auto-start once so Simulation mode begins and Practice mode AI openers take Turn 1 immediately.
       autoStartedRef.current = true;
       togglePlay();
     }
