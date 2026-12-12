@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 
 class LLMError(RuntimeError):
@@ -35,15 +35,7 @@ def _log(msg: str) -> None:
 
 def load_dotenv(path: Optional[str] = None) -> None:
     """Minimal .env reader (KEY=VALUE lines). Existing environment values win."""
-    candidates = (
-        [Path(path)]
-        if path
-        else [
-            Path(__file__).resolve().parent / ".env",
-            Path(__file__).resolve().parent.parent / ".env",
-            Path.cwd() / ".env",
-        ]
-    )
+    candidates = [Path(path)] if path else [Path(__file__).resolve().parent / ".env", Path.cwd() / ".env"]
     for p in candidates:
         if p.is_file():
             for line in p.read_text(encoding="utf-8").splitlines():
@@ -91,6 +83,16 @@ def _get(url: str, headers: Optional[dict] = None, timeout: int = 30) -> dict:
         raise LLMError(f"network error: {e}")
 
 
+from dataclasses import dataclass
+
+@dataclass
+class LLMResponse:
+    """Response from an LLM call including the text and token usage."""
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class LLMClient:
     provider = "base"
 
@@ -98,7 +100,7 @@ class LLMClient:
         self.model = model or ""
         self.temperature = temperature
 
-    def complete(self, system: str, user: str) -> str:  # pragma: no cover - interface
+    def complete(self, system: str, user: str) -> LLMResponse:  # pragma: no cover - interface
         raise NotImplementedError
 
 
@@ -183,7 +185,14 @@ class GeminiClient(LLMClient):
                 raise
         try:
             parts = r["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+            # Extract token usage from Gemini response
+            usage = r.get("usageMetadata", {})
+            input_tokens = usage.get("promptTokenCount", 0)
+            output_tokens = usage.get("candidatesTokenCount", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected Gemini response: {json.dumps(r)[:300]}")
 
@@ -203,7 +212,14 @@ class ClaudeClient(LLMClient):
                    "messages": [{"role": "user", "content": user}]},
                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
         try:
-            return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+            text = "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+
+            # Extract token usage from Anthropic response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("input_tokens", 0)
+            output_tokens = usage.get("output_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, TypeError):
             raise LLMError(f"unexpected Claude response: {json.dumps(r)[:300]}")
 
@@ -223,7 +239,14 @@ class OpenAIClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {"Authorization": f"Bearer {self.key}"})
         try:
-            return r["choices"][0]["message"]["content"]
+            text = r["choices"][0]["message"]["content"]
+
+            # Extract token usage from OpenAI response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("prompt_tokens", 0)
+            output_tokens = usage.get("completion_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected OpenAI response: {json.dumps(r)[:300]}")
 
@@ -241,7 +264,14 @@ class OllamaClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {}, timeout=180, attempts=2)
         try:
-            return r["message"]["content"]
+            text = r["message"]["content"]
+
+            # Extract token usage from Ollama response
+            # Ollama returns usage in prompt_eval_count and eval_count
+            input_tokens = r.get("prompt_eval_count", 0)
+            output_tokens = r.get("eval_count", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except KeyError:
             raise LLMError(f"unexpected Ollama response: {json.dumps(r)[:300]}")
 
@@ -250,7 +280,7 @@ class ScriptedClient(LLMClient):
     """Returns pre-written replies in order. Used by the tests; not a model."""
     provider = "scripted"
 
-    def __init__(self, replies: List[str]):
+    def __init__(self, replies: List[Union[str, LLMResponse]]):
         super().__init__("scripted")
         self.replies = list(replies)
         self.calls: List[tuple] = []
@@ -262,20 +292,16 @@ class ScriptedClient(LLMClient):
         r = self.replies.pop(0)
         if isinstance(r, Exception):
             raise r
-        return r
+        if isinstance(r, LLMResponse):
+            return r
+        return LLMResponse(text=r)
 
 
 PROVIDERS = {"gemini": GeminiClient, "claude": ClaudeClient, "openai": OpenAIClient, "ollama": OllamaClient}
 KEY_ENV = {"gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"), "claude": ("ANTHROPIC_API_KEY",), "openai": ("OPENAI_API_KEY",)}
 
 
-def make_client(
-    provider: str = "auto",
-    model: Optional[str] = None,
-    temperature: float = 0.7,
-    api_key: Optional[str] = None,
-    base_url: Optional[str] = None,
-) -> Optional[LLMClient]:
+def make_client(provider: str = "auto", model: Optional[str] = None, temperature: float = 0.7) -> Optional[LLMClient]:
     """Build a client. 'auto' picks the first provider with a key; 'offline' returns None."""
     load_dotenv()
     p = (provider or "auto").lower()
@@ -283,13 +309,9 @@ def make_client(
         return None
     if p == "auto":
         for name, envs in KEY_ENV.items():
-            if api_key or any(os.environ.get(e) for e in envs):
-                if name == "ollama":
-                    return PROVIDERS[name](model=model, temperature=temperature, host=base_url)
-                return PROVIDERS[name](model=model, temperature=temperature, api_key=api_key)
+            if any(os.environ.get(e) for e in envs):
+                return PROVIDERS[name](model=model, temperature=temperature)
         return None
     if p not in PROVIDERS:
         raise LLMError(f"unknown provider '{provider}', choose from {', '.join(PROVIDERS)} or offline")
-    if p == "ollama":
-        return PROVIDERS[p](model=model, temperature=temperature, host=base_url)
-    return PROVIDERS[p](model=model, temperature=temperature, api_key=api_key)
+    return PROVIDERS[p](model=model, temperature=temperature)

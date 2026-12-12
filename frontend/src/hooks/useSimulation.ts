@@ -76,6 +76,7 @@ export function useSimulation() {
     useShallow((s) => ({
       setEngineState: s.setEngineState,
       setBackendAnalytics: s.setBackendAnalytics,
+      setTokenUsage: s.setTokenUsage,
       setTranscript: s.setTranscript,
       appendTranscript: s.appendTranscript,
       setTableOffer: s.setTableOffer,
@@ -465,6 +466,11 @@ export function useSimulation() {
       // Play back the transcript progressively
       const update = adaptBackendResult(backendResult, state, engineConfig.agents);
       session.setBackendAnalytics(update.analytics ?? null);
+      if (update.totalInputTokens !== undefined && update.totalOutputTokens !== undefined) {
+        session.setTokenUsage({ input: update.totalInputTokens, output: update.totalOutputTokens });
+      } else {
+        session.setTokenUsage(null);
+      }
       // Base state carries the UI scenario id; getScenario needs the canonical id
       update.state.scenario = backendScenario;
       await playBackendTranscript(
@@ -526,6 +532,13 @@ export function useSimulation() {
               );
               const { nextState, tableOffer } = applyStepResponseToState(curState, stepRes, added);
               session.setEngineState(nextState);
+      if (stepRes.total_input_tokens || stepRes.total_output_tokens) {
+        const prev = useSessionStore.getState().tokenUsage ?? { input: 0, output: 0 };
+        session.setTokenUsage({
+          input: prev.input + (stepRes.total_input_tokens ?? 0),
+          output: prev.output + (stepRes.total_output_tokens ?? 0),
+        });
+      }
               if (tableOffer) session.setTableOffer(tableOffer);
               if (stepRes.analytics) session.setBackendAnalytics(stepRes.analytics);
 

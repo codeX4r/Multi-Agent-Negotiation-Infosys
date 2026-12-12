@@ -402,6 +402,8 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
             "pareto": pareto_report,
             "deadlock": detector.summary(),
         },
+        "total_input_tokens": sum(a.get_token_usage().get("input", 0) for a in llm_agents.values()),
+        "total_output_tokens": sum(a.get_token_usage().get("output", 0) for a in llm_agents.values()),
     }
 
 

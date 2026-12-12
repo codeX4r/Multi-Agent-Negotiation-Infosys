@@ -6,13 +6,16 @@ interface for the negotiation orchestrator.
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Optional, Protocol
 
 # Import the existing provider infrastructure
 import llm_wording_engine.llm_client as _llm_client_module
-from llm_wording_engine.llm_client import LLMClient, LLMError, make_client
+from llm_wording_engine.llm_client import LLMClient, LLMError, LLMResponse, make_client
+
+logger = logging.getLogger(__name__)
 
 
 class LLMProvider(Protocol):
@@ -22,8 +25,16 @@ class LLMProvider(Protocol):
         """Send a completion request and return the response text."""
         ...
 
+    def complete_with_tokens(self, system: str, user: str) -> tuple:
+        """Send a completion request and return (response_text, input_tokens, output_tokens)."""
+        ...
+
     def get_provider_info(self) -> dict:
         """Return provider metadata (name, model, etc.)."""
+        ...
+
+    def get_token_usage(self) -> dict:
+        """Return the token usage from the last API call."""
         ...
 
 
@@ -42,9 +53,27 @@ class _ProviderWrapper:
 
     def __init__(self, client: LLMClient):
         self._client = client
+        self._last_token_usage: dict = {"input": 0, "output": 0}
 
     def complete(self, system: str, user: str) -> str:
-        return self._client.complete(system, user)
+        r = self._client.complete(system, user)
+        if isinstance(r, str):
+            self._last_token_usage = {"input": 0, "output": 0}
+            return r
+        self._last_token_usage = {"input": int(getattr(r, "input_tokens", 0) or 0), "output": int(getattr(r, "output_tokens", 0) or 0)}
+        return r.text
+
+    def complete_with_tokens(self, system: str, user: str) -> tuple:
+        r = self._client.complete(system, user)
+        if isinstance(r, str):
+            self._last_token_usage = {"input": 0, "output": 0}
+            return (r, 0, 0)
+        i, o = int(getattr(r, "input_tokens", 0) or 0), int(getattr(r, "output_tokens", 0) or 0)
+        self._last_token_usage = {"input": i, "output": o}
+        return (r.text, i, o)
+
+    def get_token_usage(self) -> dict:
+        return self._last_token_usage
 
     def get_provider_info(self) -> dict:
         return {

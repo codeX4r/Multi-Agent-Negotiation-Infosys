@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnalyticsSummaryCard } from '@/features/arena/AnalyticsSummaryCard';
 import {
   ArrowLeft, ArrowRight, CheckCircle, XCircle,
@@ -13,10 +13,18 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { getScenario, PERSONALITIES, CLIMATES, BACKDROPS, AUTONOMY, SEAT_COLORS, fmtVal } from '@/engine/scenarios';
 import type { Agent, Scenario, SimulationState } from '@/engine/types';
+import {
+  buildExportData,
+  downloadJsonExport,
+  downloadCsvExport,
+  downloadPdfExport,
+  type ExportOptions,
+  type ExportFormat,
+} from '@/lib/export';
 
 export function OutcomeScreen() {
   const { setScreen, go } = useUIStore();
-  const { engineState, transcript, backendAnalytics } = useSessionStore();
+  const { engineState, transcript, backendAnalytics, tokenUsage } = useSessionStore();
   const { draft, buildEngineConfig, getResolvedScenario } = useConfigStore();
 
   const scenario = engineState ? getResolvedScenario(engineState.scenario) : null;
@@ -49,9 +57,27 @@ export function OutcomeScreen() {
     useUIStore.getState().setScreen('replay');
   };
 
-  const handleExport = () => {
-    // Export functionality
-    exportReport();
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const handleExport = (format: ExportFormat = 'pdf') => {
+    setExportOpen(false);
+    if (!engineState || !scenario || !config) return;
+    try {
+      const exportData = buildExportData(engineState, scenario, config, backendAnalytics, tokenUsage);
+      const options: ExportOptions = {
+        format,
+        includeTranscript: true,
+        includeOffers: true,
+        includeAnalytics: true,
+        includeTokenUsage: true,
+      };
+      if (format === 'pdf') downloadPdfExport(exportData, options);
+      else if (format === 'json') downloadJsonExport(exportData, options);
+      else downloadCsvExport(exportData);
+      useUIStore.getState().showToast(`Exported ${format.toUpperCase()} report`);
+    } catch (err) {
+      useUIStore.getState().showToast(err instanceof Error ? err.message : 'Export failed');
+    }
   };
 
   if (!engineState || !scenario || !report) {
@@ -79,9 +105,37 @@ export function OutcomeScreen() {
             <Button className="primary" onClick={handleOpenReplay}>
               <RotateCcw size={16} /> Open Replay Lab
             </Button>
-            <Button onClick={handleExport}>
-              <Download size={16} /> Export
-            </Button>
+            <div style={{ position: 'relative', display: 'inline-block' }}>
+              <Button onClick={() => setExportOpen((v) => !v)}>
+                <Download size={16} /> Export ▾
+              </Button>
+              {exportOpen && (
+                <div
+                  className="card"
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    top: '110%',
+                    zIndex: 30,
+                    minWidth: 165,
+                    padding: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <button className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={() => handleExport('pdf')}>
+                    PDF Report (.pdf)
+                  </button>
+                  <button className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={() => handleExport('json')}>
+                    JSON Data (.json)
+                  </button>
+                  <button className="btn ghost" style={{ justifyContent: 'flex-start' }} onClick={() => handleExport('csv')}>
+                    CSV Tables (.csv)
+                  </button>
+                </div>
+              )}
+            </div>
             <Button className="ghost" onClick={handleNewSession}>
               <Plus size={16} /> New session
             </Button>
@@ -102,7 +156,12 @@ export function OutcomeScreen() {
           <Card>
             <span className="pill">ROUNDS</span>
             <div className="kpi">{report.rounds} / {engineState.maxRounds}</div>
-            <p className="mini">{CLIMATES[engineState.climate].label} climate</p>
+            <p className="mini">
+              {CLIMATES[engineState.climate].label} climate
+              {tokenUsage && (tokenUsage.input + tokenUsage.output > 0)
+                ? ` · ${(tokenUsage.input + tokenUsage.output).toLocaleString()} LLM tokens`
+                : ''}
+            </p>
           </Card>
           <Card>
             <span className="pill">{draft.roles?.includes('auditor') ? 'AUDITOR, FAIRNESS' : 'SPREAD'}</span>

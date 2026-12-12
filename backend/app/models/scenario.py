@@ -33,3 +33,5 @@ class NegotiationResponse(BaseModel):
     satisfaction: dict[str, float]
     transcript: list[TranscriptEntry]
     analytics: dict[str, Any] | None = None
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0

@@ -840,6 +840,19 @@ def run_ai_turns(req: HumanStepRequest) -> HumanStepResponse:
         new_entries=new_entries,
         transcript=transcript,
         stalled_rounds=stalled_rounds,
+    ).model_copy(
+        update={
+            "total_input_tokens": sum(
+                a.get_token_usage().get("input", 0)
+                for a in llm_agents.values()
+                if hasattr(a, "get_token_usage")
+            ),
+            "total_output_tokens": sum(
+                a.get_token_usage().get("output", 0)
+                for a in llm_agents.values()
+                if hasattr(a, "get_token_usage")
+            ),
+        }
     )
 
 

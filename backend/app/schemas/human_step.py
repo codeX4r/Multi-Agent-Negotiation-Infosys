@@ -49,4 +49,6 @@ class HumanStepResponse(BaseModel):
     stalled_rounds: int = 0
     climate_pressure: float = 0.32
     analytics: Optional[dict[str, Any]] = None
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
     parties: list[dict[str, Any]] = Field(default_factory=list)

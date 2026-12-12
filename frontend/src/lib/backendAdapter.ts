@@ -149,6 +149,8 @@ interface BackendRunResponse {
   }>;
   transcript: BackendTranscriptEntry[];
   analytics?: BackendAnalytics | null;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
 }
 
 export interface BackendScenarioConfig {
@@ -283,6 +285,8 @@ export interface BackendArenaUpdate {
   transcript: TranscriptEntry[];
   tableOffer: Offer | null;
   analytics?: BackendAnalytics | null;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
 }
 
 const API_URL = (
@@ -707,7 +711,14 @@ export function adaptBackendResult(
     backendOutcome: result.outcome,
   };
 
-  return { state, transcript, tableOffer, analytics: result.analytics ?? null };
+  return {
+    state,
+    transcript,
+    tableOffer,
+    analytics: result.analytics ?? null,
+    totalInputTokens: result.total_input_tokens,
+    totalOutputTokens: result.total_output_tokens,
+  };
 }
 
 // ─── LLM Wording API ───

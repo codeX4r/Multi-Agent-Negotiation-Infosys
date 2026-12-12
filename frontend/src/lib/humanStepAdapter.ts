@@ -43,6 +43,8 @@ export interface BackendHumanStepResponse {
   stalled_rounds: number;
   climate_pressure: number;
   analytics: BackendAnalytics | null;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
   parties: Array<Record<string, unknown>>;
 }
 

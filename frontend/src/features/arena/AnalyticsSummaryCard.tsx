@@ -5,9 +5,10 @@ import type { BackendAnalytics } from "./backend-simulation-api";
 
 interface AnalyticsSummaryCardProps {
   analytics?: BackendAnalytics | null;
+  tokenUsage?: { input: number; output: number } | null;
 }
 
-export function AnalyticsSummaryCard({ analytics }: AnalyticsSummaryCardProps) {
+export function AnalyticsSummaryCard({ analytics, tokenUsage }: AnalyticsSummaryCardProps) {
   if (!analytics) return null;
 
   const { zopa, pareto } = analytics;
@@ -61,6 +62,14 @@ export function AnalyticsSummaryCard({ analytics }: AnalyticsSummaryCardProps) {
               <strong>{pareto.value_left_on_table.toFixed(2)}</strong>
             </div>
           )}
+        </div>
+      )}
+      {tokenUsage && (tokenUsage.input > 0 || tokenUsage.output > 0) && (
+        <div className="backend-satisfaction-list" style={{ marginTop: "0.75rem" }}>
+          <div className="metricline">
+            <span>LLM Tokens</span>
+            <strong>{tokenUsage.input.toLocaleString()} in / {tokenUsage.output.toLocaleString()} out</strong>
+          </div>
         </div>
       )}
     </Card>

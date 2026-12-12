@@ -12,6 +12,16 @@ from llm_wording_engine.tests.test_engine import buyer_req
 REPLY = json.dumps({"reasoning": "They anchored high; I counter low but keep warranty.", "decision": "counter",
                     "message": "That is well above budget. We can do 10 lakh with 20-day delivery.",
                     "offer": {"price": 1000000, "delivery": 20, "warranty": 18}, "tone": "warm"})
+# Responses with token usage for each provider
+REPLY_WITH_TOKENS_GEMINI = json.dumps({
+    "candidates": [{"content": {"parts": [{"text": REPLY}]}}],
+    "usageMetadata": {"promptTokenCount": 150, "candidatesTokenCount": 75}
+})
+REPLY_WITH_TOKENS_OLLAMA = json.dumps({
+    "message": {"role": "assistant", "content": REPLY},
+    "prompt_eval_count": 120,
+    "eval_count": 60
+})
 SEEN = []
 
 
@@ -41,7 +51,7 @@ class Fake(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         SEEN.append(("POST", self.path, body))
         if self.path.startswith("/api/chat"):
-            self._send({"message": {"role": "assistant", "content": REPLY}})
+            self._send({"message": {"role": "assistant", "content": REPLY}, "prompt_eval_count": 120, "eval_count": 60})
         elif "thinkingConfig" in body.get("generationConfig", {}) and "reject-thinking" in self.path:
             b = b'{"error": {"code": 400, "message": "thinkingConfig not supported"}}'
             self.send_response(400)
@@ -50,7 +60,8 @@ class Fake(BaseHTTPRequestHandler):
             self.wfile.write(b)
         else:
             self._send({"candidates": [{"content": {"parts": [
-                {"text": "internal thoughts", "thought": True}, {"text": REPLY}]}}]})
+                {"text": "internal thoughts", "thought": True}, {"text": REPLY}]}}],
+                "usageMetadata": {"promptTokenCount": 150, "candidatesTokenCount": 75}})
 
 
 @pytest.fixture(scope="module")
@@ -65,6 +76,10 @@ def test_ollama_round_trip(server):
     eng = WordingEngine(client=OllamaClient(host=server))
     res = eng.reason(buyer_req())
     assert res.source == "llm" and res.provider == "ollama" and res.offer["price"] == 1000000
+    assert res.token_usage is not None
+    assert res.token_usage.input_tokens == 120
+    assert res.token_usage.output_tokens == 60
+    assert res.token_usage.total_tokens == 180
     body = SEEN[-1][2]
     assert body["format"] == "json" and body["messages"][0]["role"] == "system"
 
@@ -76,6 +91,10 @@ def test_gemini_picks_current_flash_model_and_parses(server, monkeypatch):
     assert client.model == "gemini-flash-lite-latest"  # fast alias preferred over heavier models
     res = WordingEngine(client=client).reason(buyer_req())
     assert res.source == "llm" and res.decision == "counter"
+    assert res.token_usage is not None
+    assert res.token_usage.input_tokens == 150
+    assert res.token_usage.output_tokens == 75
+    assert res.token_usage.total_tokens == 225
     method, path, body = SEEN[-1]
     assert path.endswith("gemini-flash-lite-latest:generateContent")
     assert "systemInstruction" in body and "Full conversation so far" in body["contents"][0]["parts"][0]["text"]

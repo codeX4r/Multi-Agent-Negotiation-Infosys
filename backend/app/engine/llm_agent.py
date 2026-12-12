@@ -199,6 +199,8 @@ class LLMAgent:
         self.config = config
         self.provider = provider
         self.max_retries = max_retries
+        self._total_input_tokens = 0
+        self._total_output_tokens = 0
         self.issues = issues
         self.constraint = constraint
         self._agent_profile = AgentProfile(
@@ -214,6 +216,9 @@ class LLMAgent:
 
     def _resolve_issues(self, scenario: str) -> List[NegotiationIssue]:
         return self.issues if self.issues is not None else _get_issues_for_scenario(scenario)
+
+    def get_token_usage(self) -> dict:
+        return {"input": getattr(self, "_total_input_tokens", 0), "output": getattr(self, "_total_output_tokens", 0)}
 
     def _build_prompt(self, context: NegotiationContext) -> tuple[str, str]:
         """Build system and user prompts with all negotiation context."""
@@ -375,7 +380,13 @@ Make your decision now. Return ONLY the JSON object."""
         last_exception = None
         for attempt in range(self.max_retries):
             try:
-                raw = self.provider.complete(system_prompt, user_prompt)
+                res = self.provider.complete_with_tokens(system_prompt, user_prompt) if hasattr(self.provider, "complete_with_tokens") else None
+                if isinstance(res, tuple) and len(res) == 3:
+                    raw, in_tok, out_tok = res
+                    self._total_input_tokens += int(in_tok or 0)
+                    self._total_output_tokens += int(out_tok or 0)
+                else:
+                    raw = self.provider.complete(system_prompt, user_prompt)
                 is_last_attempt = attempt == self.max_retries - 1
                 decision = self._parse_response(
                     raw,
@@ -394,6 +405,10 @@ Make your decision now. Return ONLY the JSON object."""
 
             except Exception as e:
                 last_exception = e
+                tu = self.provider.get_token_usage() if hasattr(self.provider, "get_token_usage") else None
+                if isinstance(tu, dict):
+                    self._total_input_tokens += tu.get("input", 0) if isinstance(tu.get("input", 0), int) else 0
+                    self._total_output_tokens += tu.get("output", 0) if isinstance(tu.get("output", 0), int) else 0
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
                 logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
 

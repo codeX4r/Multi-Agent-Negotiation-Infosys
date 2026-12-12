@@ -48,15 +48,22 @@ class WordingRequest(BaseModel):
     }
 
 
+class TokenUsage(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
 class WordingResponse(BaseModel):
     """Response with LLM-generated wording."""
     message: str | None
     source: Literal["llm", "fallback"] = "fallback"
     provider: str | None = None
     model: str | None = None
+    token_usage: TokenUsage | None = None
 
 
 # Re-export NegotiationResponse from models for API use
 from app.models import NegotiationResponse
 
-__all__ = ["RunRequest", "NegotiationResponse", "Personality", "WordingRequest", "WordingResponse"]
+__all__ = ["RunRequest", "NegotiationResponse", "Personality", "TokenUsage", "WordingRequest", "WordingResponse"]
