@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/Card";
 import { useConfigStore } from "@/stores/config-store";
 import { useUIStore } from "@/stores/ui-store";
 import { SCENARIOS } from "@/engine/scenarios";
-import type { PersonalityType } from "@/engine/types";
+import { KIND_FORMATTERS, type PersonalityType } from "@/engine/types";
 import { buildBackendScenarioConfig } from "@/lib/backendAdapter";
 import {
   runBackendNegotiation,
@@ -76,6 +76,10 @@ function buildRequest(
 
 function formatTerms(scenario: BackendNegotiationResult["scenario"], terms: BackendTerms) {
   const number = (value: number) => value.toLocaleString("en-IN");
+  const formatIssue = (id: string, value: number) => {
+    const issue = SCENARIOS[scenario].issues.find((item) => item.id === id);
+    return issue ? KIND_FORMATTERS[issue.kind](value) : number(value);
+  };
   const payment = terms.payment_days === undefined
     ? []
     : [[
@@ -87,7 +91,7 @@ function formatTerms(scenario: BackendNegotiationResult["scenario"], terms: Back
 
   if (scenario === "vendor") {
     return [
-      ["Price", `₹${number(terms.price ?? 0)}`],
+      ["Price", formatIssue("price", terms.price ?? 0)],
       ["Delivery", `${number(terms.delivery_days ?? 0)} days`],
       ["Warranty", `${number(terms.warranty_months ?? 0)} months`],
       ...payment,
@@ -95,17 +99,17 @@ function formatTerms(scenario: BackendNegotiationResult["scenario"], terms: Back
   }
   if (scenario === "job") {
     return [
-      ["Base salary", `₹${number((terms.salary ?? 0) * 100000)}`],
-      ["Joining bonus", `₹${number((terms.bonus ?? 0) * 100000)} `],
+      ["Base salary", formatIssue("salary", terms.salary ?? 0)],
+      ["Joining bonus", formatIssue("bonus", terms.bonus ?? 0)],
       ["Joining date", `${number(terms.start ?? 0)} weeks`],
       ["Remote days", `${number(terms.remote ?? 0)} days/week`],
     ];
   }
   if (scenario === "budget") {
     return [
-      ["Engineering", `₹${number(terms.eng ?? 0)}L`],
-      ["Marketing", `₹${number(terms.mkt ?? 0)}L`],
-      ["Operations", `₹${number(terms.ops ?? 0)}L`],
+      ["Engineering", formatIssue("eng", terms.eng ?? 0)],
+      ["Marketing", formatIssue("mkt", terms.mkt ?? 0)],
+      ["Operations", formatIssue("ops", terms.ops ?? 0)],
       ["Timeline", `${number(terms.timeline ?? 0)} months`],
     ];
   }
@@ -170,7 +174,15 @@ export function BackendSimulationScreen() {
 
     void run();
     return () => controller.abort();
-  }, [attempt, draft.deadlockN, draft.roleOverrides, draft.rounds, draft.scenarioId, draft.seats]);
+  }, [
+    attempt,
+    draft.deadlockN,
+    draft.openingOffer,
+    draft.roleOverrides,
+    draft.rounds,
+    draft.scenarioId,
+    draft.seats,
+  ]);
 
   const scenarioName = draft.scenarioId && draft.scenarioId in SCENARIOS
     ? SCENARIOS[draft.scenarioId].name
@@ -178,6 +190,12 @@ export function BackendSimulationScreen() {
   const scenarioDescription = draft.scenarioId
     ? SCENARIO_DESCRIPTIONS[draft.scenarioId] ?? "Negotiate the terms of the selected scenario."
     : "Negotiate the terms of the selected scenario.";
+  const participantIds = new Set((result?.parties ?? []).map((party) => party.id));
+  const publicTranscript = result?.transcript.filter((entry) =>
+    entry.speaker_id
+      ? participantIds.has(entry.speaker_id)
+      : result.parties?.some((party) => party.role === entry.speaker) ?? false,
+  ) ?? [];
 
   return (
     <section className="screen active">
@@ -245,9 +263,9 @@ export function BackendSimulationScreen() {
           <Card className="backend-run">
             <h3>Negotiation transcript</h3>
             <div className="backend-transcript">
-              {result.transcript.map((entry, index) => (
+              {publicTranscript.map((entry, index) => (
                 <article
-                  className={`backend-turn ${index === 0 || entry.speaker === result.transcript[0]?.speaker ? "opener" : "responder"}`}
+                  className={`backend-turn ${index === 0 || entry.speaker === publicTranscript[0]?.speaker ? "opener" : "responder"}`}
                   key={`${entry.round}-${index}`}
                 >
                   <div className="metricline">

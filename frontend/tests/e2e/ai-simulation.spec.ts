@@ -1,4 +1,8 @@
 import { test, expect } from '@playwright/test';
+import type {
+  BackendNegotiationRequest,
+  BackendTerms,
+} from '@/features/arena/backend-simulation-api';
 
 test.describe('AI-AI Simulation Mode - End-to-End', () => {
   test.setTimeout(120000);
@@ -75,7 +79,9 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
 
   test('Project Budget AI-AI Simulation enforces 50L sum constraint and renders analytics', async ({ page }) => {
     // Mock FastAPI /api/v1/negotiate/run with a realistic 3-party Budget simulation response
+    let runRequest: BackendNegotiationRequest | undefined;
     await page.route('**/api/v1/negotiate/run', async (route) => {
+      runRequest = route.request().postDataJSON();
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -103,8 +109,8 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
               speaker_id: 'eng',
               decision: 'open',
               utility: 0.92,
-              message: 'Engineering requires 28L to hit Q3 delivery milestones.',
-              offer: { eng: 28, mkt: 12, ops: 10, timeline: 5 },
+              message: 'Engineering requires ₹28 L to hit Q3 delivery milestones.',
+              offer: { eng: 28, mkt: 14, ops: 8, timeline: 9 },
               reasoning: 'Anchor high on engineering allocation.',
             },
             {
@@ -113,7 +119,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
               speaker_id: 'mkt',
               decision: 'counter',
               utility: 0.78,
-              message: 'We need at least 18L for launch campaigns; proposing 20/18/12.',
+              message: 'We need at least ₹18 L for launch campaigns; proposing 20/18/12.',
               offer: { eng: 20, mkt: 18, ops: 12, timeline: 6 },
               reasoning: 'Rebalance toward marketing growth.',
             },
@@ -123,7 +129,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
               speaker_id: 'ops',
               decision: 'counter',
               utility: 0.62,
-              message: 'To keep support stable, let us agree on 22L Eng, 15L Mkt, 13L Ops over 6 months.',
+              message: 'To keep support stable, let us agree on ₹22 L Eng, ₹15 L Mkt, ₹13 L Ops over 6 months.',
               offer: { eng: 22, mkt: 15, ops: 13, timeline: 6 },
               reasoning: 'Balanced 50L split satisfying all walk-aways.',
             },
@@ -146,6 +152,16 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
               message: 'Accepted. Let us execute.',
               offer: null,
               reasoning: 'Acceptable campaign budget.',
+            },
+            {
+              round: 4,
+              speaker: 'Orchestrator',
+              speaker_id: 'orchestrator',
+              decision: 'message',
+              utility: 0,
+              message: 'Internal round status must not appear in public chat.',
+              offer: null,
+              reasoning: '',
             },
           ],
           analytics: {
@@ -183,6 +199,17 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
     await expect(page.locator('#briefing')).toContainText('Ops Head');
 
     await page.click('#briefing .actions button.primary');
+    await expect.poll(() => runRequest?.config?.currency).toBe('INR');
+    expect(runRequest?.config?.opening_offer).toEqual({
+      eng: 28,
+      mkt: 14,
+      ops: 8,
+      timeline: 9,
+    });
+    await expect.poll(() => runRequest?.config?.issues?.find(({ id }) => id === 'eng')?.unit).toBe('INR lakh');
+    await expect(page.locator('#arena')).toContainText('₹22 L Eng');
+    await expect(page.locator('#transcript')).not.toContainText('Orchestrator');
+    await expect(page.locator('#transcript')).not.toContainText('Internal round status');
     await expect(page.locator('#arena')).toContainText('Deal reached', { timeout: 20000 });
     await page.click('#arena button:has-text("Finish")');
 
@@ -192,4 +219,102 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
     await expect(page.locator('#outcome')).toContainText('₹15 L');
     await expect(page.locator('#outcome')).toContainText('₹13 L');
   });
+
+  for (const scenario of [
+    {
+      id: 'vendor' as const,
+      title: 'Vendor Pricing',
+      slider: 'Opening Price',
+      key: 'ArrowLeft',
+      openingOffer: { price: 1240000, delivery_days: 40, warranty_months: 6, payment_days: 0 },
+    },
+    {
+      id: 'job' as const,
+      title: 'Job Offer',
+      slider: 'Opening Base salary',
+      key: 'ArrowRight',
+      openingOffer: { salary: 14.5, bonus: 0, start: 3, remote: 2 },
+    },
+    {
+      id: 'budget' as const,
+      title: 'Project Budget',
+      slider: 'Opening Engineering',
+      key: 'ArrowLeft',
+      openingOffer: { eng: 27, mkt: 14, ops: 9, timeline: 9 },
+    },
+  ]) {
+    test(`${scenario.title} Simulation sends its custom opening offer`, async ({ page }) => {
+      let runRequest: BackendNegotiationRequest | undefined;
+      await page.route('**/api/v1/negotiate/run', async (route) => {
+        runRequest = route.request().postDataJSON() as BackendNegotiationRequest;
+        const request = runRequest;
+        const config = request.config;
+        if (!config?.opening_offer) {
+          throw new Error('The Simulation request omitted its configured opening offer.');
+        }
+        const opener = config.parties.find((party) => party.id === config.opener_id);
+        if (!opener) throw new Error('The Simulation request omitted its configured opener.');
+        const transcript: Array<{
+          round: number;
+          speaker: string;
+          speaker_id: string;
+          decision: string;
+          utility: number;
+          message: string;
+          offer: BackendTerms | null;
+          reasoning: string;
+        }> = [{
+          round: 0,
+          speaker: opener.role,
+          speaker_id: opener.id,
+          decision: 'open',
+          utility: 0.9,
+          message: 'Configured opening terms.',
+          offer: config.opening_offer,
+          reasoning: 'Use the configured opening terms.',
+        }];
+        for (const party of config.parties) {
+          if (party.id === config.opener_id) continue;
+          transcript.push({
+            round: 1,
+            speaker: party.role,
+            speaker_id: party.id,
+            decision: 'accept',
+            utility: 0.8,
+            message: 'I accept the configured offer.',
+            offer: null,
+            reasoning: 'The current terms are acceptable.',
+          });
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            scenario: scenario.id,
+            outcome: 'deal',
+            outcome_reason: 'All parties accepted the configured opening offer.',
+            rounds: 1,
+            final_terms: config.opening_offer,
+            satisfaction: Object.fromEntries(config.parties.map((party) => [party.role, 0.8])),
+            personalities: Object.fromEntries(config.parties.map((party) => [party.role, party.personality])),
+            parties: config.parties,
+            transcript,
+          }),
+        });
+      });
+
+      await page.goto('/');
+      await page.getByRole('button', { name: 'Start new negotiation' }).click();
+      await page.locator('.modecard:has(h3:has-text("Simulation, Watch"))').click();
+      await page.locator(`.scard:has(h3:has-text("${scenario.title}"))`).click();
+      await page.getByRole('button', { name: 'Next: Table setup' }).click();
+      await page.getByRole('checkbox', { name: 'Customize opening offer' }).check();
+      await page.getByRole('slider', { name: scenario.slider }).press(scenario.key);
+      await page.getByRole('button', { name: 'Next: Briefing' }).click();
+      await page.getByRole('button', { name: 'Enter Arena' }).click();
+
+      await expect.poll(() => runRequest?.config?.opening_offer).toEqual(scenario.openingOffer);
+      await expect(page.locator('#arena')).toContainText('Configured opening terms.');
+    });
+  }
 });

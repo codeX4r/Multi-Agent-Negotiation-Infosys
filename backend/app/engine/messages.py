@@ -66,6 +66,10 @@ def _format_inr(value: float) -> str:
     return ",".join(groups + [last])
 
 
+def _format_lakh(value: float) -> str:
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
 def write_message(
     agent: AgentProfile,
     decision: str,
@@ -89,14 +93,14 @@ def write_message(
     if terms and decision in ("open", "counter"):
         if terms.eng is not None and terms.mkt is not None and terms.ops is not None and terms.timeline is not None:
             base += (
-                f" My offer: Engineering {terms.eng:,.0f}L, Marketing {terms.mkt:,.0f}L, "
-                f"Operations {terms.ops:,.0f}L, Timeline {terms.timeline} months."
+                f" My offer: Engineering ₹{terms.eng:,.0f}L, Marketing ₹{terms.mkt:,.0f}L, "
+                f"Operations ₹{terms.ops:,.0f}L, Timeline {terms.timeline} months."
             )
             return base
         if terms.salary is not None:
             base += (
-                f" My offer: ₹{_format_inr(terms.salary * 100000)} salary, "
-                f"₹{_format_inr(terms.bonus * 100000)} joining bonus, "
+                f" My offer: ₹{terms.salary:.1f} LPA salary, "
+                f"₹{_format_lakh(terms.bonus)}L joining bonus, "
                 f"{terms.start} weeks, {terms.remote} remote days/week."
             )
             return base
@@ -115,10 +119,8 @@ def format_terms(terms: Terms) -> str:
             f"Operations ₹{values['ops']:,}L, Timeline {values['timeline']} months"
         )
     if "salary" in values:
-        salary_rupees = values["salary"] * 100000
-        bonus_rupees = values["bonus"] * 100000
         return (
-            f"₹{_format_inr(salary_rupees)} salary, ₹{_format_inr(bonus_rupees)} joining bonus, "
+            f"₹{values['salary']:.1f} LPA salary, ₹{_format_lakh(values['bonus'])}L joining bonus, "
             f"{values['start']} weeks, {values['remote']} remote days/week"
         )
     if "price" in values:

@@ -100,7 +100,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setEngineState: (engineState) => set({ engineState }),
 
   setTranscript: (transcript) => set({ transcript }),
-  appendTranscript: (entry) => set({ transcript: [...get().transcript, entry] }),
+  appendTranscript: (entry) => set((state) => {
+    const alreadyRecorded = entry.by !== 'orchestrator' &&
+      state.transcript.some((existing) =>
+        existing.by === entry.by &&
+        existing.round === entry.round &&
+        existing.turn === entry.turn
+      );
+    return alreadyRecorded
+      ? state
+      : { transcript: [...state.transcript, entry] };
+  }),
 
   setTableOffer: (tableOffer) => set({ tableOffer }),
 

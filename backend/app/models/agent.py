@@ -63,7 +63,7 @@ class NegotiationContext(BaseModel):
     scenario: Literal["vendor", "job", "budget"]
     round_number: int
     max_rounds: int
-    current_offer: Terms
+    current_offer: Optional[Terms] = None
     previous_offer: Optional[Terms] = None
     conversation_history: list[dict[str, Any]]
 

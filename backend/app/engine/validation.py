@@ -231,6 +231,10 @@ def validate_decision(
         if decision.proposed_terms is not None:
             errors.append("reject action must not include proposed_terms")
 
+    elif decision.action == "message":
+        if decision.proposed_terms is not None:
+            errors.append("message action must not include proposed_terms")
+
     elif decision.action == "counter":
         if decision.proposed_terms is None:
             errors.append("counter action must include proposed_terms")

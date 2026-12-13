@@ -20,12 +20,17 @@ import { useSessionStore } from "@/stores/session-store";
 import { getScenario } from "@/engine/scenarios";
 import {
   buildBackendScenarioConfig,
+  getProgressiveStateFromTranscript,
   runBackendScenarioNegotiation,
   adaptBackendResult,
   mapUIScenarioToBackend,
   getBackendWording,
   BackendUnavailableError,
+  runBackendNegotiationStep,
+  toBackendIssueValues,
+  toEngineIssueValues,
   type BackendArenaUpdate,
+  type BackendScenario,
   type WordingRequest,
   type WordingResponse,
 } from "@/lib/backendAdapter";
@@ -111,6 +116,7 @@ export function useSimulation() {
           roles: configDraft.roles || ['timekeeper', 'mediator', 'enforcer', 'injector', 'auditor'],
           autonomy: configDraft.autonomy ?? 2,
           roleOverrides: configDraft.roleOverrides,
+          openingOffer: configDraft.openingOffer,
         };
 
         const engineConfig = buildEngineConfig(draft || sessionDraft);
@@ -127,6 +133,23 @@ export function useSimulation() {
           'project_budget',
         ].includes(engineConfig.scenario);
         const isSimMode = engineConfig.mode === 'simulation' && isBuiltInBackendScenario;
+        const useBackendAgentTurns = engineConfig.mode === 'practice' && isBuiltInBackendScenario;
+        const backendScenario: BackendScenario | null = isBuiltInBackendScenario
+          ? engineConfig.scenario === 'vendor' || engineConfig.scenario === 'job' || engineConfig.scenario === 'budget'
+            ? engineConfig.scenario
+            : mapUIScenarioToBackend(
+              engineConfig.scenario as 'vendor_pricing' | 'job_offer' | 'project_budget'
+            )
+          : null;
+        const backendConfig = useBackendAgentTurns && backendScenario
+          ? buildBackendScenarioConfig({ ...engineConfig, scenario: backendScenario })
+          : null;
+        if (backendConfig && backendScenario) {
+          if (!backendConfig.opening_offer) {
+            throw new Error('The configured opener is missing its opening offer.');
+          }
+          engineConfig.openingOffer = undefined;
+        }
 
         // Set up hooks - minimal for simulation mode (backend runs negotiation)
         sim.setHooks({
@@ -149,7 +172,9 @@ export function useSimulation() {
           },
           onTurn: (entry: TranscriptEntry) => {
             if (isSimMode) return; // Backend transcript played by playBackendTranscript
-            session.appendTranscript(entry);
+            const currentSim = simRef.current || activeSim;
+            const committedTranscript = sim.getTranscript();
+            session.setTranscript([...committedTranscript]);
 
             // Update current speaker and show bubble
             if (entry.by !== "orchestrator") {
@@ -181,7 +206,6 @@ export function useSimulation() {
 
             // Update agent state
             if (entry.by !== "orchestrator") {
-              const currentSim = simRef.current || activeSim;
               const agent = currentSim
                 ?.getState()
                 ?.agents.find((candidate) => candidate.id === entry.by);
@@ -194,7 +218,6 @@ export function useSimulation() {
             }
 
             // Update metrics
-            const currentSim = simRef.current || activeSim;
             const state = currentSim?.getState();
             if (state) {
               session.setEngineState(state);
@@ -234,6 +257,41 @@ export function useSimulation() {
               input?.focus();
             }, 60);
           },
+          agentTurn: useBackendAgentTurns && backendScenario && backendConfig
+            ? async (agent, state) => {
+              const participantIds = new Set(state.agents.map((candidate) => candidate.id));
+              const transcript = state.transcript
+                .filter((entry) => participantIds.has(entry.by))
+                .map((entry) => ({
+                round: entry.round,
+                speaker: entry.name,
+                speaker_id: entry.by,
+                decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : 'message'),
+                message: entry.text,
+                offer: entry.x
+                  ? toBackendIssueValues(entry.x, backendScenario)
+                  : null,
+                }));
+              const response = await runBackendNegotiationStep({
+                scenario: backendScenario,
+                config: backendConfig,
+                current_round: state.table ? state.round : state.turnCount === 0 ? 0 : state.round,
+                table: state.table
+                  ? toBackendIssueValues(state.table.x, backendScenario)
+                  : null,
+                transcript_so_far: transcript,
+                acting_party_id: agent.id,
+              });
+              return {
+                decision: response.decision,
+                offer: response.offer
+                  ? toEngineIssueValues(response.offer, backendScenario)
+                  : null,
+                message: response.message,
+                reasoning: response.reasoning,
+              };
+            }
+            : undefined,
           onModal: async () => {
             return "extend";
           },
@@ -268,14 +326,17 @@ export function useSimulation() {
             if (!backendScenario) return null;
 
             // Build transcript for request
-            const transcript = state.transcript.map(entry => ({
+            const participantIds = new Set(state.agents.map((candidate) => candidate.id));
+            const transcript = state.transcript
+              .filter((entry) => participantIds.has(entry.by))
+              .map(entry => ({
               speaker: entry.name,
               message: entry.text,
               offer: entry.x || null,
               decision: entry.decision || 'message',
               round: entry.round,
               deal_reached: entry.kind === 'deal',
-            }));
+              }));
 
             // Build current offer from table
             const currentOffer = state.table?.x || null;
@@ -329,9 +390,9 @@ export function useSimulation() {
         const initialState = sim.getState();
         if (initialState) {
           session.setEngineState(initialState);
-          session.setTranscript([]);
-          session.setTableOffer(null);
-          session.setCurrentSpeaker(null);
+          session.setTranscript(initialState.transcript);
+          session.setTableOffer(initialState.table);
+          session.setCurrentSpeaker(initialState.table?.by ?? null);
           // Compute initial metrics
           const scenario = getScenario(initialState.scenario);
           session.setConcessionLines(computeConcessionLines(initialState, scenario));
@@ -393,7 +454,7 @@ export function useSimulation() {
         'project_budget',
       ].includes(engineConfig.scenario);
 
-      if (!isBuiltInBackend) {
+      if (!isBuiltInBackend || engineConfig.mode === 'practice') {
         ui.setArenaPlaying(true);
         ui.setArenaPaused(false);
         session.setBackendAnalytics(null);
@@ -592,7 +653,7 @@ export function useSimulation() {
         }
 
         // Update engine state progressively
-        let currentState;
+        let currentState: SimulationState;
         if (i === update.transcript.length - 1) {
           // Last entry - set final state
           currentState = update.state;
@@ -601,15 +662,7 @@ export function useSimulation() {
         } else {
           // Intermediate state — recompute accepts and emo progressively
           const slice = update.transcript.slice(0, i + 1);
-          const latestByParty = new Map<string, TranscriptEntry>();
-          for (const e of slice) latestByParty.set(e.by, e);
-          const latestTableOffer = update.tableOffer;
-          const accepts = latestTableOffer
-            ? participants
-              .filter((p) => p.id !== latestTableOffer.by)
-              .filter((p) => latestByParty.get(p.id)?.decision === 'accept')
-              .map((p) => p.id)
-            : [];
+          const progressiveState = getProgressiveStateFromTranscript(slice, participants);
 
           // Build emo per agent from their last seen utility (backend returns uSelf per turn)
           const emo: Record<string, { v: number; a: number; hist: number[]; ahist: number[] }> = {};
@@ -624,10 +677,15 @@ export function useSimulation() {
 
           currentState = {
             ...update.state,
+            round: progressiveState.round,
+            status: 'running',
+            backendOutcome: undefined,
+            endReason: '',
             transcript: slice,
-            offers: update.state.offers.slice(0, i + 1),
+            offers: progressiveState.offers,
             turnCount: i + 1,
-            accepts,
+            table: progressiveState.table,
+            accepts: progressiveState.accepts,
             emo,
           };
           sessionStore.setEngineState(currentState);

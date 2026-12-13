@@ -1,9 +1,20 @@
 """Negotiation endpoints."""
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from app.schemas.negotiation import RunRequest, NegotiationResponse, WordingRequest, WordingResponse
+from app.schemas.negotiation import (
+    RunRequest,
+    StepRequest,
+    StepResponse,
+    NegotiationResponse,
+    WordingRequest,
+    WordingResponse,
+)
 from app.services.negotiation_service import run_negotiation
+from app.engine.orchestrator import (
+    LLMProviderUnavailableError,
+    run_negotiation_step,
+)
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
 from app.database import get_database
@@ -22,6 +33,23 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_save_negotiation_session, result, req)
 
     return result
+
+
+@router.post("/step", response_model=StepResponse)
+async def negotiate_step(req: StepRequest):
+    """Run one LLM-backed turn for the specified configured party."""
+    try:
+        table = Terms(**req.table) if req.table is not None else None
+        return run_negotiation_step(
+            scenario=req.scenario,
+            config=req.config,
+            current_round=req.current_round,
+            table=table,
+            transcript_so_far=req.transcript_so_far,
+            acting_party_id=req.acting_party_id,
+        )
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):
