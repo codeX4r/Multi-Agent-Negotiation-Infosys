@@ -2425,6 +2425,11 @@
     overflow: hidden;
   }
 
+  .banner.dropdown-open {
+    overflow: visible;
+    z-index: 1;
+  }
+
   .banner.ok {
     background: linear-gradient(120deg, #123d2e, #16304f);
     border: 1px solid #2f7a59;

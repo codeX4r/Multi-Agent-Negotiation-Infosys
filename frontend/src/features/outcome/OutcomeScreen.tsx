@@ -121,7 +121,7 @@ export function OutcomeScreen() {
   return (
     <section id="outcome" className="screen active">
       <div id="outcomebody">
-        <div className={`banner ${report.deal ? 'ok' : 'bad'}`}>
+        <div className={`banner ${report.deal ? 'ok' : 'bad'} ${exportOpen ? 'dropdown-open' : ''}`}>
           <div>
             <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
               Session completed, {scenario.name}
