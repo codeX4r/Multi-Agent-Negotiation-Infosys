@@ -71,9 +71,17 @@ class MessageTests(unittest.TestCase):
                 "manager": "collaborative",
             },
         )
-        accepted = Decision(decision="accept", utility=1, reasoning="The offer works.")
-
-        with patch("app.engine.orchestrator.evaluate_offer", return_value=accepted):
+        import json
+        from unittest.mock import Mock, patch
+        mock_p = Mock()
+        replies = [
+            (json.dumps({"action": "open", "reasoning_summary": "Open", "message": "Opening offer.", "proposed_terms": {"salary": 16, "bonus": 1, "start": 4, "remote": 3}, "concessions": [], "confidence": 0.9}), 20, 10),
+            (json.dumps({"action": "accept", "reasoning_summary": "Works for me", "message": "I can accept this, if the others agree.", "proposed_terms": None, "concessions": [], "confidence": 0.9}), 20, 10),
+            (json.dumps({"action": "accept", "reasoning_summary": "Agreed", "message": "Deal — we have an agreement.", "proposed_terms": None, "concessions": [], "confidence": 0.9}), 20, 10),
+        ]
+        mock_p.complete_with_tokens.side_effect = replies
+        mock_p.complete.side_effect = lambda s, u: replies.pop(0)[0]
+        with patch("app.engine.llm_provider.create_provider", return_value=mock_p):
             result = run_negotiation("job", "collaborative", "collaborative", 3, config)
 
         acceptance_messages = [

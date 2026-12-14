@@ -1,3 +1,4 @@
+import pytest
 """Tests for LLM-driven orchestrator."""
 
 from unittest.mock import Mock, patch
@@ -214,16 +215,11 @@ def test_orchestrator_three_party_job():
         assert result["analytics"]["zopa"]["deal_possible"] is True
 
 
-def test_orchestrator_offline_fallback_without_provider():
-    """When no LLM provider is configured, orchestrator falls back to rule-based engine."""
+def test_orchestrator_requires_live_provider():
+    """When no LLM provider is configured, orchestrator raises instead of falling back offline."""
     with patch("app.engine.llm_provider.create_provider", return_value=None):
-        result = run_negotiation("budget", "aggressive", "collaborative", 8)
-
-    assert result["outcome"] in ("deal", "breakdown", "deadlock")
-    assert len(result["transcript"]) >= 2
-    for entry in result["transcript"]:
-        if entry["offer"] is not None:
-            assert entry["offer"]["eng"] + entry["offer"]["mkt"] + entry["offer"]["ops"] == 50
+        with pytest.raises(RuntimeError, match="Live LLM provider is required"):
+            run_negotiation("budget", "aggressive", "collaborative", 8)
 
 
 if __name__ == "__main__":

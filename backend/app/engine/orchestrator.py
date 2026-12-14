@@ -83,9 +83,10 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
             weights=party.weights,
         )
 
-    use_llm = provider is not None
+    if provider is None:
+        raise RuntimeError("Live LLM provider is required (offline fallback disabled). Check LLM_PROVIDER and API keys in backend/.env.")
     llm_agents = {}
-    if use_llm:
+    if True:
         for party in config.parties:
             agent_config = _party_to_llm_config(party, issues)
             llm_agents[party.id] = LLMAgent(
@@ -120,7 +121,7 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
     opener_profile = agent_profiles[opener_id]
     opener_role = next(p.role for p in config.parties if p.id == opener_id)
 
-    if use_llm:
+    if True:
         opening_context = NegotiationContext(
             scenario=scenario,
             round_number=0,
@@ -191,7 +192,7 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
                 conversation_history=transcript.copy(),
             )
 
-            if use_llm:
+            if True:
                 speaker_agent = llm_agents[speaker_id]
                 decision = speaker_agent.decide(context)
                 validation = validate_decision(

@@ -274,6 +274,26 @@ export function OutcomeScreen() {
       {backendAnalytics && (
           <div style={{ marginTop: 14 }}>
             <AnalyticsSummaryCard analytics={backendAnalytics} />
+
+        <div style={{ marginTop: 14 }}>
+        <Card>
+          <h3>LLM Token Usage</h3>
+          <div className="grid g3" style={{ marginTop: 8 }}>
+            <div className="metricline">
+              <span>Input tokens</span>
+              <strong>{(tokenUsage?.input ?? 0).toLocaleString()}</strong>
+            </div>
+            <div className="metricline">
+              <span>Output tokens</span>
+              <strong>{(tokenUsage?.output ?? 0).toLocaleString()}</strong>
+            </div>
+            <div className="metricline">
+              <span>Total tokens</span>
+              <strong>{((tokenUsage?.input ?? 0) + (tokenUsage?.output ?? 0)).toLocaleString()}</strong>
+            </div>
+          </div>
+        </Card>
+        </div>
           </div>
         )}
     </section>

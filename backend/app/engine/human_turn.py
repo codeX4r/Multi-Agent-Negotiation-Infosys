@@ -536,8 +536,10 @@ def run_ai_turns(req: HumanStepRequest) -> HumanStepResponse:
     )
 
     provider = llm_provider.create_provider()
+    if provider is None:
+        raise RuntimeError("Live LLM provider is required (offline fallback disabled). Check LLM_PROVIDER and API keys in backend/.env.")
     llm_agents: dict[str, LLMAgent] = {}
-    if provider is not None:
+    if True:
         for party in config.parties:
             if party.id == req.human_party_id:
                 continue
@@ -630,7 +632,7 @@ def run_ai_turns(req: HumanStepRequest) -> HumanStepResponse:
                             open_msg = llm_open.message
                             open_reason = llm_open.reasoning_summary
                 except Exception as exc:
-                    logger.warning(f"LLM open fallback for {speaker_id}: {exc}")
+                    raise RuntimeError(f"Live LLM open failed for {speaker_id}: {exc}") from exc
 
             on_table = proposed_open
             last_offers[speaker_id] = proposed_open
@@ -699,7 +701,7 @@ def run_ai_turns(req: HumanStepRequest) -> HumanStepResponse:
                         issues,
                     )
             except Exception as exc:
-                logger.warning(f"LLM turn fallback for {speaker_id}: {exc}")
+                raise RuntimeError(f"Live LLM turn failed for {speaker_id}: {exc}") from exc
 
         if action is None:
             eval_dec = evaluate_offer(

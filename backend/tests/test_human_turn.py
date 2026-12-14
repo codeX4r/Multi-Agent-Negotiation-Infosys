@@ -44,8 +44,19 @@ def _vendor_config(opener_id: str = "buyer") -> NegotiationConfig:
     )
 
 
+def _mock_provider():
+    from unittest.mock import Mock
+    p = Mock()
+    p.complete_with_tokens.side_effect = [
+        ('{"action": "open", "reasoning_summary": "Opening offer", "message": "Opening at 115k.", "proposed_terms": {"price": 115000, "delivery_days": 14, "warranty_months": 12, "payment_days": 15}, "concessions": [], "confidence": 0.9}', 40, 20),
+        ('{"action": "accept", "reasoning_summary": "Acceptable terms", "message": "Agreed.", "proposed_terms": null, "concessions": [], "confidence": 0.9}', 40, 15),
+    ]
+    p.get_token_usage.return_value = {"input": 40, "output": 20}
+    return p
+
+
 def test_ai_opener_advances_and_waits_for_human(monkeypatch):
-    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", _mock_provider)
     cfg = _vendor_config(opener_id="vendor")
 
     res = step_human_negotiation(
@@ -66,7 +77,7 @@ def test_ai_opener_advances_and_waits_for_human(monkeypatch):
 
 
 def test_human_counter_and_accept_reaches_deal(monkeypatch):
-    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", _mock_provider)
     cfg = _vendor_config(opener_id="buyer")
 
     # Turn 1: Human (buyer) opens with a mutually acceptable offer
@@ -90,7 +101,7 @@ def test_human_counter_and_accept_reaches_deal(monkeypatch):
 
 
 def test_human_walk_away_ends_in_breakdown(monkeypatch):
-    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", _mock_provider)
     cfg = _vendor_config(opener_id="buyer")
 
     res = step_human_negotiation(
@@ -108,7 +119,7 @@ def test_human_walk_away_ends_in_breakdown(monkeypatch):
 
 
 def test_human_budget_offer_enforces_50_lakh_total(monkeypatch):
-    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", _mock_provider)
     from app.models import SumConstraint
 
     budget_cfg = NegotiationConfig(
@@ -168,7 +179,7 @@ def test_human_budget_offer_enforces_50_lakh_total(monkeypatch):
     ],
 )
 def test_off_topic_and_greeting_messages_redirect_in_table(monkeypatch, chat_text):
-    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", _mock_provider)
     cfg = _vendor_config(opener_id="buyer")
 
     res = step_human_negotiation(
@@ -188,3 +199,10 @@ def test_off_topic_and_greeting_messages_redirect_in_table(monkeypatch, chat_tex
     assert res.new_entries[1]["human"] is False
     assert res.new_entries[1]["decision"] == "message"
     assert "negotiation" in res.new_entries[1]["message"].lower()
+
+
+def test_ai_turn_raises_without_live_provider(monkeypatch):
+    monkeypatch.setattr("app.engine.llm_provider.create_provider", lambda: None)
+    cfg = _vendor_config(opener_id="vendor")
+    with pytest.raises(RuntimeError, match="Live LLM provider is required"):
+        step_human_negotiation(HumanStepRequest(scenario="vendor", config=cfg, human_party_id="buyer"))

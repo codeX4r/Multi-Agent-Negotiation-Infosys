@@ -138,12 +138,8 @@ async def get_wording(req: WordingRequest):
             model=wording_result.get("model"),
         )
 
-    return WordingResponse(
-        message=None,
-        source="fallback",
-        provider=None,
-        model=None,
-    )
+    from fastapi import HTTPException
+    raise HTTPException(status_code=503, detail="Live LLM provider unavailable (offline fallback disabled).")
 
 @router.post("/step", response_model=HumanStepResponse)
 async def step_human_negotiation_route(req: HumanStepRequest, background_tasks: BackgroundTasks):

@@ -115,7 +115,21 @@ def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
         party["walk_away"] = fixed_by_party[party["id"]]
 
     config = NegotiationConfig.model_validate(config_data)
-    with patch("app.engine.llm_provider.create_provider", return_value=None):
+    from unittest.mock import Mock
+    stalling_provider = Mock()
+    def _stall_reply(system: str, user: str):
+        import json
+        if "Eng Head" in system:
+            terms = {"eng": 30, "mkt": 10, "ops": 10, "timeline": 9}
+        elif "Mkt Head" in system:
+            terms = {"eng": 10, "mkt": 30, "ops": 10, "timeline": 3}
+        else:
+            terms = {"eng": 12, "mkt": 10, "ops": 28, "timeline": 6}
+        action = "open" if "Round: 0" in user else "counter"
+        return (json.dumps({"action": action, "reasoning_summary": "Holding firm", "message": f"Holding at {terms}", "proposed_terms": terms, "concessions": [], "confidence": 0.9}), 20, 10)
+    stalling_provider.complete_with_tokens.side_effect = _stall_reply
+    stalling_provider.complete.side_effect = lambda s, u: _stall_reply(s, u)[0]
+    with patch("app.engine.llm_provider.create_provider", return_value=stalling_provider):
         result = run_negotiation("budget", "aggressive", "collaborative", 12, config=config)
 
     assert result["outcome"] == "deadlock"
