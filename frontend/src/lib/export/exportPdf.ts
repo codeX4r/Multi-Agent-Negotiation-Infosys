@@ -4,7 +4,8 @@
  */
 
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import { applyPlugin } from 'jspdf-autotable';
+applyPlugin(jsPDF);
 import type { ExportOptions, ExportData } from './exportTypes';
 
 /** Page margins */

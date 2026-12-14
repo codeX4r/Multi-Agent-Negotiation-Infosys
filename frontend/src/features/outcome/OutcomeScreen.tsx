@@ -91,7 +91,7 @@ export function OutcomeScreen() {
   return (
     <section id="outcome" className="screen active">
       <div id="outcomebody">
-        <div className={`banner ${report.deal ? 'ok' : 'bad'}`}>
+        <div className={`banner ${report.deal ? 'ok' : 'bad'}`} style={{ overflow: 'visible', position: 'relative', zIndex: 30 }}>
           <div>
             <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
               Session completed, {scenario.name}
@@ -116,7 +116,7 @@ export function OutcomeScreen() {
                     position: 'absolute',
                     right: 0,
                     top: '110%',
-                    zIndex: 30,
+                    zIndex: 100, background: '#11192b', border: '1px solid #2b3a59', boxShadow: '0 12px 28px rgba(0,0,0,0.55)',
                     minWidth: 165,
                     padding: 6,
                     display: 'flex',
