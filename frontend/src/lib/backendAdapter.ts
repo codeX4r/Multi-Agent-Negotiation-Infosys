@@ -46,6 +46,11 @@ export interface WordingResponse {
   source: 'llm' | 'fallback';
   provider: string | null;
   model: string | null;
+  token_usage?: {
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+  };
 }
 
 // Frontend UI scenario IDs (for display)
@@ -154,6 +159,7 @@ interface BackendRunResponse {
 }
 
 export interface BackendScenarioConfig {
+  currency: 'INR';
   parties: Array<{
     id: string;
     role: string;
@@ -163,14 +169,48 @@ export interface BackendScenarioConfig {
     walk_away: Record<string, number>;
     weights: Record<string, number>;
   }>;
-  issues: Array<{ id: string; min: number; max: number; step: number; derived?: boolean }>;
+  issues: Array<{ id: string; min: number; max: number; step: number; derived?: boolean; unit?: string }>;
   opener_id: string;
+  opening_offer?: BackendTerms;
   rounds_limit: number;
   deadlock_after_stalled_rounds: number;
   constraint?: { type: 'sum'; total: number; derived: string; of: string[] };
   climate?: 'stable' | 'volatile' | 'crisis';
   event_frequency?: number;
   orchestrator_autonomy?: number;
+}
+
+export interface BackendStepRequest {
+  scenario: BackendScenario;
+  config: BackendScenarioConfig;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: Array<{
+    round: number;
+    speaker: string;
+    speaker_id: string;
+    decision: BackendDecision;
+    message: string;
+    offer: BackendTerms | null;
+  }>;
+  acting_party_id: string;
+}
+
+export interface BackendStepResponse {
+  round: number;
+  speaker: string;
+  speaker_id: string;
+  decision: 'open' | 'counter' | 'accept' | 'reject' | 'message';
+  utility: number;
+  message: string;
+  offer: BackendTerms | null;
+  reasoning: string;
+  deal_reached: boolean;
+  token_usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  } | null;
 }
 
 export type BackendVendorConfig = BackendScenarioConfig;
@@ -191,30 +231,26 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
   ) {
     throw new Error(`The ${engineConfig.scenario} backend setup requires all three scenario parties.`);
   }
-  const issues = engineConfig.scenarioDef.issues.map(({ id, min, max, step, derived }) => ({
+  const issues = engineConfig.scenarioDef.issues.map(({ id, min, max, step, derived, unit }) => ({
     id,
     min,
     max,
     step,
     ...(derived ? { derived: true } : {}),
+    ...(unit ? { unit } : {}),
   }));
   const issuesById = new Map(engineConfig.scenarioDef.issues.map((issue) => [issue.id, issue]));
   const parties = engineConfig.agents.map((agent) => {
     const target: Record<string, number> = {};
     const walkAway: Record<string, number> = {};
     const weights: Record<string, number> = {};
-    for (const issue of engineConfig.scenarioDef.issues) {
-      const { id, min, max, step } = issue;
+    for (const { id } of issues) {
       const preference = agent.prefs[id];
       if (!preference) {
         throw new Error(`${agent.name} is missing preferences for the ${id} issue.`);
       }
-      const snapVal = (raw: number) => {
-        const clamped = Math.max(min, Math.min(max, raw));
-        return Number((min + Math.round((clamped - min) / step) * step).toFixed(6));
-      };
-      target[id] = snapVal(preference.ideal);
-      walkAway[id] = snapVal(preference.reserve);
+      target[id] = preference.ideal;
+      walkAway[id] = preference.reserve;
       weights[id] = agent.w[id] ?? preference.w;
     }
 
@@ -253,15 +289,43 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
     };
   });
   const openerId = engineConfig.scenarioDef.opener;
-
-  if (!openerId || !parties.some((party) => party.id === openerId)) {
-    throw new Error('The configured Vendor opener must have a seat at the table.');
+  const opener = parties.find((party) => party.id === openerId);
+  if (!openerId || !opener) {
+    throw new Error('The configured scenario opener must have a seat at the table.');
   }
+  const openingIssueValues = engineConfig.openingOffer ?? opener.target;
+  if (
+    Object.keys(openingIssueValues).length !== issues.length ||
+    issues.some((issue) => !(issue.id in openingIssueValues))
+  ) {
+    throw new Error('The opening offer must define every scenario issue exactly once.');
+  }
+  for (const issue of engineConfig.scenarioDef.issues) {
+    const value = openingIssueValues[issue.id];
+    if (!isFiniteNumber(value) || value < issue.min || value > issue.max) {
+      throw new Error(`The opening offer has an invalid ${issue.label} value.`);
+    }
+    const stepCount = (value - issue.min) / issue.step;
+    if (Math.abs(stepCount - Math.round(stepCount)) > 1e-8) {
+      throw new Error(`The opening offer ${issue.label} value must align with its step.`);
+    }
+  }
+  if (engineConfig.scenarioDef.constraint?.type === 'sum') {
+    const { total, derived, of } = engineConfig.scenarioDef.constraint;
+    const constrainedTotal = openingIssueValues[derived] +
+      of.reduce((sum, id) => sum + openingIssueValues[id], 0);
+    if (Math.abs(constrainedTotal - total) > 1e-8) {
+      throw new Error('The Budget opening offer must equal the shared total.');
+    }
+  }
+  const openingOffer = toBackendIssueValues(openingIssueValues, engineConfig.scenario as BackendScenario);
 
   return {
+    currency: engineConfig.scenarioDef.currency ?? 'INR',
     parties,
     issues,
     opener_id: openerId,
+    opening_offer: openingOffer,
     rounds_limit: engineConfig.rounds,
     deadlock_after_stalled_rounds: engineConfig.deadlockN,
     climate: engineConfig.climate,
@@ -289,6 +353,49 @@ export interface BackendArenaUpdate {
   totalOutputTokens?: number;
 }
 
+export function getProgressiveStateFromTranscript(
+  transcript: TranscriptEntry[],
+  participants: Agent[],
+): Pick<SimulationState, 'round' | 'table' | 'offers' | 'accepts'> {
+  let latestOfferIndex = -1;
+  transcript.forEach((entry, index) => {
+    if (entry.x) latestOfferIndex = index;
+  });
+  const latestOffer = latestOfferIndex >= 0 ? transcript[latestOfferIndex] : null;
+  const table = latestOffer?.x
+    ? {
+      by: latestOffer.by,
+      x: latestOffer.x,
+      round: latestOffer.round,
+      turn: latestOffer.turn,
+    }
+    : null;
+  const acceptedAfterOffer = new Set(
+    transcript.slice(latestOfferIndex + 1)
+      .filter((entry) => entry.decision === 'accept')
+      .map((entry) => entry.by),
+  );
+  const accepts = table
+    ? participants
+      .filter((participant) => participant.id !== table.by)
+      .filter((participant) => acceptedAfterOffer.has(participant.id))
+      .map((participant) => participant.id)
+    : [];
+  const offers = transcript.flatMap((entry) => entry.x
+    ? [{ by: entry.by, x: entry.x, round: entry.round, turn: entry.turn }]
+    : []);
+  const lastEntry = transcript.at(-1);
+
+  return {
+    round: Math.max(1, lastEntry?.round ?? 1),
+    table,
+    offers,
+    accepts,
+  };
+}
+
+// API URL configuration - supports NEXT_PUBLIC_API_URL or NEXT_PUBLIC_API_BASE_URL
+// Defaults to localhost:8000 for development, should be set in production
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
@@ -307,7 +414,12 @@ function isNonNegativeInteger(value: unknown): value is number {
 }
 
 function isBackendDecision(value: unknown): value is BackendDecision {
-  return value === 'open' || value === 'counter' || value === 'accept' || value === 'reject';
+  return value === 'open' ||
+    value === 'counter' ||
+    value === 'accept' ||
+    value === 'reject' ||
+    value === 'message' ||
+    value === 'walk';
 }
 
 function isBackendOutcome(value: unknown): value is BackendOutcome {
@@ -372,7 +484,10 @@ function isBackendResponse(
       typeof entry.message === 'string' &&
       typeof entry.reasoning === 'string' &&
       (entry.offer === null || isBackendTerms(entry.offer, expectedScenario)),
-    );
+    ) &&
+    // Token usage fields are optional but must be non-negative integers if present
+    (value.total_input_tokens === undefined || isNonNegativeInteger(value.total_input_tokens)) &&
+    (value.total_output_tokens === undefined || isNonNegativeInteger(value.total_output_tokens));
 }
 
 function toBackendPersonality(personality: Agent['personality']): BackendPersonality {
@@ -394,7 +509,7 @@ export function mapBackendVendorTerms(terms: {
   };
 }
 
-function toEngineIssueValues(
+export function toEngineIssueValues(
   terms: BackendTerms,
   scenario: BackendScenario,
 ): Record<string, number> {
@@ -428,6 +543,117 @@ function toEngineIssueValues(
     values[field] = value;
   }
   return values;
+}
+
+export function toBackendIssueValues(
+  terms: Record<string, number>,
+  scenario: BackendScenario,
+): BackendTerms {
+  if (scenario === 'vendor') {
+    if (
+      !isFiniteNumber(terms.price) ||
+      !isFiniteNumber(terms.delivery) ||
+      !isFiniteNumber(terms.warranty)
+    ) {
+      throw new Error('The current Vendor offer is missing required terms.');
+    }
+    return {
+      price: terms.price,
+      delivery_days: terms.delivery,
+      warranty_months: terms.warranty,
+      ...(isFiniteNumber(terms.payment) ? { payment_days: terms.payment } : {}),
+    };
+  }
+
+  const fields: Array<keyof Pick<
+    BackendTerms,
+    'salary' | 'bonus' | 'start' | 'remote' | 'eng' | 'mkt' | 'ops' | 'timeline'
+  >> = scenario === 'job'
+      ? ['salary', 'bonus', 'start', 'remote']
+      : ['eng', 'mkt', 'ops', 'timeline'];
+  const values: BackendTerms = {};
+  for (const field of fields) {
+    const value = terms[field];
+    if (!isFiniteNumber(value)) {
+      throw new Error(`The current ${scenario} offer is missing ${field}.`);
+    }
+    values[field] = value;
+  }
+  return values;
+}
+
+function isBackendStepResponse(value: unknown, request: BackendStepRequest): value is BackendStepResponse {
+  return isRecord(value) &&
+    isNonNegativeInteger(value.round) &&
+    value.round === request.current_round &&
+    typeof value.speaker === 'string' &&
+    value.speaker.trim().length > 0 &&
+    value.speaker_id === request.acting_party_id &&
+    (value.decision === 'open' ||
+      value.decision === 'counter' ||
+      value.decision === 'accept' ||
+      value.decision === 'reject' ||
+      value.decision === 'message') &&
+    isFiniteNumber(value.utility) &&
+    value.utility >= 0 &&
+    value.utility <= 1 &&
+    typeof value.message === 'string' &&
+    typeof value.reasoning === 'string' &&
+    typeof value.deal_reached === 'boolean' &&
+    (value.offer === null || isBackendTerms(value.offer, request.scenario)) &&
+    ((value.decision === 'open' || value.decision === 'counter')
+      ? value.offer !== null
+      : value.offer === null) &&
+    (value.token_usage === undefined || value.token_usage === null || isRecord(value.token_usage));
+}
+
+export async function runBackendNegotiationStep(
+  request: BackendStepRequest,
+  signal?: AbortSignal,
+): Promise<BackendStepResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/step`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI request failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (!isBackendStepResponse(payload, request)) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the single-turn response contract.',
+    });
+  }
+  return payload;
 }
 
 async function postBackendNegotiation(
@@ -568,32 +794,18 @@ export function adaptBackendResult(
   baseState: SimulationState,
   participants: Agent[],
 ): BackendArenaUpdate {
-  const fallbackAssignments = new Map<string, Agent>();
-  const assignedFallbackAgents = new Set<string>();
-
   const transcript = result.transcript.map((entry, index): TranscriptEntry => {
-    const speakerKey = normalizeRole(entry.speaker);
     let agent = entry.speaker_id
       ? participants.find((participant) => participant.id === entry.speaker_id)
       : undefined;
     agent ??= findSpeakerAgent(entry.speaker, participants);
 
-    if (!agent) {
-      agent = fallbackAssignments.get(speakerKey);
-      if (!agent) {
-        agent = participants.find((participant) => !assignedFallbackAgents.has(participant.id))
-          ?? participants[0];
-        fallbackAssignments.set(speakerKey, agent);
-        assignedFallbackAgents.add(agent.id);
-      }
-    }
-
     const terms = entry.offer ? toEngineIssueValues(entry.offer, result.scenario) : null;
     return {
       turn: index + 1,
       round: entry.round,
-      by: agent.id,
-      name: agent.name,
+      by: agent?.id ?? entry.speaker_id ?? 'orchestrator',
+      name: agent?.name ?? entry.speaker,
       kind: entry.decision === 'accept'
         ? 'accept'
         : entry.decision === 'reject'
@@ -770,4 +982,31 @@ export async function getBackendWording(
   }
 
   return payload as WordingResponse;
+}
+
+export async function analyzeBackendNegotiation(
+  request: {
+    scenario: 'vendor' | 'job' | 'budget';
+    config: BackendScenarioConfig;
+    final_terms: BackendTerms | null;
+  },
+  signal?: AbortSignal,
+): Promise<BackendAnalytics | null> {
+  try {
+    const response = await fetch(`${API_URL}/api/v1/negotiate/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (isRecord(payload) && isRecord(payload.zopa)) {
+      return payload as unknown as BackendAnalytics;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

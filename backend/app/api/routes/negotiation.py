@@ -1,11 +1,20 @@
-from app.engine.human_turn import run_ai_turns
 """Negotiation endpoints."""
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from app.schemas.negotiation import RunRequest, NegotiationResponse, WordingRequest, WordingResponse
-from app.schemas.human_step import HumanStepRequest, HumanStepResponse
+from app.schemas.negotiation import (
+    RunRequest,
+    StepRequest,
+    StepResponse,
+    NegotiationResponse,
+    WordingRequest,
+    WordingResponse,
+)
 from app.services.negotiation_service import run_negotiation
+from app.engine.orchestrator import (
+    LLMProviderUnavailableError,
+    run_negotiation_step,
+)
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
 from app.database import get_database
@@ -24,6 +33,41 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_save_negotiation_session, result, req)
 
     return result
+
+
+@router.post("/analyze")
+async def analyze_negotiation(req: AnalyzeRequest):
+    """Compute ZOPA and Pareto analytics for any configured session (including Practice mode)."""
+    from app.engine.analytics import analyze_zopa, pareto_efficiency
+    from app.engine.orchestrator import _party_to_profile
+
+    agent_list = [_party_to_profile(party, req.config.issues) for party in req.config.parties]
+    zopa_report = analyze_zopa(agent_list, req.config.issues)
+    pareto_report = None
+    if req.final_terms is not None:
+        agreement = Terms(**req.final_terms)
+        pareto_report = pareto_efficiency(agent_list, agreement, req.config.issues)
+    return {
+        "zopa": zopa_report,
+        "pareto": pareto_report,
+    }
+
+
+@router.post("/step", response_model=StepResponse)
+async def negotiate_step(req: StepRequest):
+    """Run one LLM-backed turn for the specified configured party."""
+    try:
+        table = Terms(**req.table) if req.table is not None else None
+        return run_negotiation_step(
+            scenario=req.scenario,
+            config=req.config,
+            current_round=req.current_round,
+            table=table,
+            transcript_so_far=req.transcript_so_far,
+            acting_party_id=req.acting_party_id,
+        )
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):
@@ -130,58 +174,22 @@ async def get_wording(req: WordingRequest):
         approved_terms=approved_terms,
     )
 
+    from app.schemas.negotiation import TokenUsage
+
     if wording_result is not None:
+        tu = wording_result.get("token_usage")
         return WordingResponse(
             message=wording_result["message"],
             source=wording_result["source"],
             provider=wording_result.get("provider"),
             model=wording_result.get("model"),
+            token_usage=TokenUsage(**tu) if isinstance(tu, dict) else None,
         )
 
-    from fastapi import HTTPException
-    raise HTTPException(status_code=503, detail="Live LLM provider unavailable (offline fallback disabled).")
-
-@router.post("/step", response_model=HumanStepResponse)
-async def step_human_negotiation_route(req: HumanStepRequest, background_tasks: BackgroundTasks):
-    """Advance a turn-by-turn Human vs AI negotiation step."""
-    from fastapi import HTTPException
-    from app.engine.human_turn import run_ai_turns, step_human_negotiation
-    from app.schemas.human_step import HumanStepRequest
-
-    try:
-        step_result = step_human_negotiation(req)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
-
-    if step_result.status != "running" and step_result.outcome is not None:
-        result_dict = {
-            "outcome": step_result.outcome,
-            "outcome_reason": step_result.outcome_reason or "Human vs AI session completed.",
-            "rounds": step_result.round_number,
-            "final_terms": step_result.table_offer if step_result.outcome == "deal" else None,
-            "satisfaction": step_result.utilities,
-            "transcript": step_result.transcript,
-            "analytics": step_result.analytics,
-            "parties": step_result.parties,
-        }
-        pseudo_run = RunRequest(
-            scenario=req.scenario,
-            max_rounds=req.config.rounds_limit,
-            config=req.config,
-        )
-        background_tasks.add_task(_save_negotiation_session, result_dict, pseudo_run)
-
-    return step_result
-
-
-@router.post(
-    "/ai-turn",
-    response_model=HumanStepResponse,
-    summary="Execute AI counterparties' negotiation turns",
-    description=(
-        "Advances the AI opponents' turns (opening offer, counter-offer, accept, or reject) "
-        "until control returns to the human seat or the negotiation concludes."
-    ),
-)
-async def post_negotiate_ai_turn(request: HumanStepRequest) -> HumanStepResponse:
-    return run_ai_turns(request)
+    return WordingResponse(
+        message=None,
+        source="fallback",
+        provider=None,
+        model=None,
+        token_usage=None,
+    )

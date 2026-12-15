@@ -56,23 +56,45 @@ class _ProviderWrapper:
         self._last_token_usage: dict = {"input": 0, "output": 0}
 
     def complete(self, system: str, user: str) -> str:
-        r = self._client.complete(system, user)
-        if isinstance(r, str):
+        """Send a completion request and return the response text."""
+        response = self._client.complete(system, user)
+        if isinstance(response, str):
             self._last_token_usage = {"input": 0, "output": 0}
-            return r
-        self._last_token_usage = {"input": int(getattr(r, "input_tokens", 0) or 0), "output": int(getattr(r, "output_tokens", 0) or 0)}
-        return r.text
+            return response
+        self._last_token_usage = {
+            "input": response.input_tokens,
+            "output": response.output_tokens
+        }
+        self._log_token_usage(response)
+        return response.text
 
     def complete_with_tokens(self, system: str, user: str) -> tuple:
-        r = self._client.complete(system, user)
-        if isinstance(r, str):
+        """Send a completion request and return (response_text, input_tokens, output_tokens)."""
+        response = self._client.complete(system, user)
+        if isinstance(response, str):
             self._last_token_usage = {"input": 0, "output": 0}
-            return (r, 0, 0)
-        i, o = int(getattr(r, "input_tokens", 0) or 0), int(getattr(r, "output_tokens", 0) or 0)
-        self._last_token_usage = {"input": i, "output": o}
-        return (r.text, i, o)
+            return (response, 0, 0)
+        self._last_token_usage = {
+            "input": response.input_tokens,
+            "output": response.output_tokens
+        }
+        self._log_token_usage(response)
+        return (response.text, response.input_tokens, response.output_tokens)
+
+    def _log_token_usage(self, response: LLMResponse) -> None:
+        """Log token usage to console after every conversation."""
+        if response.input_tokens or response.output_tokens:
+            total = response.input_tokens + response.output_tokens
+            logger.info(
+                f"LLM Token Usage - Provider: {self._client.provider}, "
+                f"Model: {self._client.model}, "
+                f"Input: {response.input_tokens} tokens, "
+                f"Output: {response.output_tokens} tokens, "
+                f"Total: {total} tokens"
+            )
 
     def get_token_usage(self) -> dict:
+        """Return the token usage from the last API call."""
         return self._last_token_usage
 
     def get_provider_info(self) -> dict:

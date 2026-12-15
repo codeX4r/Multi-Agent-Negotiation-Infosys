@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import type { Agent, SimulationState } from '@/engine/types';
+import { fmtVal, type Agent, type SimulationState } from '@/engine/types';
 import { buildEngineConfig } from '@/engine/simulation';
 import { SCENARIOS } from '@/engine/scenarios';
 import {
@@ -7,9 +7,13 @@ import {
   BackendUnavailableError,
   buildBackendScenarioConfig,
   buildBackendVendorConfig,
+  getProgressiveStateFromTranscript,
   mapBackendVendorTerms,
   runBackendNegotiation,
+  runBackendNegotiationStep,
   runBackendScenarioNegotiation,
+  toBackendIssueValues,
+  toEngineIssueValues,
 } from '@/lib/backendAdapter';
 
 const vendor: Agent = {
@@ -129,6 +133,40 @@ describe('backend adapter', () => {
     });
   });
 
+  it('maps engine terms to backend fields and back for single-turn requests', () => {
+    const engineTerms = {
+      price: 1100000,
+      delivery: 25,
+      warranty: 18,
+      payment: 30,
+    };
+    const backendTerms = {
+      price: 1100000,
+      delivery_days: 25,
+      warranty_months: 18,
+      payment_days: 30,
+    };
+
+    expect(toBackendIssueValues(engineTerms, 'vendor')).toEqual(backendTerms);
+    expect(toEngineIssueValues(backendTerms, 'vendor')).toEqual(engineTerms);
+  });
+
+  it('uses INR formatting and unit metadata for monetary issues in every built-in scenario', () => {
+    const cases = [
+      { scenario: SCENARIOS.vendor, issueId: 'price', value: 1250000, expected: '₹12,50,000' },
+      { scenario: SCENARIOS.job, issueId: 'salary', value: 22, expected: '₹22.0 LPA' },
+      { scenario: SCENARIOS.job, issueId: 'bonus', value: 1.25, expected: '₹1.25 L' },
+      { scenario: SCENARIOS.budget, issueId: 'eng', value: 22, expected: '₹22 L' },
+    ];
+
+    for (const { scenario, issueId, value, expected } of cases) {
+      const issue = scenario.issues.find(({ id }) => id === issueId);
+      expect(scenario.currency).toBe('INR');
+      expect(issue).toBeDefined();
+      expect(issue && fmtVal(issue, value)).toBe(expected);
+    }
+  });
+
   it('builds the backend config from the selected Vendor seats and issue definitions', () => {
     const engineConfig = buildEngineConfig({
       scenarioId: 'vendor',
@@ -146,11 +184,18 @@ describe('backend adapter', () => {
     engineConfig.agents[0].personality = 'collaborative';
 
     expect(buildBackendVendorConfig(engineConfig)).toMatchObject({
+      currency: 'INR',
       opener_id: 'vendor',
+      opening_offer: {
+        price: 1250000,
+        delivery_days: 40,
+        warranty_months: 6,
+        payment_days: 0,
+      },
       rounds_limit: 10,
       deadlock_after_stalled_rounds: 2,
       issues: [
-        { id: 'price', min: 900000, max: 1300000, step: 10000 },
+        { id: 'price', min: 900000, max: 1300000, step: 10000, unit: 'INR' },
         { id: 'delivery', min: 10, max: 45, step: 1 },
         { id: 'warranty', min: 6, max: 36, step: 6 },
         { id: 'payment', min: 0, max: 60, step: 15 },
@@ -180,14 +225,21 @@ describe('backend adapter', () => {
     }));
 
     expect(config.opener_id).toBe('recruiter');
+    expect(config.opening_offer).toEqual({
+      salary: 14,
+      bonus: 0,
+      start: 3,
+      remote: 2,
+    });
+    expect(config.currency).toBe('INR');
     expect(config.parties.map(({ id, role }) => [id, role])).toEqual([
       ['candidate', 'Candidate'],
       ['recruiter', 'Recruiter'],
       ['manager', 'Hiring Mgr'],
     ]);
     expect(config.issues).toEqual([
-      { id: 'salary', min: 12, max: 24, step: 0.5 },
-      { id: 'bonus', min: 0, max: 3, step: 0.25 },
+      { id: 'salary', min: 12, max: 24, step: 0.5, unit: 'INR lakh/year' },
+      { id: 'bonus', min: 0, max: 3, step: 0.25, unit: 'INR lakh' },
       { id: 'start', min: 2, max: 12, step: 1 },
       { id: 'remote', min: 0, max: 5, step: 1 },
     ]);
@@ -226,11 +278,19 @@ describe('backend adapter', () => {
       derived: 'ops',
       of: ['eng', 'mkt'],
     });
+    expect(config.opening_offer).toEqual({
+      eng: 28,
+      mkt: 14,
+      ops: 8,
+      timeline: 9,
+    });
+    expect(config.currency).toBe('INR');
     expect(config.issues.find(({ id }) => id === 'ops')).toMatchObject({
       min: 5,
       max: 28,
       step: 1,
       derived: true,
+      unit: 'INR lakh',
     });
     for (const party of config.parties) {
       expect(party.target.eng + party.target.mkt + party.target.ops).toBe(50);
@@ -247,10 +307,82 @@ describe('backend adapter', () => {
       walk_away.ops,
       walk_away.timeline,
     ])).toEqual([
-      ['eng', 28, 14, 8, 9, 14, 8, 28, 4],
-      ['mkt', 20, 22, 8, 4, 12, 10, 28, 9],
-      ['ops', 24, 8, 18, 7, 12, 30, 8, 3],
+      ['eng', 28, 14, 8, 9, 14, 30, 6, 4],
+      ['mkt', 10, 22, 18, 4, 30, 10, 10, 9],
+      ['ops', 10, 22, 18, 7, 30, 12, 8, 3],
     ]);
+  });
+
+  it.each([
+    ['vendor', { price: 1200000, delivery: 30, warranty: 12, payment: 15 }, {
+      price: 1200000, delivery_days: 30, warranty_months: 12, payment_days: 15,
+    }],
+    ['job', { salary: 16.5, bonus: 1.25, start: 4, remote: 3 }, {
+      salary: 16.5, bonus: 1.25, start: 4, remote: 3,
+    }],
+    ['budget', { eng: 26, mkt: 14, ops: 10, timeline: 7 }, {
+      eng: 26, mkt: 14, ops: 10, timeline: 7,
+    }],
+  ] as const)('maps a custom %s opening offer without changing its values', (scenarioId, openingOffer, expected) => {
+    const scenario = SCENARIOS[scenarioId];
+    const engineConfig = buildEngineConfig({
+      scenarioId,
+      mode: 'simulation',
+      seats: scenario.roles.map((role) => role.id),
+      human: -1,
+      climate: scenario.climate,
+      eventFreq: 2,
+      rounds: 12,
+      deadlockN: 3,
+      backdrop: scenario.backdrop,
+      roles: [],
+      autonomy: 2,
+      openingOffer: openingOffer as Record<string, number>,
+    });
+
+    expect(buildBackendScenarioConfig(engineConfig).opening_offer).toEqual(expected);
+  });
+
+  it('reconstructs the current table and acceptances from each transcript prefix', () => {
+    const participants = [
+      vendor,
+      buyer,
+      { ...buyer, id: 'finance', name: 'Finance', seat: 3 },
+    ];
+    const transcript = [
+      {
+        by: 'vendor', name: 'Vendor', turn: 1, round: 0, kind: 'offer' as const,
+        decision: 'open' as const, text: 'Opening.', x: { price: 1200000, delivery: 35, warranty: 12, payment: 45 },
+      },
+      {
+        by: 'buyer', name: 'Buyer', turn: 2, round: 1, kind: 'accept' as const,
+        decision: 'accept' as const, text: 'Accepted.',
+      },
+      {
+        by: 'finance', name: 'Finance', turn: 3, round: 1, kind: 'offer' as const,
+        decision: 'counter' as const, text: 'Counter.', x: { price: 1100000, delivery: 25, warranty: 18, payment: 30 },
+      },
+    ];
+
+    const afterCounter = getProgressiveStateFromTranscript(transcript, participants);
+    expect(afterCounter.table).toEqual({
+      by: 'finance',
+      x: { price: 1100000, delivery: 25, warranty: 18, payment: 30 },
+      round: 1,
+      turn: 3,
+    });
+    expect(afterCounter.offers).toHaveLength(2);
+    expect(afterCounter.accepts).toEqual([]);
+
+    const afterLatestAcceptance = getProgressiveStateFromTranscript([
+      ...transcript,
+      {
+        by: 'buyer', name: 'Buyer', turn: 4, round: 2, kind: 'accept' as const,
+        decision: 'accept' as const, text: 'Accepted.',
+      },
+    ], participants);
+    expect(afterLatestAcceptance.accepts).toEqual(['buyer']);
+    expect(afterLatestAcceptance.round).toBe(2);
   });
 
   it('maps backend turns to the Arena transcript and uses only backend participants', () => {
@@ -436,6 +568,39 @@ describe('backend adapter', () => {
     expect(update.tableOffer?.x).not.toHaveProperty('payment');
   });
 
+  it('keeps internal transcript events out of participant identity mapping', async () => {
+    const responseWithInternalEvent = {
+      ...response,
+      transcript: [
+        ...response.transcript,
+        {
+          round: 2,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          utility: 0,
+          message: 'Internal round status.',
+          offer: null,
+          reasoning: '',
+        },
+      ],
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(responseWithInternalEvent), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const backendResult = await runBackendNegotiation(vendor, buyer, 8);
+    const update = adaptBackendResult(backendResult, baseState, [buyer, vendor]);
+
+    expect(update.transcript.at(-1)).toMatchObject({
+      by: 'orchestrator',
+      name: 'Orchestrator',
+      decision: 'message',
+      text: 'Internal round status.',
+    });
+  });
+
   it('posts the expected request to the configured backend origin', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify(response), { status: 200 }),
@@ -456,6 +621,88 @@ describe('backend adapter', () => {
         }),
       }),
     );
+  });
+
+  it('posts and validates one configured Practice turn at the step endpoint', async () => {
+    const engineConfig = buildEngineConfig({
+      scenarioId: 'vendor',
+      mode: 'practice',
+      seats: ['vendor', 'buyer', 'finance'],
+      human: 0,
+      climate: 'volatile',
+      eventFreq: 2,
+      rounds: 8,
+      deadlockN: 2,
+      backdrop: 'tradefloor',
+      roles: [],
+      autonomy: 2,
+    });
+    const config = buildBackendScenarioConfig(engineConfig);
+    const request = {
+      scenario: 'vendor' as const,
+      config,
+      current_round: 1,
+      table: {
+        price: 1250000,
+        delivery_days: 40,
+        warranty_months: 6,
+        payment_days: 0,
+      },
+      transcript_so_far: [{
+        round: 0,
+        speaker: 'Vendor',
+        speaker_id: 'vendor',
+        decision: 'open' as const,
+        message: 'Backend opening.',
+        offer: {
+          price: 1250000,
+          delivery_days: 40,
+          warranty_months: 6,
+          payment_days: 0,
+        },
+      }],
+      acting_party_id: 'buyer',
+    };
+    const stepResponse = {
+      round: 1,
+      speaker: 'Buyer',
+      speaker_id: 'buyer',
+      decision: 'counter',
+      utility: 0.72,
+      message: 'Here is our counter.',
+      offer: {
+        price: 1050000,
+        delivery_days: 20,
+        warranty_months: 24,
+        payment_days: 45,
+      },
+      reasoning: 'Improves the buyer’s high-priority price and delivery terms.',
+      deal_reached: false,
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(stepResponse), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runBackendNegotiationStep(request)).resolves.toEqual(stepResponse);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/negotiate/step',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+    );
+
+    const discussionResponse = {
+      ...stepResponse,
+      decision: 'message',
+      message: 'Three weeks supports the handover.',
+      offer: null,
+    };
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(discussionResponse), { status: 200 }),
+    );
+    await expect(runBackendNegotiationStep(request)).resolves.toEqual(discussionResponse);
   });
 
   it('includes the chosen Vendor config in the backend request', async () => {

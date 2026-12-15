@@ -24,6 +24,7 @@ interface ConfigDraft {
   customRoles: Role[];
   customEvents: Event[];
   roleOverrides: Record<string, Partial<Role>>;
+  openingOffer: Record<string, number> | null;
 }
 
 const defaultDraft: ConfigDraft = {
@@ -45,6 +46,7 @@ const defaultDraft: ConfigDraft = {
   customRoles: [],
   customEvents: [],
   roleOverrides: {},
+  openingOffer: null,
 };
 
 interface ConfigState {
@@ -55,6 +57,7 @@ interface ConfigState {
   setHuman: (seat: number) => void;
   swapSeats: (from: number, to: number) => void;
   updateRole: (roleId: string, patch: Partial<Role>) => void;
+  setOpeningOffer: (offer: Record<string, number> | null) => void;
   setClimate: (climate: ConfigDraft['climate']) => void;
   setEventFreq: (freq: ConfigDraft['eventFreq']) => void;
   setRounds: (rounds: number) => void;
@@ -169,6 +172,15 @@ export const useConfigStore = create<ConfigState>()(
           );
           return { draft: { ...state.draft, roleOverrides, customRoles } };
         });
+      },
+
+      setOpeningOffer: (openingOffer) => {
+        set((state) => ({
+          draft: {
+            ...state.draft,
+            openingOffer: openingOffer ? { ...openingOffer } : null,
+          },
+        }));
       },
 
       setClimate: (climate) => {
@@ -306,6 +318,7 @@ export const useConfigStore = create<ConfigState>()(
             customRoles: isCustom ? resolvedRoles : [],
             customEvents: isCustom ? (customBase?.events || scenario.events) : [],
             roleOverrides: {},
+            openingOffer: null,
           },
         }));
       },
@@ -343,6 +356,39 @@ export const useConfigStore = create<ConfigState>()(
         if (draft.mode === 'practice' && (draft.human < 0 || draft.human >= draft.seats.length)) {
           return 'Choose which seat you play.';
         }
+        const openingOffer = draft.openingOffer;
+        if (openingOffer) {
+          const scenario = get().getResolvedScenario(draft.scenarioId);
+          if (!scenario) return 'Choose a scenario before configuring an opening offer.';
+          if (
+            Object.keys(openingOffer).length !== scenario.issues.length ||
+            scenario.issues.some((issue) => !(issue.id in openingOffer))
+          ) {
+            return 'Set an opening value for every scenario issue.';
+          }
+          for (const issue of scenario.issues) {
+            const value = openingOffer[issue.id];
+            if (!Number.isFinite(value) || value < issue.min || value > issue.max) {
+              return `Set a valid opening value for ${issue.label}.`;
+            }
+            const stepCount = (value - issue.min) / issue.step;
+            if (Math.abs(stepCount - Math.round(stepCount)) >= 1e-8) {
+              return `Set the opening value for ${issue.label} to a valid step.`;
+            }
+          }
+          if (scenario.constraint?.type === 'sum') {
+            const { total, derived, of } = scenario.constraint;
+            if (
+              Math.abs(
+                openingOffer[derived] +
+                  of.reduce((sum, id) => sum + openingOffer[id], 0) -
+                  total,
+              ) >= 1e-8
+            ) {
+              return 'The Budget opening offer must equal the shared total.';
+            }
+          }
+        }
         return null;
       },
 
@@ -364,6 +410,7 @@ export const useConfigStore = create<ConfigState>()(
           autonomy: draft.autonomy,
           tab: draft.tab,
           roleOverrides: draft.roleOverrides,
+          openingOffer: draft.openingOffer,
           customScenario: resolvedScenario || undefined,
         });
       },
@@ -394,6 +441,7 @@ export const useConfigStore = create<ConfigState>()(
           customRoles: state.draft.customRoles,
           customEvents: state.draft.customEvents,
           roleOverrides: state.draft.roleOverrides,
+          openingOffer: state.draft.openingOffer,
         },
       }),
     }

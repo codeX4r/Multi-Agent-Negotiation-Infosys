@@ -48,6 +48,7 @@ interface SessionState {
   innerVoiceText: string;
   setInnerVoiceText: (text: string) => void;
 
+  // Token usage tracking for backend simulations
   tokenUsage: { input: number; output: number } | null;
   setTokenUsage: (usage: { input: number; output: number } | null) => void;
 
@@ -104,7 +105,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setEngineState: (engineState) => set({ engineState }),
 
   setTranscript: (transcript) => set({ transcript }),
-  appendTranscript: (entry) => set({ transcript: [...get().transcript, entry] }),
+  appendTranscript: (entry) => set((state) => {
+    const alreadyRecorded = entry.by !== 'orchestrator' &&
+      state.transcript.some((existing) =>
+        existing.by === entry.by &&
+        existing.round === entry.round &&
+        existing.turn === entry.turn
+      );
+    return alreadyRecorded
+      ? state
+      : { transcript: [...state.transcript, entry] };
+  }),
 
   setTableOffer: (tableOffer) => set({ tableOffer }),
 
@@ -146,6 +157,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     set({ engineState: { ...s, climate, pressure: pressureMap[climate] ?? s.pressure } });
   },
 
+  // Token usage tracking for backend simulations
   tokenUsage: null as { input: number; output: number } | null,
   setTokenUsage: (usage) => set({ tokenUsage: usage }),
 }));

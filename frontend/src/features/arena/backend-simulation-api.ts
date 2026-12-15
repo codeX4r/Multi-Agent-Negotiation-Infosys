@@ -71,6 +71,13 @@ export interface BackendAnalytics {
   zopa: ZopaReport;
   pareto: ParetoReport | null;
 }
+
+export interface TokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+}
+
 interface BackendResultBase<Scenario extends BackendScenario, Terms> {
   scenario: Scenario;
   outcome: "deal" | "breakdown" | "deadlock";
@@ -87,6 +94,8 @@ interface BackendResultBase<Scenario extends BackendScenario, Terms> {
   }>;
   transcript: BackendTranscriptEntry<Terms>[];
   analytics?: BackendAnalytics | null;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
 }
 
 export type BackendNegotiationResult =

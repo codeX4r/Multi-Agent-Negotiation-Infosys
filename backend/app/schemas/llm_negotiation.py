@@ -18,7 +18,7 @@ class Concession(BaseModel):
 
 class LLMAgentDecision(BaseModel):
     """Structured decision output from an LLM negotiation agent."""
-    action: Literal["open", "counter", "accept", "reject"]
+    action: Literal["open", "counter", "accept", "reject", "message"]
     reasoning_summary: str = Field(..., max_length=500)
     message: str = Field(..., max_length=1000)
     proposed_terms: Optional[Terms] = None
@@ -27,10 +27,8 @@ class LLMAgentDecision(BaseModel):
 
     @model_validator(mode="after")
     def validate_action_terms(self) -> "LLMAgentDecision":
-        if self.action == "accept" and self.proposed_terms is not None:
-            raise ValueError("accept must not have proposed_terms")
-        if self.action == "reject" and self.proposed_terms is not None:
-            raise ValueError("reject must not have proposed_terms")
+        if self.action in ("accept", "reject", "message") and self.proposed_terms is not None:
+            raise ValueError(f"{self.action} must not have proposed_terms")
         if self.action == "counter" and self.proposed_terms is None:
             raise ValueError("counter must have proposed_terms")
         if self.action == "open" and self.proposed_terms is None:

@@ -6,7 +6,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NegotiationEngine } from '@/engine/orchestrator';
 import { getScenario } from '@/engine/scenarios';
-import type { EngineConfig, Agent, SimulationState } from '@/engine/types';
+import type {
+  EngineConfig,
+  Agent,
+  SimulationState,
+  TranscriptEntry,
+} from '@/engine/types';
 
 describe('Orchestrator', () => {
   let engine: NegotiationEngine;
@@ -106,6 +111,29 @@ describe('Orchestrator', () => {
   });
 
   describe('Step Function', () => {
+    it('records an AI turn only once when step is requested concurrently', async () => {
+      const agentTurn = vi.fn(async () => ({
+        decision: 'message' as const,
+        offer: null,
+        message: 'A single backend response.',
+        reasoning: 'Respond once.',
+      }));
+      engine.hooks.agentTurn = agentTurn;
+
+      const [firstResult, secondResult] = await Promise.all([
+        engine.step(),
+        engine.step(),
+      ]);
+
+      expect([firstResult, secondResult].filter(Boolean)).toHaveLength(1);
+      expect(agentTurn).toHaveBeenCalledTimes(1);
+      const speaker = engine.state!.agents[engine.state!.order[0]].id;
+      const entriesForTurn = engine.state!.transcript.filter(
+        (entry) => entry.round === 1 && entry.by === speaker,
+      );
+      expect(entriesForTurn).toHaveLength(1);
+      expect(entriesForTurn[0].text).toBe('A single backend response.');
+    });
     beforeEach(() => {
       // Set status to running for step function tests
       const state = (engine as any).state;
@@ -129,6 +157,94 @@ describe('Orchestrator', () => {
     it('calls onTurn after agent acts', async () => {
       await engine.step();
       expect(hooks.onTurn).toHaveBeenCalled();
+    });
+
+    it('commits an external LLM turn to transcript, offers, and turn state', async () => {
+      const offer = {
+        price: 1250000,
+        delivery: 40,
+        warranty: 6,
+        payment: 0,
+      };
+      let stateAfterTurn: SimulationState | undefined;
+      let tableAtCall: unknown;
+      const agentTurn = vi.fn(async (_agent: Agent, turnState: SimulationState) => {
+        stateAfterTurn = turnState;
+        tableAtCall = turnState.table;
+        return {
+          decision: 'open' as const,
+          offer,
+          message: 'Backend-generated opening.',
+          reasoning: 'The supplier is anchoring on its priorities.',
+        };
+      });
+      engine.init(config, {
+        agentTurn,
+        onThinking: async () => {},
+        onTurn: vi.fn(),
+        onUpdate: vi.fn(),
+        onHumanTurn: vi.fn(),
+        onModal: async () => 'extend',
+        onEnd: vi.fn(),
+      });
+
+      await engine.step();
+
+      const state = stateAfterTurn!;
+      expect(agentTurn).toHaveBeenCalledWith(expect.objectContaining({ id: 'vendor' }), expect.any(Object));
+      expect(tableAtCall).toBeNull();
+      expect(state.table).toMatchObject({ by: 'vendor', x: offer });
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'vendor',
+        decision: 'open',
+        text: 'Backend-generated opening.',
+        rationale: 'The supplier is anchoring on its priorities.',
+        x: offer,
+      });
+      expect(state.turnCount).toBe(1);
+      expect(state.turnIdx).toBe(1);
+    });
+
+    it('records an external discussion-only response without changing the table or acceptances', async () => {
+      const agentTurn = vi.fn(async () => ({
+        decision: 'message' as const,
+        offer: null,
+        message: 'The proposed schedule allows for the handover.',
+        reasoning: 'Answer the question without deciding on the offer.',
+      }));
+      engine.init(config, {
+        agentTurn,
+        onThinking: async () => {},
+        onTurn: vi.fn(),
+        onUpdate: vi.fn(),
+        onHumanTurn: vi.fn(),
+        onModal: async () => 'extend',
+        onEnd: vi.fn(),
+      });
+
+      const state = engine.state!;
+      state.table = {
+        by: 'buyer',
+        x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 },
+        round: 1,
+        turn: 1,
+      };
+      state.accepts = ['finance'];
+      const tableBefore = structuredClone(state.table);
+      const acceptsBefore = [...state.accepts];
+
+      await engine.step();
+
+      expect(state.table).toEqual(tableBefore);
+      expect(state.accepts).toEqual(acceptsBefore);
+      expect(state.status).toBe('running');
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'vendor',
+        decision: 'message',
+        kind: 'message',
+        text: 'The proposed schedule allows for the handover.',
+      });
+      expect(state.transcript.at(-1)?.x).toBeUndefined();
     });
 
     it('advances round after all agents have acted', async () => {
@@ -431,6 +547,75 @@ describe('Orchestrator', () => {
 
       expect(result.err).toBeUndefined();
       expect(state.status).toBe('breakdown');
+      expect(state.transcript).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'walk', text: 'I quit' }),
+      ]));
+      expect(hooks.onEnd).toHaveBeenCalledWith('breakdown');
+    });
+
+    it.each([
+      {
+        description: 'ordinary questions',
+        text: "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
+      },
+      {
+        description: 'greetings',
+        text: 'Hello, thanks for sharing the offer.',
+      },
+    ])('keeps $description discussion-only and preserves the current offer', ({ text }) => {
+      const state = engine.state!;
+      state.waitingHuman = true;
+      state.agents.find((agent: Agent) => agent.id === 'buyer')!.human = true;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1200000, delivery: 30, warranty: 18, payment: 30 },
+        round: 1,
+        turn: 1,
+      };
+      state.accepts = ['finance'];
+      const tableBefore = structuredClone(state.table);
+      const acceptsBefore = [...state.accepts];
+      const offersBefore = structuredClone(state.offers);
+
+      const result = engine.humanAct({ type: 'message', text });
+
+      expect(result.ok).toBe(true);
+      expect(state.table).toEqual(tableBefore);
+      expect(state.accepts).toEqual(acceptsBefore);
+      expect(state.offers).toEqual(offersBefore);
+      expect(state.status).toBe('running');
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'buyer',
+        decision: 'message',
+        kind: 'message',
+        text,
+      });
+      expect(state.transcript.at(-1)?.x).toBeUndefined();
+      expect(hooks.onEnd).not.toHaveBeenCalled();
+    });
+
+    it('records explicit human acceptance without treating it as a discussion message', () => {
+      const state = engine.state!;
+      state.waitingHuman = true;
+      state.agents.find((agent: Agent) => agent.id === 'buyer')!.human = true;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1200000, delivery: 30, warranty: 18, payment: 30 },
+        round: 1,
+        turn: 1,
+      };
+
+      const result = engine.humanAct({ type: 'accept', text: 'I accept these terms.' });
+
+      expect(result.ok).toBe(true);
+      expect(state.accepts).toContain('buyer');
+      expect(state.status).toBe('running');
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'buyer',
+        decision: 'accept',
+        kind: 'accept',
+        text: 'I accept these terms.',
+      });
     });
 
     it('rejects accept when no offer', async () => {
@@ -442,6 +627,161 @@ describe('Orchestrator', () => {
       const result = engine.humanAct({ type: 'accept', text: 'I accept' });
 
       expect(result.err).toContain('no offer');
+    });
+
+    const structuredOfferCases: Array<{
+      name: string;
+      scenarioId: string;
+      humanId: string;
+      offer: Record<string, number>;
+      expectedText: string;
+    }> = [
+      {
+        name: 'Job Offer',
+        scenarioId: 'job',
+        humanId: 'manager',
+        offer: { salary: 18.5, bonus: 1.5, start: 5, remote: 3 },
+        expectedText: 'I propose: Base salary: ₹18.5 LPA; Joining bonus: ₹1.50 L; Joining date: 5 wks; Remote days: 3 d/wk. Please consider these terms.',
+      },
+      {
+        name: 'Vendor Pricing',
+        scenarioId: 'vendor',
+        humanId: 'buyer',
+        offer: { price: 1100000, delivery: 25, warranty: 24, payment: 45 },
+        expectedText: 'I propose: Price: ₹11,00,000; Delivery: 25 days; Warranty: 24 mo; Payment: Net-45. Please consider these terms.',
+      },
+      {
+        name: 'Budget Allocation',
+        scenarioId: 'budget',
+        humanId: 'eng',
+        offer: { eng: 22, mkt: 14, ops: 14, timeline: 6 },
+        expectedText: 'I propose: Engineering: ₹22 L; Marketing: ₹14 L; Operations: ₹14 L; Timeline: 6 mo. Please consider these terms.',
+      },
+    ];
+
+    it.each(structuredOfferCases)('describes the submitted $name offer in the transcript', ({
+      scenarioId,
+      humanId,
+      offer,
+      expectedText,
+    }) => {
+      const scenario = getScenario(scenarioId);
+      const practiceEngine = new NegotiationEngine();
+      const agents: Agent[] = scenario.roles.map((role, index) => ({
+        ...role,
+        seat: index + 1,
+        human: role.id === humanId,
+        color: ['#7aa7ff', '#f08b91', '#f4c66a'][index % 3],
+        w: Object.fromEntries(Object.entries(role.prefs).map(([key, pref]) => [key, pref.w])),
+        mindReveal: role.mindReveal ?? true,
+        revealBatna: role.revealBatna ?? false,
+      }));
+      practiceEngine.init({
+        ...config,
+        scenario: scenarioId,
+        mode: 'practice',
+        climate: scenario.climate,
+        backdrop: scenario.backdrop,
+        scenarioDef: scenario,
+        agents,
+      });
+
+      const state = practiceEngine.state!;
+      state.waitingHuman = true;
+      const result = practiceEngine.humanAct({
+        type: 'offer',
+        text: 'Please consider these terms.',
+        x: offer,
+      });
+
+      expect(result.ok).toBe(true);
+      expect(state.table).toMatchObject({ by: humanId, x: offer });
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: humanId,
+        x: offer,
+        text: expectedText,
+      });
+    });
+
+    it('waits for the human Eng opener and sends the normalized offer to the next AI turn', async () => {
+      const scenario = getScenario('budget');
+      const agents: Agent[] = scenario.roles.map((role, index) => ({
+        ...role,
+        seat: index + 1,
+        human: role.id === 'eng',
+        color: ['#7aa7ff', '#f08b91', '#f4c66a'][index],
+        w: Object.fromEntries(Object.entries(role.prefs).map(([key, pref]) => [key, pref.w])),
+        mindReveal: role.mindReveal ?? true,
+        revealBatna: role.revealBatna ?? false,
+      }));
+      const receivedByAgentTurn: Array<{
+        table: SimulationState['table'];
+        transcript: TranscriptEntry[];
+      }> = [];
+      const practiceEngine = new NegotiationEngine();
+      practiceEngine.init(
+        {
+          ...config,
+          scenario: 'budget',
+          mode: 'practice',
+          scenarioDef: scenario,
+          agents,
+          openingOffer: undefined,
+        },
+        {
+          agentTurn: async (_agent, state) => {
+            receivedByAgentTurn.push({
+              table: structuredClone(state.table),
+              transcript: structuredClone(state.transcript),
+            });
+            return {
+              decision: 'message',
+              offer: null,
+              message: 'I see the updated Engineering allocation.',
+              reasoning: 'Respond to the current allocation.',
+            };
+          },
+        },
+      );
+
+      const firstStep = await practiceEngine.step();
+      expect(firstStep).toBe(false);
+      expect(practiceEngine.state!.waitingHuman).toBe(true);
+      expect(practiceEngine.state!.table).toBeNull();
+      expect(receivedByAgentTurn).toHaveLength(0);
+
+      const submittedOffer = { eng: 22, mkt: 14, ops: 8, timeline: 6 };
+      const humanResult = practiceEngine.humanAct({
+        type: 'offer',
+        text: 'Please consider this allocation.',
+        x: submittedOffer,
+      });
+
+      expect(humanResult).toMatchObject({ ok: true });
+      expect(practiceEngine.state!.table).toMatchObject({
+        by: 'eng',
+        x: { eng: 22, mkt: 14, ops: 14, timeline: 6 },
+      });
+      expect(practiceEngine.state!.transcript.at(-1)).toMatchObject({
+        by: 'eng',
+        decision: 'open',
+        x: { eng: 22, mkt: 14, ops: 14, timeline: 6 },
+      });
+
+      await practiceEngine.step();
+
+      expect(receivedByAgentTurn).toHaveLength(1);
+      expect(receivedByAgentTurn[0].table).toMatchObject({
+        by: 'eng',
+        x: { eng: 22, mkt: 14, ops: 14, timeline: 6 },
+      });
+      expect(receivedByAgentTurn[0].transcript).toContainEqual(
+        expect.objectContaining({
+          by: 'eng',
+          decision: 'open',
+          x: { eng: 22, mkt: 14, ops: 14, timeline: 6 },
+        }),
+      );
     });
 
     it('suggests concession', async () => {

@@ -7,15 +7,19 @@ import llm_wording_engine.engine as wording_engine_mod
 
 STEPS = {"price": 10000, "delivery_days": 1, "warranty_months": 6, "payment_days": 15, "salary": 0.5, "bonus": 0.25, "start": 1, "remote": 1, "eng": 1, "mkt": 1, "ops": 1, "timeline": 1}
 
+def _num(raw: str):
+    cleaned = "".join(ch for ch in raw if ch.isdigit() or ch in ".-")
+    return float(cleaned) if "." in cleaned else int(cleaned)
+
 def _parse_issues(system: str) -> tuple[dict, dict]:
     targets, limits = {}, {}
     for line in system.splitlines():
         if "): ideal=" in line and ", limit=" in line and ", range=" in line:
-            field = line.split("(", 1)[1].split("):", 1)[0].strip()
+            field = line.split("(", 1)[1].split(")", 1)[0].split(";", 1)[0].strip()
             ideal_s = line.split("): ideal=", 1)[1].split(", limit=", 1)[0].strip()
             limit_s = line.split(", limit=", 1)[1].split(", range=", 1)[0].strip()
-            targets[field] = float(ideal_s) if "." in ideal_s else int(ideal_s)
-            limits[field] = float(limit_s) if "." in limit_s else int(limit_s)
+            targets[field] = _num(ideal_s)
+            limits[field] = _num(limit_s)
     return targets, limits
 
 def _zopa_terms(targets: dict, limits: dict, shift: bool = False) -> dict:

@@ -6,7 +6,6 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.schemas.common import ErrorDetail, ErrorResponse
-from llm_wording_engine.llm_client import LLMError
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -23,7 +22,6 @@ def register_exception_handlers(app: FastAPI) -> None:
                 field=field_path,
                 message=err["msg"],
             ))
-        print(f"\n[422 VALIDATION ERROR] {request.method} {request.url.path} -> {[d.model_dump() for d in details]}", flush=True)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             content=ErrorResponse(
@@ -75,14 +73,6 @@ def register_exception_handlers(app: FastAPI) -> None:
                 error="http_error",
                 message=exc.detail if isinstance(exc.detail, str) else "HTTP error",
             ).model_dump(),
-        )
-
-    @app.exception_handler(RuntimeError)
-    @app.exception_handler(LLMError)
-    async def llm_runtime_error_handler(request: Request, exc: Exception):
-        return JSONResponse(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            content=ErrorResponse(error="llm_unavailable", message=str(exc)).model_dump(),
         )
 
     @app.exception_handler(Exception)

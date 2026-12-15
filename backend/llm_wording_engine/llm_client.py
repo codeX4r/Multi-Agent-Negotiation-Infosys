@@ -35,7 +35,15 @@ def _log(msg: str) -> None:
 
 def load_dotenv(path: Optional[str] = None) -> None:
     """Minimal .env reader (KEY=VALUE lines). Existing environment values win."""
-    candidates = [Path(path)] if path else [Path(__file__).resolve().parent / ".env", Path(__file__).resolve().parent.parent / ".env", Path.cwd() / ".env"]
+    candidates = (
+        [Path(path)]
+        if path
+        else [
+            Path(__file__).resolve().parent / ".env",
+            Path(__file__).resolve().parent.parent / ".env",
+            Path.cwd() / ".env",
+        ]
+    )
     for p in candidates:
         if p.is_file():
             for line in p.read_text(encoding="utf-8").splitlines():

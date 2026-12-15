@@ -69,9 +69,7 @@ export function Providers({ children }: { children: ReactNode }) {
               try {
                 const satisfaction: Record<string, number> = {};
                 for (const a of engineState.agents) {
-                  const lastEntry = [...engineState.uHist]
-                    .reverse()
-                    .find((entry) => entry.u?.[a.id] != null);
+                  const lastEntry = [...engineState.uHist].reverse().find((entry) => entry.u?.[a.id] != null);
                   satisfaction[a.id] = lastEntry ? lastEntry.u[a.id] : 0;
                 }
                 await saveNegotiationSession({

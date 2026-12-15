@@ -115,21 +115,7 @@ def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
         party["walk_away"] = fixed_by_party[party["id"]]
 
     config = NegotiationConfig.model_validate(config_data)
-    from unittest.mock import Mock
-    stalling_provider = Mock()
-    def _stall_reply(system: str, user: str):
-        import json
-        if "Eng Head" in system:
-            terms = {"eng": 30, "mkt": 10, "ops": 10, "timeline": 9}
-        elif "Mkt Head" in system:
-            terms = {"eng": 10, "mkt": 30, "ops": 10, "timeline": 3}
-        else:
-            terms = {"eng": 12, "mkt": 10, "ops": 28, "timeline": 6}
-        action = "open" if "Round: 0" in user else "counter"
-        return (json.dumps({"action": action, "reasoning_summary": "Holding firm", "message": f"Holding at {terms}", "proposed_terms": terms, "concessions": [], "confidence": 0.9}), 20, 10)
-    stalling_provider.complete_with_tokens.side_effect = _stall_reply
-    stalling_provider.complete.side_effect = lambda s, u: _stall_reply(s, u)[0]
-    with patch("app.engine.llm_provider.create_provider", return_value=stalling_provider):
+    with patch("app.engine.llm_provider.create_provider", return_value=None):
         result = run_negotiation("budget", "aggressive", "collaborative", 12, config=config)
 
     assert result["outcome"] == "deadlock"
@@ -137,3 +123,45 @@ def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
     assert result["analytics"]["deadlock"]["detected"] is True
     actions = [i["action"] for i in result["analytics"]["deadlock"]["interventions"]]
     assert "mediate" in actions and "declare_deadlock" in actions
+
+
+def test_step_validation_accepts_mediator_compromise_offer_on_table():
+    from app.engine.orchestrator import _validate_step_offer_matches_transcript
+    from app.models import Terms
+
+    mediator_terms = {
+        "price": 1075000,
+        "delivery_days": 28,
+        "warranty_months": 12,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 1,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "open",
+            "message": "Opening offer",
+            "offer": {
+                "price": 950000,
+                "delivery_days": 15,
+                "warranty_months": 24,
+                "payment_days": 60,
+            },
+        },
+        {
+            "round": 3,
+            "speaker": "Moderator",
+            "speaker_id": "orchestrator",
+            "decision": "counter",
+            "message": "Mediator: split-the-difference proposal.",
+            "offer": mediator_terms,
+        },
+    ]
+
+    _validate_step_offer_matches_transcript(
+        "vendor",
+        Terms(**mediator_terms),
+        transcript,
+        {"buyer", "vendor", "finance"},
+    )

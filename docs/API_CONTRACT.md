@@ -53,6 +53,7 @@
 | `GET` | `/demo` | Serves legacy HTML demo file |
 | `GET` | `/health` | Health check endpoint |
 | `POST` | `/negotiate/run` | Execute a negotiation simulation |
+| `POST` | `/negotiate/step` | Execute one configured party turn |
 
 ---
 
@@ -74,6 +75,7 @@ Execute a multi-agent negotiation simulation.
     "parties": [...],
     "issues": [...],
     "opener_id": "vendor",
+    "opening_offer": null,
     "rounds_limit": 12,
     "deadlock_after_stalled_rounds": 3,
     "constraint": null
@@ -97,9 +99,11 @@ Execute a multi-agent negotiation simulation.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
+| `currency` | `"INR"` | No | `"INR"` | Currency for monetary issue values; built-in scenarios use Indian rupees |
 | `parties` | `PartyConfig[]` | **Yes** (2–5) | — | Negotiation parties |
 | `issues` | `IssueConfig[]` | **Yes** | — | Issue definitions |
 | `opener_id` | `string` | **Yes** | — | Must match a party `id` |
+| `opening_offer` | `Terms \| null` | No | `null` | Optional custom opening terms. When null, the opener's configured target is used. Values must satisfy scenario ranges, steps, and constraints. |
 | `rounds_limit` | `integer` | **Yes** | — | Max rounds (1–100) |
 | `deadlock_after_stalled_rounds` | `integer` | **Yes** | — | Stalled rounds before deadlock (1–100) |
 | `constraint` | `ConstraintConfig \| null` | No | `null` | Sum constraint (Budget only) |
@@ -125,6 +129,9 @@ Execute a multi-agent negotiation simulation.
 | `max` | `number` | **Yes** | — | Maximum value |
 | `step` | `number` | **Yes** | — | Quantization step ( > 0 ) |
 | `derived` | `boolean` | No | `false` | True for computed issues (Budget `ops`) |
+| `unit` | `string \| null` | No | `null` | Monetary scale, e.g. `INR`, `INR lakh/year`, or `INR lakh` |
+
+Built-in monetary values retain their existing numeric scales: Vendor `price` is rupees, Job `salary` is lakh per year and `bonus` is lakh, and Budget allocations are lakh. Values are not converted by the API.
 
 ##### ConstraintConfig
 
@@ -173,6 +180,8 @@ Execute a multi-agent negotiation simulation.
 - Budget: `eng`, `mkt`, `ops`, `timeline`
 
 > **Note:** Canonical Issue IDs are used in request configuration (`target`, `walk_away`, `weights`, `issues`). Serialized Term Field Names are used in backend `Terms` model, response `final_terms`, and transcript `offer` objects. The frontend adapter handles the conversion between these two naming conventions.
+>
+> `opening_offer` uses serialized Term Field Names (for example `delivery_days` and `warranty_months` for Vendor). If omitted or null, the configured opener's `target` is the default; no random opening values are generated.
 
 #### 3.1.5 Complete Request Examples
 
@@ -219,8 +228,9 @@ Execute a multi-agent negotiation simulation.
         "weights": { "price": 0.5, "delivery": 0, "warranty": 0.2, "payment": 0.3 }
       }
     ],
+    "currency": "INR",
     "issues": [
-      { "id": "price", "min": 900000, "max": 1300000, "step": 10000 },
+      { "id": "price", "min": 900000, "max": 1300000, "step": 10000, "unit": "INR" },
       { "id": "delivery", "min": 10, "max": 45, "step": 1 },
       { "id": "warranty", "min": 6, "max": 36, "step": 6 },
       { "id": "payment", "min": 0, "max": 60, "step": 15 }
@@ -267,9 +277,10 @@ Execute a multi-agent negotiation simulation.
         "weights": { "salary": 0.2, "bonus": 0, "start": 0.5, "remote": 0.3 }
       }
     ],
+    "currency": "INR",
     "issues": [
-      { "id": "salary", "min": 12, "max": 24, "step": 0.5 },
-      { "id": "bonus", "min": 0, "max": 3, "step": 0.25 },
+      { "id": "salary", "min": 12, "max": 24, "step": 0.5, "unit": "INR lakh/year" },
+      { "id": "bonus", "min": 0, "max": 3, "step": 0.25, "unit": "INR lakh" },
       { "id": "start", "min": 2, "max": 12, "step": 1 },
       { "id": "remote", "min": 0, "max": 5, "step": 1 }
     ],
@@ -315,10 +326,11 @@ Execute a multi-agent negotiation simulation.
         "weights": { "eng": 0, "mkt": 0, "ops": 0.6, "timeline": 0.4 }
       }
     ],
+    "currency": "INR",
     "issues": [
-      { "id": "eng", "min": 8, "max": 34, "step": 1 },
-      { "id": "mkt", "min": 6, "max": 30, "step": 1 },
-      { "id": "ops", "min": 5, "max": 28, "step": 1, "derived": true },
+      { "id": "eng", "min": 8, "max": 34, "step": 1, "unit": "INR lakh" },
+      { "id": "mkt", "min": 6, "max": 30, "step": 1, "unit": "INR lakh" },
+      { "id": "ops", "min": 5, "max": 28, "step": 1, "derived": true, "unit": "INR lakh" },
       { "id": "timeline", "min": 3, "max": 9, "step": 1 }
     ],
     "opener_id": "eng",
@@ -330,6 +342,59 @@ Execute a multi-agent negotiation simulation.
 ```
 
 ---
+
+### 3.2 POST `/negotiate/step`
+
+Execute exactly one turn for `acting_party_id`. `config` uses the full
+`NegotiationConfig` schema described above. For the opening turn, use round 0,
+the configured `opener_id`, and a null `table`; the response uses
+`opening_offer` or the opener's configured target. Later turns require the
+current offer in `table`. `transcript_so_far` is the transcript prefix used to
+provide conversation context to the agent.
+
+`table` must match the terms in the latest non-null structured `offer` in
+`transcript_so_far`. If the transcript contains no structured offer, `table`
+must be null. A mismatch is rejected with HTTP 400 before the LLM is called.
+
+#### Request
+
+```json
+{
+  "scenario": "vendor",
+  "config": { "...": "full NegotiationConfig" },
+  "current_round": 0,
+  "table": null,
+  "transcript_so_far": [],
+  "acting_party_id": "vendor"
+}
+```
+
+#### Response
+
+The response is one transcript entry; it does not continue the negotiation.
+For discussion-only turns, `decision` may be `"message"` and `offer` is null.
+This records a reply to a question or greeting without changing the table offer
+or counting as acceptance. This action is available only on `/negotiate/step`;
+`/negotiate/run` retains its existing action set and behavior.
+
+```json
+{
+  "round": 0,
+  "speaker": "Vendor",
+  "speaker_id": "vendor",
+  "decision": "open",
+  "utility": 0.94,
+  "message": "Here is our proposal.",
+  "offer": {
+    "price": 1250000,
+    "delivery_days": 30,
+    "warranty_months": 24,
+    "payment_days": 30
+  },
+  "reasoning": "Opening offer",
+  "deal_reached": false
+}
+```
 
 ## 4. Response Contract
 
