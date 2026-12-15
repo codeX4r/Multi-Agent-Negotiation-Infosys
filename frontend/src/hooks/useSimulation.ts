@@ -305,7 +305,10 @@ export function useSimulation() {
               };
             }
             : undefined,
-          onModal: async () => {
+          onModal: async (type, data) => {
+            if (type === "deadlock") {
+              return data?.canExtend ? "extend" : "end";
+            }
             return "extend";
           },
           onEnd: (status: import('@/engine/types').SessionStatus) => {
