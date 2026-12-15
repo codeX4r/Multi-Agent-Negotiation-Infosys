@@ -13,6 +13,7 @@ from typing import Optional, List, Dict, Any
 from app.engine.evaluation import first_issue_beyond_batna
 from app.engine.currency import normalize_inr_message
 from app.engine.llm_provider import LLMProvider
+from llm_wording_engine.llm_client import set_call_context, reset_call_context
 from app.engine.validation import normalize_budget_terms, validate_terms
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision, Concession
 from app.models import (
@@ -474,6 +475,12 @@ Make your decision now. Return ONLY the JSON object."""
 
         last_exception = None
         for attempt in range(self.max_retries):
+            ctx_token = set_call_context({
+                "scenario": context.scenario,
+                "round": f"{context.round_number}/{context.max_rounds}",
+                "agent": f"{self.config.role} ({self.config.agent_id})",
+                "attempt": f"{attempt + 1}/{self.max_retries}",
+            })
             try:
                 res = self.provider.complete_with_tokens(system_prompt, user_prompt) if hasattr(self.provider, "complete_with_tokens") else None
                 if isinstance(res, tuple) and len(res) == 3:
@@ -492,11 +499,26 @@ Make your decision now. Return ONLY the JSON object."""
 
                 errors = self._validate_terms(decision, context)
                 if not errors:
+                    offer_preview = (
+                        decision.proposed_terms.model_dump(exclude_none=True)
+                        if decision.proposed_terms is not None
+                        else "none"
+                    )
+                    print(
+                        f"[AGENT OK   ] Round {context.round_number}/{context.max_rounds} | "
+                        f"{self.config.role} ({self.config.agent_id}) -> action={decision.action} | offer={offer_preview}",
+                        flush=True,
+                    )
                     logger.info(f"Agent {self.config.agent_id} decided: {decision.action} (attempt {attempt+1})")
                     return decision
 
                 # Add validation feedback to prompt for retry
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n" + "\n".join(errors)
+                print(
+                    f"[AGENT RETRY] Round {context.round_number}/{context.max_rounds} | "
+                    f"{self.config.role} ({self.config.agent_id}) attempt {attempt+1}/{self.max_retries} rejected: {errors}",
+                    flush=True,
+                )
                 logger.warning(f"Agent {self.config.agent_id} validation failed (attempt {attempt+1}): {errors}")
 
             except Exception as e:
@@ -506,7 +528,14 @@ Make your decision now. Return ONLY the JSON object."""
                     self._total_input_tokens += int(token_usage.get("input", 0) or 0)
                     self._total_output_tokens += int(token_usage.get("output", 0) or 0)
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
+                print(
+                    f"[AGENT ERR  ] Round {context.round_number}/{context.max_rounds} | "
+                    f"{self.config.role} ({self.config.agent_id}) attempt {attempt+1}/{self.max_retries} error: {e}",
+                    flush=True,
+                )
                 logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
+            finally:
+                reset_call_context(ctx_token)
 
         # If we exhausted all retries
         raise RuntimeError(

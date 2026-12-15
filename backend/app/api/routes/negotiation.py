@@ -3,6 +3,7 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from app.schemas.negotiation import (
+    AnalyzeRequest,
     RunRequest,
     StepRequest,
     StepResponse,

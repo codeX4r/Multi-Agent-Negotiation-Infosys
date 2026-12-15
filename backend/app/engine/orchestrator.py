@@ -8,6 +8,8 @@ from app.engine import llm_provider
 from app.engine.analytics import analyze_zopa, pareto_efficiency
 from app.engine.deadlock import DeadlockDetector
 import logging
+import time
+from llm_wording_engine.llm_client import get_gemini_telemetry
 from typing import Optional
 
 from app.engine.llm_agent import LLMAgent
@@ -97,6 +99,33 @@ def _decide_llm_turn(
 
 def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dict:
     """Run a negotiation using LLM-driven agents, falling back to rule-based evaluation offline."""
+    t_start = time.perf_counter()
+    stats_before = get_gemini_telemetry()
+    print(
+        f"\n==================== SIMULATION START ====================\n"
+        f"Scenario: {scenario} | Parties: {[p.id for p in config.parties]} | Max rounds: {config.rounds_limit}\n"
+        f"==========================================================",
+        flush=True,
+    )
+    try:
+        res = _run_configured_negotiation_impl(config, scenario)
+    finally:
+        elapsed = time.perf_counter() - t_start
+        stats_after = get_gemini_telemetry()
+        delta_calls = stats_after["calls"] - stats_before["calls"]
+        delta_tokens = stats_after["total_tokens"] - stats_before["total_tokens"]
+        print(
+            f"==================== SIMULATION END ======================\n"
+            f"Scenario: {scenario} | Gemini calls this run: {delta_calls} | "
+            f"Tokens this run: {delta_tokens} | Elapsed: {elapsed:.2f}s | "
+            f"Server cumulative Gemini calls: {stats_after['calls']}\n"
+            f"==========================================================\n",
+            flush=True,
+        )
+    return res
+
+
+def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -> dict:
     issues = config.issues
     provider = llm_provider.create_provider()
 
@@ -483,6 +512,40 @@ def run_negotiation_step(
     acting_party_id: str,
 ) -> dict:
     """Run exactly one configured party turn using the LLM-backed agent."""
+    t_start = time.perf_counter()
+    stats_before = get_gemini_telemetry()
+    print(
+        f"--- [PRACTICE TURN START] Scenario: {scenario} | Round: {current_round}/{config.rounds_limit} | Party: {acting_party_id} ---",
+        flush=True,
+    )
+    try:
+        return _run_negotiation_step_impl(
+            scenario=scenario,
+            config=config,
+            current_round=current_round,
+            table=table,
+            transcript_so_far=transcript_so_far,
+            acting_party_id=acting_party_id,
+        )
+    finally:
+        elapsed = time.perf_counter() - t_start
+        stats_after = get_gemini_telemetry()
+        delta_calls = stats_after["calls"] - stats_before["calls"]
+        print(
+            f"--- [PRACTICE TURN END  ] Party: {acting_party_id} | Gemini calls this turn: {delta_calls} "
+            f"(Server cumulative: {stats_after['calls']}) | Elapsed: {elapsed:.2f}s ---",
+            flush=True,
+        )
+
+
+def _run_negotiation_step_impl(
+    scenario: str,
+    config: NegotiationConfig,
+    current_round: int,
+    table: Optional[Terms],
+    transcript_so_far: list[dict],
+    acting_party_id: str,
+) -> dict:
     if scenario not in SCENARIO_ISSUES:
         raise ValueError("scenario must be vendor, job, or budget")
     if {issue.id for issue in config.issues} != SCENARIO_ISSUES[scenario]:

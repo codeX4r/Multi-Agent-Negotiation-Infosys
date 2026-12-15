@@ -6,13 +6,47 @@ Standard library only. Keys come from environment variables or a .env file:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional, Union
+
+_CALL_CONTEXT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "llm_call_context", default=None
+)
+_TELEMETRY_LOCK = threading.Lock()
+_GEMINI_CALL_COUNT = 0
+_GEMINI_TOTAL_INPUT_TOKENS = 0
+_GEMINI_TOTAL_OUTPUT_TOKENS = 0
+
+
+def set_call_context(ctx: dict):
+    return _CALL_CONTEXT.set(ctx)
+
+
+def reset_call_context(token) -> None:
+    _CALL_CONTEXT.reset(token)
+
+
+def get_gemini_telemetry() -> dict:
+    with _TELEMETRY_LOCK:
+        return {
+            "calls": _GEMINI_CALL_COUNT,
+            "input_tokens": _GEMINI_TOTAL_INPUT_TOKENS,
+            "output_tokens": _GEMINI_TOTAL_OUTPUT_TOKENS,
+            "total_tokens": _GEMINI_TOTAL_INPUT_TOKENS + _GEMINI_TOTAL_OUTPUT_TOKENS,
+        }
+
+
+def _ts() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
 
 
 class LLMError(RuntimeError):
@@ -29,6 +63,7 @@ def set_logger(fn) -> None:
 
 
 def _log(msg: str) -> None:
+    print(f"[{_ts()}] [GEMINI RETRY] {msg}", flush=True)
     if _LOG:
         _LOG(msg)
 
@@ -171,6 +206,29 @@ class GeminiClient(LLMClient):
         return None
 
     def complete(self, system, user):
+        global _GEMINI_CALL_COUNT, _GEMINI_TOTAL_INPUT_TOKENS, _GEMINI_TOTAL_OUTPUT_TOKENS
+        with _TELEMETRY_LOCK:
+            _GEMINI_CALL_COUNT += 1
+            call_no = _GEMINI_CALL_COUNT
+
+        ctx = _CALL_CONTEXT.get() or {}
+        ctx_parts = []
+        if ctx.get("scenario"):
+            ctx_parts.append(f"Scenario: {ctx['scenario']}")
+        if ctx.get("round"):
+            ctx_parts.append(f"Round: {ctx['round']}")
+        if ctx.get("agent"):
+            ctx_parts.append(f"Agent: {ctx['agent']}")
+        if ctx.get("attempt"):
+            ctx_parts.append(f"Attempt: {ctx['attempt']}")
+        ctx_str = " | ".join(ctx_parts) if ctx_parts else "Context: direct"
+
+        print(
+            f"[{_ts()}] [GEMINI CALL #{call_no}] -> Model: {self.model} | {ctx_str}",
+            flush=True,
+        )
+        t0 = time.perf_counter()
+
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -188,8 +246,21 @@ class GeminiClient(LLMClient):
                 self._no_thinking_cfg = True
                 _log("model rejected the thinking setting, retrying without it")
                 body["generationConfig"].pop("thinkingConfig", None)
-                r = _post(url, body, {"x-goog-api-key": self.key})
+                try:
+                    r = _post(url, body, {"x-goog-api-key": self.key})
+                except LLMError as retry_err:
+                    elapsed = time.perf_counter() - t0
+                    print(
+                        f"[{_ts()}] [GEMINI ERR  #{call_no}] <- {elapsed:.2f}s | {retry_err}",
+                        flush=True,
+                    )
+                    raise
             else:
+                elapsed = time.perf_counter() - t0
+                print(
+                    f"[{_ts()}] [GEMINI ERR  #{call_no}] <- {elapsed:.2f}s | {e}",
+                    flush=True,
+                )
                 raise
         try:
             parts = r["candidates"][0]["content"]["parts"]
@@ -199,6 +270,20 @@ class GeminiClient(LLMClient):
             usage = r.get("usageMetadata", {})
             input_tokens = usage.get("promptTokenCount", 0)
             output_tokens = usage.get("candidatesTokenCount", 0)
+            elapsed = time.perf_counter() - t0
+
+            with _TELEMETRY_LOCK:
+                _GEMINI_TOTAL_INPUT_TOKENS += int(input_tokens or 0)
+                _GEMINI_TOTAL_OUTPUT_TOKENS += int(output_tokens or 0)
+                cum_calls = _GEMINI_CALL_COUNT
+                cum_tokens = _GEMINI_TOTAL_INPUT_TOKENS + _GEMINI_TOTAL_OUTPUT_TOKENS
+
+            print(
+                f"[{_ts()}] [GEMINI OK   #{call_no}] <- {elapsed:.2f}s | "
+                f"Tokens: in={input_tokens}, out={output_tokens}, total={input_tokens + output_tokens} "
+                f"(Server total: {cum_calls} calls, {cum_tokens} tokens)",
+                flush=True,
+            )
 
             return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
