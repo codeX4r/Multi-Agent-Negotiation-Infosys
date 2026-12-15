@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Optional, Protocol
 
 # Import the existing provider infrastructure
+import llm_wording_engine.llm_client as _llm_client_module
 from llm_wording_engine.llm_client import LLMClient, LLMError, LLMResponse, make_client
 
 logger = logging.getLogger(__name__)
@@ -56,7 +57,10 @@ class _ProviderWrapper:
 
     def complete(self, system: str, user: str) -> str:
         """Send a completion request and return the response text."""
-        response: LLMResponse = self._client.complete(system, user)
+        response = self._client.complete(system, user)
+        if isinstance(response, str):
+            self._last_token_usage = {"input": 0, "output": 0}
+            return response
         self._last_token_usage = {
             "input": response.input_tokens,
             "output": response.output_tokens
@@ -66,7 +70,10 @@ class _ProviderWrapper:
 
     def complete_with_tokens(self, system: str, user: str) -> tuple:
         """Send a completion request and return (response_text, input_tokens, output_tokens)."""
-        response: LLMResponse = self._client.complete(system, user)
+        response = self._client.complete(system, user)
+        if isinstance(response, str):
+            self._last_token_usage = {"input": 0, "output": 0}
+            return (response, 0, 0)
         self._last_token_usage = {
             "input": response.input_tokens,
             "output": response.output_tokens
@@ -161,6 +168,7 @@ def create_provider(config: Optional[ProviderConfig] = None) -> Optional[LLMProv
     if config is None:
         config = ProviderConfig()
 
+    _llm_client_module.load_dotenv()
     config = _resolve_env_vars(config)
 
     if config.provider.lower() == "offline":
@@ -168,11 +176,16 @@ def create_provider(config: Optional[ProviderConfig] = None) -> Optional[LLMProv
 
     try:
         # Use the existing make_client which handles provider selection and key validation
-        client = make_client(
-            provider=config.provider,
-            model=config.model,
-            temperature=config.temperature,
-        )
+        kwargs = {
+            "provider": config.provider,
+            "model": config.model,
+            "temperature": config.temperature,
+        }
+        if config.api_key:
+            kwargs["api_key"] = config.api_key
+        if config.base_url:
+            kwargs["base_url"] = config.base_url
+        client = make_client(**kwargs)
         if client is None:
             return None
         return _ProviderWrapper(client)

@@ -1,13 +1,24 @@
 """Negotiation endpoints."""
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from app.schemas.negotiation import RunRequest, NegotiationResponse, WordingRequest, WordingResponse
+from app.schemas.negotiation import (
+    RunRequest,
+    StepRequest,
+    StepResponse,
+    NegotiationResponse,
+    WordingRequest,
+    WordingResponse,
+)
 from app.services.negotiation_service import run_negotiation
+from app.engine.orchestrator import (
+    LLMProviderUnavailableError,
+    run_negotiation_step,
+)
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
 from app.database import get_database
-from app.engine.llm_wording import generate_wording
+from app.engine.llm_wording import generate_wording, generate_wording_result
 from app.models import AgentProfile, Terms
 
 router = APIRouter(prefix="/negotiate", tags=["negotiation"])
@@ -24,10 +35,31 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     return result
 
 
+@router.post("/step", response_model=StepResponse)
+async def negotiate_step(req: StepRequest):
+    """Run one LLM-backed turn for the specified configured party."""
+    try:
+        table = Terms(**req.table) if req.table is not None else None
+        return run_negotiation_step(
+            scenario=req.scenario,
+            config=req.config,
+            current_round=req.current_round,
+            table=table,
+            transcript_so_far=req.transcript_so_far,
+            acting_party_id=req.acting_party_id,
+        )
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 async def _save_negotiation_session(result: dict, req: RunRequest):
-    """Save negotiation session to MongoDB."""
+    """Save negotiation session to MongoDB if connected."""
     try:
         db = get_database()
+    except RuntimeError:
+        # MongoDB not configured/running locally; skip persistence cleanly.
+        return
+    try:
         session = NegotiationSessionCreate(
             scenario=req.scenario,
             opener_personality=req.opener_personality or "aggressive",
@@ -112,7 +144,7 @@ async def get_wording(req: WordingRequest):
     agent = AgentProfile(**agent_data)
 
     # Generate wording using the adapter
-    result = generate_wording(
+    wording_result = generate_wording_result(
         agent=agent,
         scenario=req.scenario,
         decision=req.decision,
@@ -124,17 +156,22 @@ async def get_wording(req: WordingRequest):
         approved_terms=approved_terms,
     )
 
-    # Get engine info for response metadata
-    from app.engine.llm_wording import _get_engine
-    engine = _get_engine()
-
-    # Import TokenUsage schema
     from app.schemas.negotiation import TokenUsage
 
+    if wording_result is not None:
+        tu = wording_result.get("token_usage")
+        return WordingResponse(
+            message=wording_result["message"],
+            source=wording_result["source"],
+            provider=wording_result.get("provider"),
+            model=wording_result.get("model"),
+            token_usage=TokenUsage(**tu) if isinstance(tu, dict) else None,
+        )
+
     return WordingResponse(
-        message=result["message"],
-        source="llm" if engine.client else "fallback",
-        provider=engine.provider if engine.client else None,
-        model=engine.model if engine.client else None,
-        token_usage=TokenUsage(**result["token_usage"]) if result.get("token_usage") else None,
+        message=None,
+        source="fallback",
+        provider=None,
+        model=None,
+        token_usage=None,
     )

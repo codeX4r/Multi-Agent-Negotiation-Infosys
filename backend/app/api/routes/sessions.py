@@ -20,10 +20,17 @@ from app.models.session import (
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
+def _require_db():
+    try:
+        return get_database()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.post("", response_model=NegotiationSessionResponse, status_code=201)
 async def create_negotiation_session(session: NegotiationSessionCreate):
     """Save a completed negotiation session."""
-    db = get_database()
+    db = _require_db()
     return await create_session(db, session)
 
 
@@ -35,21 +42,21 @@ async def get_negotiation_sessions(
     skip: int = Query(0, ge=0, description="Results to skip"),
 ):
     """List negotiation sessions with optional filters."""
-    db = get_database()
+    db = _require_db()
     return await list_sessions(db, scenario, outcome, limit, skip)
 
 
 @router.get("/stats", response_model=dict)
 async def get_session_statistics():
     """Get aggregated statistics about negotiation sessions."""
-    db = get_database()
+    db = _require_db()
     return await get_session_stats(db)
 
 
 @router.get("/{session_id}", response_model=NegotiationSessionResponse)
 async def get_negotiation_session(session_id: str):
     """Get a specific negotiation session by ID."""
-    db = get_database()
+    db = _require_db()
     session = await get_session(db, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -59,7 +66,7 @@ async def get_negotiation_session(session_id: str):
 @router.patch("/{session_id}", response_model=NegotiationSessionResponse)
 async def update_negotiation_session(session_id: str, updates: dict):
     """Update a negotiation session (e.g., add tags, notes)."""
-    db = get_database()
+    db = _require_db()
     session = await update_session(db, session_id, updates)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -69,7 +76,7 @@ async def update_negotiation_session(session_id: str, updates: dict):
 @router.delete("/{session_id}", status_code=204)
 async def delete_negotiation_session(session_id: str):
     """Delete a negotiation session."""
-    db = get_database()
+    db = _require_db()
     deleted = await delete_session(db, session_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Session not found")

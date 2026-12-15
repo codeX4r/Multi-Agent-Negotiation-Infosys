@@ -10,9 +10,20 @@ import logging
 import re
 from typing import Optional, List, Dict, Any
 
+from app.engine.evaluation import first_issue_beyond_batna
+from app.engine.currency import normalize_inr_message
 from app.engine.llm_provider import LLMProvider
+from app.engine.validation import normalize_budget_terms, validate_terms
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision, Concession
-from app.models import NegotiationContext, Terms, SCENARIO_ISSUES, IssueTermField, NegotiationIssue
+from app.models import (
+    AgentProfile,
+    IssueTermField,
+    NegotiationContext,
+    NegotiationIssue,
+    SCENARIO_ISSUES,
+    SumConstraint,
+    Terms,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,22 +42,35 @@ YOUR PRIVATE NEGOTIATION PROFILE (NEVER SHARE THIS):
 
 SCENARIO: {scenario}
 ISSUES: {issues_description}
+CURRENCY: {currency}
+
+CURRENCY FORMATTING RULES:
+- All monetary values in the Vendor Pricing, Job Offer, and Budget Allocation scenarios are in INR.
+- Use the ₹ symbol for monetary values and never use $, €, £, ¥, or another currency symbol.
+- Preserve the supplied numeric values and their stated units; do not convert or rescale them.
+- Include ₹ in monetary amounts mentioned in your message.
 
 CURRENT NEGOTIATION STATE:
 - Round: {round_number} of {max_rounds}
 - Current offer on table: {current_offer}
 - Your previous offer: {previous_offer}
+- Opening offer requirement: {opening_offer_requirement}
 - Conversation history: {history_summary}
+
+The current offer on the table is authoritative and supersedes every earlier offer in the history.
+Never respond to, accept, or describe an earlier offer as though it were current.
+When proposing structured terms, make your message accurately describe those exact terms.
 
 DECISION REQUIRED: Choose ONE action:
 - "open": Make the opening offer (only if no current offer)
 - "counter": Propose a counteroffer with new terms
 - "accept": Accept the current offer exactly as-is
 - "reject": Reject the current offer and walk away
+{message_action_rule}
 
 RESPOND WITH VALID JSON ONLY matching this schema:
 {{
-  "action": "open|counter|accept|reject",
+  "action": "{action_options}",
   "reasoning_summary": "Brief strategic explanation (max 500 chars)",
   "message": "Natural language message to other parties (max 1000 chars)",
   "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null,
@@ -72,7 +96,7 @@ def _format_terms(terms: Terms, issues: List[NegotiationIssue]) -> str:
     for issue in issues:
         field = IssueTermField[issue.id]
         value = getattr(terms, field)
-        parts.append(f"{issue.id}={value}")
+        parts.append(f"{issue.id}={_format_issue_value(issue, value)}")
     return "{" + ", ".join(parts) + "}"
 
 
@@ -84,7 +108,7 @@ def _format_terms_summary(terms: Terms, issues: List[NegotiationIssue]) -> str:
     for issue in issues:
         field = IssueTermField[issue.id]
         value = getattr(terms, field)
-        parts.append(f"{issue.id}: {value}")
+        parts.append(f"{issue.id}: {_format_issue_value(issue, value)}")
     return "; ".join(parts)
 
 
@@ -131,8 +155,38 @@ def _get_issues_for_scenario(scenario: str) -> List[NegotiationIssue]:
             "timeline": (3, 9, 1),
         }
         min_val, max_val, step = defaults.get(issue_id, (0, 100, 1))
-        issues.append(NegotiationIssue(id=issue_id, min=min_val, max=max_val, step=step))
+        issues.append(NegotiationIssue(
+            id=issue_id,
+            min=min_val,
+            max=max_val,
+            step=step,
+            unit=_issue_unit(issue_id),
+        ))
     return issues
+
+
+def _issue_unit(issue_id: str, configured_unit: str | None = None) -> str | None:
+    if configured_unit:
+        return configured_unit
+    return {
+        "price": "INR",
+        "salary": "INR lakh/year",
+        "bonus": "INR lakh",
+        "eng": "INR lakh",
+        "mkt": "INR lakh",
+        "ops": "INR lakh",
+    }.get(issue_id)
+
+
+def _format_issue_value(issue: NegotiationIssue, value: Any) -> str:
+    unit = _issue_unit(issue.id, issue.unit)
+    if unit == "INR":
+        return f"₹{value:,.0f}"
+    if unit == "INR lakh/year":
+        return f"₹{value:g} LPA"
+    if unit == "INR lakh":
+        return f"₹{value:g} lakh"
+    return str(value)
 
 
 def _parse_json_response(response: str) -> Dict[str, Any]:
@@ -178,25 +232,51 @@ def _parse_json_response(response: str) -> Dict[str, Any]:
 class LLMAgent:
     """LLM-driven negotiation agent with private context and validation retries."""
 
-    def __init__(self, config: LLMAgentConfig, provider: LLMProvider, max_retries: int = 3):
+    def __init__(
+        self,
+        config: LLMAgentConfig,
+        provider: LLMProvider,
+        max_retries: int = 3,
+        issues: Optional[List[NegotiationIssue]] = None,
+        constraint: Optional[SumConstraint] = None,
+        currency: str = "INR",
+        allow_message_action: bool = False,
+        required_opening_offer: Optional[Terms] = None,
+    ):
         self.config = config
         self.provider = provider
         self.max_retries = max_retries
-        self._scenario_issues = _get_issues_for_scenario(config.target.__class__.__name__.lower() if hasattr(config.target, '__class__') else "vendor")
-        # Token tracking - accumulate across retries
         self._total_input_tokens = 0
         self._total_output_tokens = 0
+        self.issues = issues
+        self.constraint = constraint
+        self.currency = currency
+        self.allow_message_action = allow_message_action
+        self.required_opening_offer = required_opening_offer
+        self._agent_profile = AgentProfile(
+            id=config.agent_id,
+            role=config.role,
+            personality=config.personality,
+            skill=config.skill_level,
+            wants_higher_price=config.role.lower() in ("vendor", "supplier", "seller"),
+            target=config.target,
+            batna=config.walk_away,
+            weights=config.weights,
+        )
 
     def get_token_usage(self) -> dict:
         """Return accumulated token usage for this agent."""
         return {
             "input": self._total_input_tokens,
-            "output": self._total_output_tokens
+            "output": self._total_output_tokens,
         }
+
+    def _resolve_issues(self, scenario: str) -> List[NegotiationIssue]:
+        return self.issues if self.issues is not None else _get_issues_for_scenario(scenario)
 
     def _build_prompt(self, context: NegotiationContext) -> tuple[str, str]:
         """Build system and user prompts with all negotiation context."""
-        issues = _get_issues_for_scenario(context.scenario)
+        issues = self._resolve_issues(context.scenario)
 
         # Format target summary
         target_summary = _format_terms_summary(self.config.target, issues)
@@ -216,7 +296,11 @@ class LLMAgent:
             ideal = getattr(self.config.target, field)
             limit = getattr(self.config.walk_away, field)
             issues_desc_parts.append(
-                f"{issue.id} ({field}): ideal={ideal}, limit={limit}, range=[{issue.min}, {issue.max}], step={issue.step}"
+                f"{issue.id} ({field}; unit={_issue_unit(issue.id, issue.unit) or 'none'}): "
+                f"ideal={_format_issue_value(issue, ideal)}, "
+                f"limit={_format_issue_value(issue, limit)}, "
+                f"range=[{_format_issue_value(issue, issue.min)}, "
+                f"{_format_issue_value(issue, issue.max)}], step={issue.step}"
             )
         issues_description = "\n".join(issues_desc_parts)
 
@@ -226,8 +310,24 @@ class LLMAgent:
         # Previous offer
         previous_offer_str = _format_terms(context.previous_offer, issues) if context.previous_offer else "None"
 
+        opening_offer_requirement = (
+            f"Use exactly these configured terms and do not change any value: "
+            f"{_format_terms(self.required_opening_offer, issues)}"
+            if self.required_opening_offer is not None and context.current_offer is None
+            else "None"
+        )
+
         # History
         history_summary = _format_history(context.conversation_history)
+        message_action_rule = ""
+        action_options = "open|counter|accept|reject"
+        if self.allow_message_action:
+            message_action_rule = (
+                '- "message": Answer an ordinary question or greeting using the conversation history. '
+                "Do not accept, reject, or change the current offer; proposed_terms must be null.\n"
+                '- A transcript entry marked "(message)" is discussion only, never acceptance or rejection.'
+            )
+            action_options += "|message"
 
         # Private objectives
         private_objectives = self.config.private_objectives or "Not specified"
@@ -250,12 +350,16 @@ class LLMAgent:
             communication_style=self.config.communication_style,
             scenario=context.scenario,
             issues_description=issues_description,
+            currency=self.currency,
             round_number=context.round_number,
             max_rounds=context.max_rounds,
             current_offer=current_offer_str,
             previous_offer=previous_offer_str,
+            opening_offer_requirement=opening_offer_requirement,
             history_summary=history_summary,
             budget_rule=budget_rule,
+            message_action_rule=message_action_rule,
+            action_options=action_options,
         )
 
         user_prompt = f"""Current situation:
@@ -297,66 +401,69 @@ Make your decision now. Return ONLY the JSON object."""
         proposed_terms = None
         if data.get("proposed_terms") is not None:
             raw_terms = dict(data["proposed_terms"])
-            if (
-                normalize_budget
-                and scenario == "budget"
-                and raw_terms.get("eng") is not None
-                and raw_terms.get("mkt") is not None
-            ):
-                eng = int(round(max(8, min(34, float(raw_terms["eng"])))))
-                mkt_min = max(6, 50 - 28 - eng)
-                mkt_max = min(30, 50 - 5 - eng)
-                mkt = int(round(max(mkt_min, min(mkt_max, float(raw_terms["mkt"])))))
-                raw_terms["eng"] = eng
-                raw_terms["mkt"] = mkt
-                raw_terms["ops"] = 50 - eng - mkt
-                if raw_terms.get("timeline") is not None:
-                    raw_terms["timeline"] = int(round(max(3, min(9, float(raw_terms["timeline"])))))
+            if normalize_budget and scenario == "budget":
+                raw_terms = normalize_budget_terms(
+                    raw_terms,
+                    issues=self.issues,
+                    constraint=self.constraint,
+                    agent=self._agent_profile,
+                )
             proposed_terms = Terms(**raw_terms)
 
         return LLMAgentDecision(
             action=data["action"],
-            reasoning_summary=str(data.get("reasoning_summary") or "")[:500],
-            message=str(data.get("message") or "")[:1000],
+            reasoning_summary=normalize_inr_message(
+                str(data.get("reasoning_summary") or "")
+            )[:500],
+            message=normalize_inr_message(str(data.get("message") or ""))[:1000],
             proposed_terms=proposed_terms,
             concessions=concessions,
             confidence=data.get("confidence", 0.5),
         )
 
     def _validate_terms(self, decision: LLMAgentDecision, context: NegotiationContext) -> List[str]:
-        """Validate proposed terms against business rules."""
-        errors = []
+        """Validate proposed terms against business rules, sum constraints, and BATNA limits."""
+        issues = self._resolve_issues(context.scenario)
+        constraint = self.constraint
+        if constraint is None and context.scenario == "budget":
+            constraint = SumConstraint(type="sum", total=50, derived="ops", of=["eng", "mkt"])
 
-        if decision.proposed_terms is None:
-            return errors
+        errors: List[str] = []
+        if decision.action == "message" and not self.allow_message_action:
+            errors.append("message action is only available for single-turn conversation responses")
+        if decision.action == "message" and decision.proposed_terms is not None:
+            errors.append("message action must not include proposed_terms")
 
-        terms = decision.proposed_terms
-        issues = _get_issues_for_scenario(context.scenario)
+        if decision.proposed_terms is not None:
+            errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
+            if decision.action in ("open", "counter"):
+                beyond_idx = first_issue_beyond_batna(self._agent_profile, decision.proposed_terms, issues)
+                if beyond_idx is not None:
+                    bad_issue = issues[beyond_idx]
+                    field = IssueTermField[bad_issue.id]
+                    errors.append(
+                        f"Proposed {bad_issue.id} ({getattr(decision.proposed_terms, field)}) "
+                        f"crosses walk-away limit ({getattr(self.config.walk_away, field)})"
+                    )
 
-        # Check each issue range and step
-        for issue in issues:
-            field = IssueTermField[issue.id]
-            value = getattr(terms, field)
+        if self.required_opening_offer is not None and context.current_offer is None:
+            if decision.action != "open":
+                errors.append("the configured opener must use the open action")
+            elif decision.proposed_terms is None or any(
+                getattr(decision.proposed_terms, IssueTermField[issue.id])
+                != getattr(self.required_opening_offer, IssueTermField[issue.id])
+                for issue in issues
+            ):
+                errors.append("the opening offer must match the configured terms exactly")
 
-            if value < issue.min or value > issue.max:
+        if decision.action == "accept" and context.current_offer is not None and context.round_number > 0:
+            beyond_idx = first_issue_beyond_batna(self._agent_profile, context.current_offer, issues)
+            if beyond_idx is not None:
+                bad_issue = issues[beyond_idx]
+                field = IssueTermField[bad_issue.id]
                 errors.append(
-                    f"{issue.id} value {value} outside allowed range [{issue.min}, {issue.max}]"
-                )
-
-            # Check step alignment
-            units = (value - issue.min) / issue.step
-            if abs(units - round(units)) > 1e-8:
-                errors.append(
-                    f"{issue.id} value {value} does not align with step size {issue.step} "
-                    f"(must be {issue.min} + n*{issue.step})"
-                )
-
-        # Check sum constraint for budget scenario
-        if context.scenario == "budget":
-            total = terms.eng + terms.mkt + terms.ops
-            if abs(total - 50) > 1e-8:
-                errors.append(
-                    f"Budget sum constraint violated: eng + mkt + ops = {total}, must equal 50"
+                    f"Cannot accept offer: {bad_issue.id} ({getattr(context.current_offer, field)}) "
+                    f"crosses walk-away limit ({getattr(self.config.walk_away, field)})"
                 )
 
         return errors
@@ -368,11 +475,13 @@ Make your decision now. Return ONLY the JSON object."""
         last_exception = None
         for attempt in range(self.max_retries):
             try:
-                # Use complete_with_tokens to track token usage
-                raw, input_tokens, output_tokens = self.provider.complete_with_tokens(system_prompt, user_prompt)
-                # Accumulate token usage (include retry tokens)
-                self._total_input_tokens += input_tokens
-                self._total_output_tokens += output_tokens
+                res = self.provider.complete_with_tokens(system_prompt, user_prompt) if hasattr(self.provider, "complete_with_tokens") else None
+                if isinstance(res, tuple) and len(res) == 3:
+                    raw, input_tokens, output_tokens = res
+                    self._total_input_tokens += int(input_tokens or 0)
+                    self._total_output_tokens += int(output_tokens or 0)
+                else:
+                    raw = self.provider.complete(system_prompt, user_prompt)
 
                 is_last_attempt = attempt == self.max_retries - 1
                 decision = self._parse_response(
@@ -392,10 +501,10 @@ Make your decision now. Return ONLY the JSON object."""
 
             except Exception as e:
                 last_exception = e
-                # Try to get token usage from provider even on error
-                token_usage = self.provider.get_token_usage()
-                self._total_input_tokens += token_usage.get("input", 0)
-                self._total_output_tokens += token_usage.get("output", 0)
+                token_usage = self.provider.get_token_usage() if hasattr(self.provider, "get_token_usage") else None
+                if isinstance(token_usage, dict):
+                    self._total_input_tokens += int(token_usage.get("input", 0) or 0)
+                    self._total_output_tokens += int(token_usage.get("output", 0) or 0)
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
                 logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
 

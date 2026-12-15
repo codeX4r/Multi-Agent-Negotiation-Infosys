@@ -20,11 +20,25 @@ import type {
   SessionStatus
 } from './types';
 import { clamp, clone, r2 } from './types';
+import { fmtVal } from './scenarios';
 
 import { utility, target, progress, limit, applyConstraint, idealOffer, similarity, generateOffer, rangeOf } from './utility';
 import { updateEmotions, updateTrust, phrase, emotionLabel } from './agent';
 import { PERSONALITIES, CLIMATES, AUTONOMY, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS } from './types';
 import type { AgentThought } from './types';
+
+function formatStructuredOfferMessage(
+  scenario: Scenario,
+  offer: Record<string, number>,
+  note?: string,
+): string {
+  const terms = scenario.issues
+    .map((issue) => `${issue.label}: ${fmtVal(issue, offer[issue.id])}`)
+    .join('; ');
+  const message = `I propose: ${terms}.`;
+  const additionalText = note?.trim();
+  return additionalText ? `${message} ${additionalText}` : message;
+}
 
 // ============================================================================
 // Engine Class
@@ -36,6 +50,7 @@ export class NegotiationEngine {
   public state: SimulationState | null = null;
   public snapshots: SimulationState[] = [];
   public hooks: EngineHooks = {};
+  private stepInProgress = false;
 
   // ---------------------------------------------------------------------------
   // Initialization
@@ -119,6 +134,46 @@ export class NegotiationEngine {
     };
 
     this.sys(`Session opened. ${this.scenario.name}, ${config.mode === 'simulation' ? 'simulation' : 'practice'} mode, ${climate.label.toLowerCase()} climate, ${config.rounds} rounds.`);
+    if (config.openingOffer) {
+      const openerIndex = agents.findIndex((agent) => agent.id === this.scenario!.opener);
+      if (openerIndex < 0 || this.state.order[0] !== openerIndex) {
+        throw new Error('The configured opener must have a seat at the table.');
+      }
+      const openingTerms = clone(config.openingOffer);
+      const originalTerms = clone(openingTerms);
+      if (
+        !applyConstraint(openingTerms, this.scenario) ||
+        this.scenario.issues.some((issue) => openingTerms[issue.id] !== originalTerms[issue.id])
+      ) {
+        throw new Error('The configured opening offer is outside the scenario constraints.');
+      }
+      const opener = agents[openerIndex];
+      this.state.order = [...this.state.order.slice(1), openerIndex];
+      this.state.table = {
+        by: opener.id,
+        x: clone(openingTerms),
+        round: 0,
+        turn: 1,
+      };
+      this.state.offers.push({
+        by: opener.id,
+        x: clone(openingTerms),
+        round: 0,
+        turn: 1,
+      });
+      this.state.turnCount = 1;
+      this.state.transcript.push({
+        turn: 1,
+        round: 0,
+        by: opener.id,
+        name: opener.name,
+        kind: 'offer',
+        decision: 'open',
+        text: formatStructuredOfferMessage(this.scenario, openingTerms),
+        x: clone(openingTerms),
+        uSelf: r2(utility(opener, openingTerms, this.scenario)),
+      });
+    }
     this.recordUtility();
     this.snapshot();
   }
@@ -136,37 +191,47 @@ export class NegotiationEngine {
 
   async step(): Promise<boolean> {
     const S = this.state!;
-    if (S.status !== 'running' || S.blocked || S.waitingHuman) return false;
+    if (
+      this.stepInProgress ||
+      S.status !== 'running' ||
+      S.blocked ||
+      S.waitingHuman
+    ) return false;
 
-    if (S.turnIdx === 0 && !S.roundStarted) {
-      S.roundStarted = true;
-      await this.roundStart();
-      if (S.status !== 'running') return false;
+    this.stepInProgress = true;
+    try {
+      if (S.turnIdx === 0 && !S.roundStarted) {
+        S.roundStarted = true;
+        await this.roundStart();
+        if (S.status !== 'running') return false;
+      }
+
+      const agent = S.agents[S.order[S.turnIdx]];
+
+      if (agent.human) {
+        S.waitingHuman = true;
+        this.hooks.onHumanTurn?.(agent);
+        return false;
+      }
+
+      this.hooks.onThinking?.(agent);
+      await this.delay(100); // Small delay for thinking animation
+
+      if (this.state !== S || S.status !== 'running') return false;
+
+      await this.aiAct(agent);
+
+      if (this.state !== S) return false;
+
+      if (S.status === 'running') {
+        this.advance();
+        this.snapshot();
+      }
+
+      return true;
+    } finally {
+      this.stepInProgress = false;
     }
-
-    const agent = S.agents[S.order[S.turnIdx]];
-
-    if (agent.human) {
-      S.waitingHuman = true;
-      this.hooks.onHumanTurn?.(agent);
-      return false;
-    }
-
-    this.hooks.onThinking?.(agent);
-    await this.delay(100); // Small delay for thinking animation
-
-    if (this.state !== S || S.status !== 'running') return false;
-
-    await this.aiAct(agent);
-
-    if (this.state !== S) return false;
-
-    if (S.status === 'running') {
-      this.advance();
-      this.snapshot();
-    }
-
-    return true;
   }
 
   private advance(): void {
@@ -442,21 +507,31 @@ export class NegotiationEngine {
     const table = S.table;
     const T = target(agent, S);
     const u = table ? utility(agent, table.x, this.scenario!) : 0;
+    const backendTurn = this.hooks.agentTurn
+      ? await this.hooks.agentTurn(agent, S)
+      : null;
+
+    if (this.state !== S || S.status !== 'running') return;
 
     let decision: 'accept' | 'reject' | 'counter' | 'open' | 'message';
     let x: Record<string, number> | null = null;
 
-    const lateDealThreshold = S.round >= S.maxRounds - 1 && S.agents.length >= 3
-      ? Math.max(agent.batnaU, T - 0.04)
-      : T;
-    if (table && table.by !== agent.id && (u >= lateDealThreshold || u >= P.acceptBar)) {
-      decision = 'accept';
-    } else if (!table) {
-      decision = 'open';
-      x = generateOffer(agent, Math.max(T, P.open - 0.02), S, this.scenario!);
+    if (backendTurn) {
+      decision = backendTurn.decision;
+      x = backendTurn.offer ? clone(backendTurn.offer) : null;
     } else {
-      decision = 'counter';
-      x = generateOffer(agent, T, S, this.scenario!);
+      const lateDealThreshold = S.round >= S.maxRounds - 1 && S.agents.length >= 3
+        ? Math.max(agent.batnaU, T - 0.04)
+        : T;
+      if (table && table.by !== agent.id && (u >= lateDealThreshold || u >= P.acceptBar)) {
+        decision = 'accept';
+      } else if (!table) {
+        decision = 'open';
+        x = generateOffer(agent, Math.max(T, P.open - 0.02), S, this.scenario!);
+      } else {
+        decision = 'counter';
+        x = generateOffer(agent, T, S, this.scenario!);
+      }
     }
 
     const prevOwn = S.offers.filter(f => f.by === agent.id).slice(-1)[0];
@@ -465,7 +540,13 @@ export class NegotiationEngine {
     const tone = (decision === 'accept' ? 'warm'
       : ({ aggressive: 'firm', collaborative: 'warm', risk_averse: 'wary' }[agent.personality] || 'firm')) as import('./types').ToneLabel;
 
-    const ph = phrase(agent, decision, x, table?.x || null, prevOwn?.x || null, this.scenario!);
+    const ph = backendTurn
+      ? {
+        text: backendTurn.message,
+        rationale: backendTurn.reasoning,
+        plan: backendTurn.reasoning,
+      }
+      : phrase(agent, decision, x, table?.x || null, prevOwn?.x || null, this.scenario!);
 
     const feel = emotionLabel(S.emo[agent.id] || { v: 0, a: 0 });
     const trustIn = lastSpk && S.trust[agent.id]?.[lastSpk] != null
@@ -485,7 +566,7 @@ export class NegotiationEngine {
 
     let text = ph.text;
 
-    if (this.hooks.rephrase) {
+    if (this.hooks.rephrase && !backendTurn) {
       try {
         const rephrased = await this.hooks.rephrase(agent, {
           decision,
@@ -506,7 +587,13 @@ export class NegotiationEngine {
       round: S.round,
       by: agent.id,
       name: agent.name,
-      kind: decision === 'accept' ? 'accept' : 'offer',
+      kind: decision === 'accept'
+        ? 'accept'
+        : decision === 'reject'
+          ? 'breakdown'
+          : decision === 'message'
+            ? 'message'
+            : 'offer',
       decision,
       text,
       tone,
@@ -589,6 +676,9 @@ export class NegotiationEngine {
 
     this.snapshot();
     this.hooks.onTurn?.(entry);
+    if (decision === 'reject') {
+      this.end('breakdown', `${agent.name} rejected the offer`);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -634,7 +724,6 @@ export class NegotiationEngine {
 
     if (act.type === 'offer' && act.x) {
       x = clone(act.x);
-      const before = JSON.stringify(x);
       const ok = applyConstraint(x, this.scenario!);
 
       if (this.config!.orchestrator.roles.includes('enforcer')) {
@@ -642,9 +731,6 @@ export class NegotiationEngine {
       }
 
       decision = S.table ? 'counter' : 'open';
-      if (before !== JSON.stringify(x)) {
-        return { ok: true, adjusted: true, tone: { label: 'neutral', p: {} } };
-      }
     }
 
     const u = S.table ? utility(human, S.table.x, this.scenario!) : 0;
@@ -656,7 +742,9 @@ export class NegotiationEngine {
       human: true,
       kind: decision === 'accept' ? 'accept' : (x ? 'offer' : 'message'),
       decision: x ? decision : (decision === 'accept' ? 'accept' : 'message'),
-      text: act.text || (decision === 'accept' ? 'I accept these terms.' : x ? 'Here is my proposal.' : '…'),
+      text: x
+        ? formatStructuredOfferMessage(this.scenario!, x, act.text)
+        : act.text || (decision === 'accept' ? 'I accept these terms.' : '…'),
       tone: 'neutral', // Will be filled by caller
       toneP: {},
       x: x ? x : undefined,

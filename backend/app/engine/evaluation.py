@@ -148,6 +148,87 @@ def first_issue_beyond_batna(
     return None
 
 
+def _issue_agent_bounds(agent: AgentProfile, issue: NegotiationIssue) -> tuple[float, float]:
+    """Return [lo, hi] allowed for an issue respecting both issue bounds and agent BATNA."""
+    field = _term_field(issue)
+    target = getattr(agent.target, field)
+    walk_away = getattr(agent.batna, field)
+    lo, hi = float(issue.min), float(issue.max)
+    if target > walk_away:
+        lo = max(lo, float(walk_away))
+    elif target < walk_away:
+        hi = min(hi, float(walk_away))
+    else:
+        lo = hi = float(walk_away)
+    return lo, hi
+
+
+def _snap_issue_value(issue: NegotiationIssue, raw: float) -> int | float:
+    units = round((raw - issue.min) / issue.step)
+    val = issue.min + units * issue.step
+    val = max(issue.min, min(issue.max, val))
+    return int(val) if float(val).is_integer() else val
+
+
+def _apply_sum_constraint(
+    agent: AgentProfile,
+    values: dict[str, int | float],
+    current: Terms,
+    issues: list[NegotiationIssue],
+    constraint: SumConstraint,
+) -> None:
+    """Enforce sum constraint (e.g. eng + mkt + ops = 50) while keeping all issues in bounds and BATNA."""
+    issues_by_id = {issue.id: issue for issue in issues}
+    fields_by_id = {issue.id: _term_field(issue) for issue in issues}
+    derived_issue = issues_by_id[constraint.derived]
+    derived_field = fields_by_id[constraint.derived]
+
+    for iid in constraint.of:
+        f = fields_by_id[iid]
+        if f not in values:
+            values[f] = getattr(current, f)
+
+    d_lo, d_hi = _issue_agent_bounds(agent, derived_issue)
+    of_sum = sum(values[fields_by_id[iid]] for iid in constraint.of)
+    raw_derived = constraint.total - of_sum
+
+    if d_lo <= raw_derived <= d_hi:
+        snapped_d = _snap_issue_value(derived_issue, raw_derived)
+        if d_lo <= snapped_d <= d_hi and abs(snapped_d - raw_derived) < 1e-8:
+            values[derived_field] = snapped_d
+            return
+
+    target_derived = _snap_issue_value(derived_issue, max(d_lo, min(d_hi, raw_derived)))
+    if target_derived < d_lo:
+        target_derived = _snap_issue_value(derived_issue, d_lo + derived_issue.step * 0.5)
+    elif target_derived > d_hi:
+        target_derived = _snap_issue_value(derived_issue, d_hi - derived_issue.step * 0.5)
+
+    desired_of_sum = constraint.total - target_derived
+    delta = desired_of_sum - of_sum
+
+    # Adjust lowest-weight 'of' issues first so high-priority allocations stay protected
+    adjustable = sorted(constraint.of, key=lambda iid: agent.weights.get(iid, 0.25))
+    for iid in adjustable:
+        if abs(delta) < 1e-8:
+            break
+        issue = issues_by_id[iid]
+        field = fields_by_id[iid]
+        lo, hi = _issue_agent_bounds(agent, issue)
+        cur = float(values[field])
+        candidate = max(lo, min(hi, cur + delta))
+        snapped = _snap_issue_value(issue, candidate)
+        if snapped < lo:
+            snapped = _snap_issue_value(issue, lo + issue.step * 0.5)
+        elif snapped > hi:
+            snapped = _snap_issue_value(issue, hi - issue.step * 0.5)
+        delta -= (snapped - cur)
+        values[field] = snapped
+
+    final_derived = constraint.total - sum(values[fields_by_id[iid]] for iid in constraint.of)
+    values[derived_field] = int(final_derived) if float(final_derived).is_integer() else round(final_derived, 4)
+
+
 def _concede(
     agent: AgentProfile,
     current: Terms,
@@ -156,6 +237,7 @@ def _concede(
     issues: list[NegotiationIssue] | None = None,
     constraint: SumConstraint | None = None,
     climate: str = "volatile",
+    incoming: Terms | None = None,
 ) -> Terms:
     """Move the agent's position toward its walk-away point using
     Faratin-Jennings concession curves and weight-sensitive logrolling.
@@ -173,11 +255,21 @@ def _concede(
             if constraint is not None and issue.id == constraint.derived:
                 continue
             walk_away = getattr(agent.batna, field)
+            weight = agent.weights.get(issue.id, 0.25)
+
+            # For zero-weight issues (without a sum constraint), accept the incoming table value
+            # if it is already within this agent's allowed bounds instead of drifting worse.
+            if weight == 0 and constraint is None and incoming is not None:
+                inc_val = getattr(incoming, field)
+                lo, hi = _issue_agent_bounds(agent, issue)
+                if inc_val is not None and lo <= inc_val <= hi:
+                    values[field] = int(inc_val) if float(inc_val).is_integer() else inc_val
+                    continue
+
             if now == walk_away:
                 values[field] = now
                 continue
 
-            weight = agent.weights.get(issue.id, 0.25)
             issue_step = min(1.0, base_step * logrolling_weight_factor(weight))
             raw = now + (walk_away - now) * issue_step * 0.5
             units = round((raw - issue.min) / issue.step)
@@ -195,13 +287,7 @@ def _concede(
             values[field] = int(value) if float(value).is_integer() else value
 
         if constraint is not None:
-            fields_by_id = {issue.id: _term_field(issue) for issue in issues}
-            derived_field = fields_by_id[constraint.derived]
-            values[derived_field] = constraint.total - sum(
-                values.get(field, getattr(current, field))
-                for issue_id in constraint.of
-                for field in (fields_by_id[issue_id],)
-            )
+            _apply_sum_constraint(agent, values, current, issues, constraint)
         return Terms.model_validate({**current.model_dump(), **values})
 
     specs = (
@@ -274,7 +360,7 @@ def evaluate_offer(agent: AgentProfile, incoming: Terms, my_last: Terms | None,
             return Decision(decision="reject", utility=u,
                             reasoning="Offer is worse than my walk-away point and time is up.")
         mine = _concede(
-            agent, my_last or agent.target, round_no, max_rounds, issues, constraint, climate
+            agent, my_last or agent.target, round_no, max_rounds, issues, constraint, climate, incoming=incoming
         )
         return Decision(decision="counter", utility=u, counter_offer=mine,
                         reasoning=f"Offer is outside my limits (utility {u}). Countering with a small concession.")
@@ -290,7 +376,7 @@ def evaluate_offer(agent: AgentProfile, incoming: Terms, my_last: Terms | None,
                         reasoning=f"Utility {u} meets my threshold {round(threshold, 2)}. Accepting.")
 
     mine = _concede(
-        agent, my_last or agent.target, round_no, max_rounds, issues, constraint, climate
+        agent, my_last or agent.target, round_no, max_rounds, issues, constraint, climate, incoming=incoming
     )
     return Decision(decision="counter", utility=u, counter_offer=mine,
                     reasoning=f"Utility {u} is below my threshold {round(threshold, 2)}. Countering.")

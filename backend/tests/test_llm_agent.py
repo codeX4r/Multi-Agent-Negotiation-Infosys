@@ -6,6 +6,8 @@ from app.engine.llm_agent import LLMAgent
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
 from app.models import Terms, NegotiationContext
 from app.engine.llm_provider import LLMProvider
+from app.engine.scenarios import build_frontend_config
+from app.engine.orchestrator import _party_to_llm_config
 
 
 def make_vendor_config():
@@ -72,6 +74,145 @@ def test_llm_agent_generates_open_offer():
 
     # Verify provider was called
     mock_provider.complete.assert_called_once()
+
+
+def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.return_value = '''{
+        "action": "open",
+        "reasoning_summary": "Counter at $1,250,000",
+        "message": "We offer $1,250,000 or €50.",
+        "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30},
+        "concessions": [],
+        "confidence": 0.9
+    }'''
+
+    agent = LLMAgent(make_vendor_config(), mock_provider)
+    decision = agent.decide(make_context(scenario="vendor", round_number=0))
+
+    assert decision.message == "We offer ₹12,50,000 or ₹50."
+    assert decision.reasoning_summary == "Counter at ₹12,50,000"
+
+
+def test_llm_prompt_provides_inr_units_for_all_monetary_scenarios():
+    provider = Mock(spec=LLMProvider)
+    expected_units = {
+        "vendor": "price (price; unit=INR)",
+        "job": "salary (salary; unit=INR lakh/year)",
+        "budget": "eng (eng; unit=INR lakh)",
+    }
+
+    for scenario, expected_unit in expected_units.items():
+        config = build_frontend_config(scenario, "collaborative", "collaborative", 4)
+        party = config.parties[0]
+        agent = LLMAgent(
+            _party_to_llm_config(party, config.issues),
+            provider,
+            issues=config.issues,
+            constraint=config.constraint,
+            currency=config.currency,
+        )
+        context = NegotiationContext(
+            scenario=scenario,
+            round_number=1,
+            max_rounds=config.rounds_limit,
+            current_offer=agent.config.target,
+            previous_offer=None,
+            conversation_history=[],
+        )
+
+        system_prompt, _ = agent._build_prompt(context)
+
+        assert "CURRENCY: INR" in system_prompt
+        assert expected_unit in system_prompt
+        assert "Use the ₹ symbol" in system_prompt
+
+
+@pytest.mark.parametrize(
+    "human_message",
+    [
+        "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
+        "Hello, thanks for sharing the offer.",
+    ],
+)
+def test_step_agent_answers_questions_and_greetings_without_deciding(human_message):
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.return_value = '''{
+        "action": "message",
+        "reasoning_summary": "Respond to the discussion without changing the offer.",
+        "message": "Three weeks is needed for the planned handover.",
+        "proposed_terms": null,
+        "concessions": [],
+        "confidence": 0.9
+    }'''
+    agent = LLMAgent(
+        make_vendor_config(),
+        mock_provider,
+        allow_message_action=True,
+    )
+    context = make_context(
+        round_number=1,
+        current_offer=Terms(
+            price=1100000,
+            delivery_days=25,
+            warranty_months=18,
+            payment_days=30,
+        ),
+    )
+    context.conversation_history = [{
+        "round": 1,
+        "speaker": "Hiring Mgr",
+        "decision": "message",
+        "message": human_message,
+        "offer": None,
+    }]
+
+    decision = agent.decide(context)
+
+    assert decision.action == "message"
+    assert decision.proposed_terms is None
+    system_prompt, user_prompt = mock_provider.complete.call_args.args
+    assert human_message in user_prompt
+    assert "A transcript entry marked \"(message)\" is discussion only" in system_prompt
+
+
+def test_full_negotiation_agent_does_not_accept_message_action():
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.side_effect = [
+        '''{
+            "action": "message",
+            "reasoning_summary": "Answer the question.",
+            "message": "Three weeks supports the handover.",
+            "proposed_terms": null,
+            "concessions": [],
+            "confidence": 0.9
+        }''',
+        '''{
+            "action": "counter",
+            "reasoning_summary": "Propose valid terms.",
+            "message": "Here is a counteroffer.",
+            "proposed_terms": {"price": 1100000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30},
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+    ]
+    agent = LLMAgent(make_vendor_config(), mock_provider)
+
+    decision = agent.decide(
+        make_context(
+            round_number=1,
+            current_offer=Terms(
+                price=1250000,
+                delivery_days=30,
+                warranty_months=24,
+                payment_days=30,
+            ),
+        )
+    )
+
+    assert decision.action == "counter"
+    assert mock_provider.complete.call_count == 2
+    assert "message action is only available" in mock_provider.complete.call_args.args[1]
 
 
 def test_llm_agent_generates_counter_offer():

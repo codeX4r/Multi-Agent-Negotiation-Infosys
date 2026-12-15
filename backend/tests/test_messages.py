@@ -2,12 +2,27 @@ import unittest
 from unittest.mock import patch
 
 from app.engine.messages import write_message
-from app.models import Decision
+from app.models import Decision, Terms
 from app.engine.orchestrator import run_negotiation
 from app.engine.scenarios import build_frontend_config, build_scenario
 
 
 class MessageTests(unittest.TestCase):
+    def test_fallback_messages_use_inr_for_every_monetary_scenario(self):
+        cases = (
+            ("vendor", Terms(price=1250000, delivery_days=30, warranty_months=24, payment_days=30), "₹12,50,000"),
+            ("job", Terms(salary=22, bonus=1.25, start=4, remote=3), "₹22.0 LPA"),
+            ("budget", Terms(eng=22, mkt=15, ops=13, timeline=6), "₹22L"),
+        )
+        for scenario, terms, expected in cases:
+            with self.subTest(scenario=scenario):
+                agent, _ = build_scenario(scenario, "collaborative", "collaborative")
+                message = write_message(agent, "open", terms)
+
+                self.assertIn(expected, message)
+                self.assertIn("₹", message)
+                self.assertNotRegex(message, r"[$€£¥]")
+
     def test_counter_lines_vary_and_name_the_issue(self):
         for personality in ("aggressive", "collaborative", "risk_averse"):
             with self.subTest(personality=personality):
@@ -73,7 +88,10 @@ class MessageTests(unittest.TestCase):
         )
         accepted = Decision(decision="accept", utility=1, reasoning="The offer works.")
 
-        with patch("app.engine.orchestrator.evaluate_offer", return_value=accepted):
+        with (
+            patch("app.engine.orchestrator.evaluate_offer", return_value=accepted),
+            patch("app.engine.llm_provider.create_provider", return_value=None),
+        ):
             result = run_negotiation("job", "collaborative", "collaborative", 3, config)
 
         acceptance_messages = [
@@ -85,7 +103,8 @@ class MessageTests(unittest.TestCase):
         self.assertIn("Deal", acceptance_messages[-1])
 
     def test_api_result_includes_reason_and_consecutive_counters_vary(self):
-        result = run_negotiation("vendor", "collaborative", "collaborative", 12)
+        with patch("app.engine.llm_provider.create_provider", return_value=None):
+            result = run_negotiation("vendor", "collaborative", "collaborative", 12)
         self.assertIn(result["outcome"], ("deal", "breakdown", "deadlock"))
         self.assertTrue(result["outcome_reason"])
 

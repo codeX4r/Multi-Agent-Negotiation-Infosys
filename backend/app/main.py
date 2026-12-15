@@ -1,4 +1,4 @@
-﻿"""FastAPI application entry point."""
+"""FastAPI application entry point."""
 
 from pathlib import Path
 from contextlib import asynccontextmanager
@@ -55,7 +55,7 @@ async def demo():
 
 
 # Catch-all route for 404 handling (must be last)
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"])
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"], include_in_schema=False)
 async def catch_all(path: str):
     from fastapi import HTTPException
     raise HTTPException(status_code=404, detail="Not Found")

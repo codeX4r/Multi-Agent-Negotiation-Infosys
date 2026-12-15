@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from bson import ObjectId
 from pydantic.json_schema import JsonSchemaValue
 
@@ -60,10 +60,10 @@ class NegotiationSessionInDB(NegotiationSessionBase):
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
 
-    class Config:
-        populate_by_name = True
-        arbitrary_types_allowed = True
-        json_encoders = {ObjectId: str}
+    model_config = ConfigDict(
+        populate_by_name=True,
+        arbitrary_types_allowed=True,
+    )
 
 
 class NegotiationSessionResponse(NegotiationSessionBase):
@@ -72,5 +72,4 @@ class NegotiationSessionResponse(NegotiationSessionBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
