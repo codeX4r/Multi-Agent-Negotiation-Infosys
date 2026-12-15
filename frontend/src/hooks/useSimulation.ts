@@ -18,6 +18,7 @@ import { useUIStore } from "@/stores/ui-store";
 import { useConfigStore } from "@/stores/config-store";
 import { useSessionStore } from "@/stores/session-store";
 import { getScenario } from "@/engine/scenarios";
+import { computeFrontendAnalytics, persistPracticeSession } from "@/engine/analytics";
 import {
   buildBackendScenarioConfig,
   getProgressiveStateFromTranscript,
@@ -27,6 +28,7 @@ import {
   getBackendWording,
   BackendUnavailableError,
   runBackendNegotiationStep,
+  analyzeBackendNegotiation,
   toBackendIssueValues,
   toEngineIssueValues,
   type BackendArenaUpdate,
@@ -283,6 +285,13 @@ export function useSimulation() {
                 transcript_so_far: transcript,
                 acting_party_id: agent.id,
               });
+              if (response.token_usage) {
+                const prev = useSessionStore.getState().tokenUsage ?? { input: 0, output: 0 };
+                useSessionStore.getState().setTokenUsage({
+                  input: prev.input + (response.token_usage.input_tokens ?? 0),
+                  output: prev.output + (response.token_usage.output_tokens ?? 0),
+                });
+              }
               return {
                 decision: response.decision,
                 offer: response.offer
@@ -298,6 +307,38 @@ export function useSimulation() {
           },
           onEnd: (status: import('@/engine/types').SessionStatus) => {
             useUIStore.getState().setArenaPlaying(false);
+            const finalSim = simRef.current || activeSim;
+            const finalState = finalSim?.getState();
+            if (finalState && !isSimMode) {
+              const resolvedScenario = useConfigStore.getState().getResolvedScenario(finalState.scenario);
+              const fallbackAnalytics = resolvedScenario
+                ? computeFrontendAnalytics(finalState, resolvedScenario)
+                : null;
+              if (fallbackAnalytics) {
+                useSessionStore.getState().setBackendAnalytics(fallbackAnalytics);
+              }
+              if (backendScenario && backendConfig) {
+                const finalTerms =
+                  status === "deal" && finalState.table
+                    ? toBackendIssueValues(finalState.table.x, backendScenario)
+                    : null;
+                analyzeBackendNegotiation({
+                  scenario: backendScenario,
+                  config: backendConfig,
+                  final_terms: finalTerms,
+                }).then((remoteAnalytics) => {
+                  const chosen = remoteAnalytics ?? fallbackAnalytics;
+                  if (chosen) {
+                    useSessionStore.getState().setBackendAnalytics(chosen);
+                  }
+                  if (resolvedScenario) {
+                    void persistPracticeSession(finalState, resolvedScenario, chosen);
+                  }
+                });
+              } else if (resolvedScenario) {
+                void persistPracticeSession(finalState, resolvedScenario, fallbackAnalytics);
+              }
+            }
             if (status === "deal") {
               ui.showToast("Deal reached! Opening the outcome report...");
               setTimeout(() => {

@@ -13,6 +13,7 @@ import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { getScenario, PERSONALITIES, CLIMATES, BACKDROPS, AUTONOMY, SEAT_COLORS, fmtVal } from '@/engine/scenarios';
+import { computeFrontendAnalytics } from '@/engine/analytics';
 import type { Agent, Scenario, SimulationState } from '@/engine/types';
 import {
   buildExportData,
@@ -39,8 +40,13 @@ export function OutcomeScreen() {
 
   const prac = config?.mode === 'practice';
 
+  // Use backend analytics when available, or compute identical ZOPA & Pareto analytics locally (Practice / custom scenarios)
+  const effectiveAnalytics = engineState && scenario
+    ? (backendAnalytics ?? computeFrontendAnalytics(engineState, scenario))
+    : null;
+
   // Generate report from session data
-  const report = generateReport();
+  const report = generateReport(effectiveAnalytics);
 
   const chartRef = useRef<SVGSVGElement>(null);
 
@@ -80,7 +86,7 @@ export function OutcomeScreen() {
         engineState,
         scenario,
         config,
-        backendAnalytics,
+        effectiveAnalytics,
         tokenUsage
       );
 
@@ -341,12 +347,16 @@ export function OutcomeScreen() {
           </Card>
         </div>
       </div>
-      {backendAnalytics && (
+      {effectiveAnalytics && (
           <div style={{ marginTop: 14 }}>
-            <AnalyticsSummaryCard analytics={backendAnalytics} tokenUsage={tokenUsage} />
+            <AnalyticsSummaryCard
+              analytics={effectiveAnalytics}
+              tokenUsage={tokenUsage}
+              issueLabels={Object.fromEntries(scenario.issues.map((is: any) => [is.id, is.label]))}
+            />
           </div>
         )}
-      {tokenUsage && !backendAnalytics && (
+      {tokenUsage && !effectiveAnalytics && (
         <Card className="mt-14">
           <div className="metricline">
             <span>LLM Tokens</span>
@@ -393,7 +403,7 @@ interface Report {
   };
 }
 
-function generateReport(): Report | null {
+function generateReport(analytics: import('@/features/arena/backend-simulation-api').BackendAnalytics | null): Report | null {
   const sessionStore = require('@/stores/session-store').useSessionStore.getState();
   const engineState = sessionStore.engineState;
   if (!engineState) return null;
@@ -409,6 +419,7 @@ function generateReport(): Report | null {
     const firstU = offs.length ? calculateUtility(a, offs[0].x, scenario) : null;
     const lastU = offs.length ? calculateUtility(a, offs[offs.length - 1].x, scenario) : null;
     const finalU = engineState.table ? calculateUtility(a, engineState.table.x, scenario) : 0;
+    const endU = lastU != null ? (deal ? Math.min(lastU, finalU) : lastU) : null;
     const firstGive = offs.findIndex((f: any, i: number) =>
       i > 0 && calculateUtility(a, f.x, scenario) < calculateUtility(a, offs[i - 1].x, scenario) - 0.005
     );
@@ -426,7 +437,7 @@ function generateReport(): Report | null {
       batna: a.batnaU,
       firstU,
       lastU,
-      moved: firstU != null ? Math.max(0, firstU - lastU!) : 0,
+      moved: firstU != null && endU != null ? Math.max(0, firstU - endU) : 0,
       offers: offs.length,
       firstGiveTurn: firstGive > 0 ? offs[firstGive].turn : null,
       aboveBatna: finalU >= a.batnaU,
@@ -486,48 +497,8 @@ function generateReport(): Report | null {
   const fairnessGap = per.length ? Math.max(...per.map((p: any) => p.sat)) - Math.min(...per.map((p: any) => p.sat)) : 0;
   const fairness = fairnessGap <= 15 ? 'Balanced' : fairnessGap <= 30 ? 'Uneven' : 'Lopsided';
 
-  // Pareto Efficiency Computation
-  let pareto: Report['pareto'] = undefined;
-  if (deal && engineState.table) {
-    // Compute Pareto efficiency for the final deal
-    const finalTerms = engineState.table.x;
-    const partyUtilities: Record<string, number> = {};
-    let agreementJointUtility = 0;
-
-    for (const agent of engineState.agents) {
-      const u = calculateUtility(agent, finalTerms, scenario);
-      partyUtilities[agent.id] = u;
-      agreementJointUtility += u;
-    }
-
-    // Find best feasible joint utility by checking all offers
-    let bestFeasibleJointUtility = 0;
-    const allOffers = [...engineState.offers];
-    if (engineState.table) allOffers.push(engineState.table);
-
-    for (const offer of allOffers) {
-      let sumU = 0;
-      for (const agent of engineState.agents) {
-        sumU += calculateUtility(agent, offer.x, scenario);
-      }
-      if (sumU > bestFeasibleJointUtility) {
-        bestFeasibleJointUtility = sumU;
-      }
-    }
-
-    const valueLeftOnTable = bestFeasibleJointUtility - agreementJointUtility;
-    const isParetoOptimal = valueLeftOnTable < 0.02; // Small threshold for numerical precision
-    const efficiencyScore = bestFeasibleJointUtility > 0 ? agreementJointUtility / bestFeasibleJointUtility : 0;
-
-    pareto = {
-      is_pareto_optimal: isParetoOptimal,
-      efficiency_score: Math.max(0, Math.min(1, efficiencyScore)),
-      agreement_joint_utility: Math.round(agreementJointUtility * 100) / 100,
-      best_feasible_joint_utility: Math.round(bestFeasibleJointUtility * 100) / 100,
-      value_left_on_table: Math.round(valueLeftOnTable * 100) / 100,
-      party_utilities: partyUtilities,
-    };
-  }
+  // Pareto Efficiency (synced with backend/local analytics)
+  const pareto: Report['pareto'] = deal && analytics?.pareto ? analytics.pareto : undefined;
 
   return {
     deal,
@@ -551,13 +522,18 @@ function generateReport(): Report | null {
 }
 
 function findBestForIssue(issue: any, report: Report) {
-  let best: any = null, bestVal = -1;
+  let best: any = null;
+  let bestScore = 0.05;
+  let bestWeight = -1;
   report.per.forEach((a: any) => {
     const w = a.w?.[issue.id] || 0;
-    if (!w) return;
-    const vIssue = calculateVIssue(a, issue.id, report.terms?.[issue.id] || 0);
-    const val = w * vIssue;
-    if (val > bestVal) { bestVal = val; best = a; }
+    if (w <= 0) return;
+    const vIssue = calculateVIssue(a, issue.id, report.terms?.[issue.id] ?? 0);
+    if (vIssue > bestScore + 1e-6 || (Math.abs(vIssue - bestScore) <= 1e-6 && vIssue > 0.05 && w > bestWeight)) {
+      bestScore = vIssue;
+      bestWeight = w;
+      best = a;
+    }
   });
   return best;
 }
@@ -616,8 +592,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const history = engineState.uHist || [];
+  const scenario = useConfigStore.getState().getResolvedScenario(engineState.scenario);
+  const offers = engineState.offers || [];
   const agents = engineState.agents || [];
+  const isDeal = engineState.status === 'deal' && engineState.table != null;
   const parts: string[] = [];
 
   // Horizontal grid & Y labels
@@ -629,7 +607,7 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     );
   });
 
-  if (history.length === 0) {
+  if (offers.length === 0 || !scenario) {
     parts.push(
       `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="#8ea0c2" font-size="12">No offer history recorded</text>`
     );
@@ -637,13 +615,14 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     return;
   }
 
-  const maxIdx = Math.max(1, history.length - 1);
-  const xAt = (idx: number) => padL + (history.length === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
+  const totalSteps = offers.length + (isDeal ? 1 : 0);
+  const maxIdx = Math.max(1, totalSteps - 1);
+  const xAt = (idx: number) => padL + (totalSteps === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
   const yAt = (u: number) => padT + plotH * (1 - Math.max(0, Math.min(1, u)));
 
   // Event markers
   (engineState.events || []).forEach((ev: any) => {
-    const idx = history.findIndex((pt: any) => pt.round >= ev.round);
+    const idx = offers.findIndex((o: any) => o.round >= ev.round);
     if (idx >= 0) {
       const ex = xAt(idx);
       parts.push(
@@ -652,35 +631,48 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     }
   });
 
-  // BATNA dashed lines + agent utility trajectories
+  // BATNA dashed lines + each party's own offer concession curve
   agents.forEach((agent: any) => {
     const by = yAt(agent.batnaU ?? 0.25);
     parts.push(
       `<line x1="${padL}" y1="${by.toFixed(1)}" x2="${w - padR}" y2="${by.toFixed(1)}" stroke="${agent.color}" stroke-opacity="0.3" stroke-width="1" stroke-dasharray="4 3" />`
     );
 
-    const pts = history.map((pt: any, idx: number) => {
-      const val = pt.u?.[agent.id] ?? 0;
-      return `${xAt(idx).toFixed(1)},${yAt(val).toFixed(1)}`;
+    const pts: { x: number; y: number }[] = [];
+    offers.forEach((off: any, idx: number) => {
+      if (off.by === agent.id) {
+        pts.push({
+          x: xAt(idx),
+          y: yAt(calculateUtility(agent, off.x, scenario)),
+        });
+      }
     });
 
+    if (isDeal && engineState.table) {
+      pts.push({
+        x: xAt(offers.length),
+        y: yAt(calculateUtility(agent, engineState.table.x, scenario)),
+      });
+    }
+
     if (pts.length > 1) {
+      const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
       parts.push(
-        `<polyline fill="none" stroke="${agent.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(' ')}" />`
+        `<polyline fill="none" stroke="${agent.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />`
       );
     }
 
-    const lastVal = history[history.length - 1]?.u?.[agent.id] ?? 0;
-    const lx = xAt(history.length - 1);
-    const ly = yAt(lastVal);
-    parts.push(
-      `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4" fill="${agent.color}" stroke="#0b1220" stroke-width="1.5" />`
-    );
+    if (pts.length > 0) {
+      const last = pts[pts.length - 1];
+      parts.push(
+        `<circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${agent.color}" stroke="#0b1220" stroke-width="1.5" />`
+      );
+    }
   });
 
   // X-axis round labels
-  const firstRound = history[0]?.round ?? 1;
-  const lastRound = history[history.length - 1]?.round ?? firstRound;
+  const firstRound = offers[0]?.round ?? 1;
+  const lastRound = offers[offers.length - 1]?.round ?? firstRound;
   parts.push(
     `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">R${firstRound}</text>`,
     `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">R${lastRound}</text>`

@@ -53,6 +53,21 @@ class StepResponse(BaseModel):
     offer: dict[str, Any] | None
     reasoning: str
     deal_reached: bool
+    token_usage: TokenUsage | None = None
+
+
+class AnalyzeRequest(BaseModel):
+    """Request to compute ZOPA and Pareto analytics for a configured session."""
+    scenario: Literal["vendor", "job", "budget"]
+    config: NegotiationConfig
+    final_terms: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def validate_config_scenario(self):
+        issue_ids = {issue.id for issue in self.config.issues}
+        if issue_ids != SCENARIO_ISSUES[self.scenario]:
+            raise ValueError(f"config issues do not match the {self.scenario} scenario")
+        return self
 
 
 class WordingRequest(BaseModel):
@@ -101,6 +116,7 @@ __all__ = [
     "RunRequest",
     "StepRequest",
     "StepResponse",
+    "AnalyzeRequest",
     "NegotiationResponse",
     "Personality",
     "TokenUsage",

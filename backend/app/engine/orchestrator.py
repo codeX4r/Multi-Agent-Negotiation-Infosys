@@ -542,6 +542,9 @@ def run_negotiation_step(
             config.constraint,
             profile,
         )
+        tu = agent.get_token_usage()
+        in_tok = int(tu.get("input", 0) or 0)
+        out_tok = int(tu.get("output", 0) or 0)
         return {
             "round": current_round,
             "speaker": party.role,
@@ -552,6 +555,11 @@ def run_negotiation_step(
             "offer": offer.model_dump(exclude_none=True),
             "reasoning": decision.reasoning_summary,
             "deal_reached": False,
+            "token_usage": {
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+            },
         }
 
     agent = LLMAgent(
@@ -610,6 +618,9 @@ def run_negotiation_step(
             and entry.get("speaker_id") in party_by_id
         )
 
+    tu = agent.get_token_usage()
+    in_tok = int(tu.get("input", 0) or 0)
+    out_tok = int(tu.get("output", 0) or 0)
     return {
         "round": current_round,
         "speaker": party.role,
@@ -620,6 +631,11 @@ def run_negotiation_step(
         "offer": offer.model_dump(exclude_none=True) if offer is not None else None,
         "reasoning": decision.reasoning_summary,
         "deal_reached": action == "accept" and len(approvals | {acting_party_id}) == len(config.parties),
+        "token_usage": {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
+        },
     }
 
 

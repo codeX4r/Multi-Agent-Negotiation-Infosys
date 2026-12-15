@@ -35,6 +35,24 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     return result
 
 
+@router.post("/analyze")
+async def analyze_negotiation(req: AnalyzeRequest):
+    """Compute ZOPA and Pareto analytics for any configured session (including Practice mode)."""
+    from app.engine.analytics import analyze_zopa, pareto_efficiency
+    from app.engine.orchestrator import _party_to_profile
+
+    agent_list = [_party_to_profile(party, req.config.issues) for party in req.config.parties]
+    zopa_report = analyze_zopa(agent_list, req.config.issues)
+    pareto_report = None
+    if req.final_terms is not None:
+        agreement = Terms(**req.final_terms)
+        pareto_report = pareto_efficiency(agent_list, agreement, req.config.issues)
+    return {
+        "zopa": zopa_report,
+        "pareto": pareto_report,
+    }
+
+
 @router.post("/step", response_model=StepResponse)
 async def negotiate_step(req: StepRequest):
     """Run one LLM-backed turn for the specified configured party."""

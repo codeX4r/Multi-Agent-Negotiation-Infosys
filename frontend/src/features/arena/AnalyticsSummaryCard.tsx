@@ -6,9 +6,10 @@ import type { BackendAnalytics } from "./backend-simulation-api";
 interface AnalyticsSummaryCardProps {
   analytics?: BackendAnalytics | null;
   tokenUsage?: { input: number; output: number } | null;
+  issueLabels?: Record<string, string>;
 }
 
-export function AnalyticsSummaryCard({ analytics, tokenUsage }: AnalyticsSummaryCardProps) {
+export function AnalyticsSummaryCard({ analytics, tokenUsage, issueLabels }: AnalyticsSummaryCardProps) {
   if (!analytics) return null;
 
   const { zopa, pareto } = analytics;
@@ -30,7 +31,7 @@ export function AnalyticsSummaryCard({ analytics, tokenUsage }: AnalyticsSummary
       <div className="backend-satisfaction-list">
         {issueEntries.map((item) => (
           <div className="metricline" key={item.issue_id}>
-            <span>{item.issue_id}</span>
+            <span>{issueLabels?.[item.issue_id] ?? item.issue_id}</span>
             <strong>
               {item.has_zopa
                 ? `${item.low} – ${item.high} (${(item.overlap_ratio * 100).toFixed(0)}% overlap)`

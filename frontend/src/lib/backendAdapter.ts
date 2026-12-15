@@ -206,6 +206,11 @@ export interface BackendStepResponse {
   offer: BackendTerms | null;
   reasoning: string;
   deal_reached: boolean;
+  token_usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  } | null;
 }
 
 export type BackendVendorConfig = BackendScenarioConfig;
@@ -598,7 +603,8 @@ function isBackendStepResponse(value: unknown, request: BackendStepRequest): val
     (value.offer === null || isBackendTerms(value.offer, request.scenario)) &&
     ((value.decision === 'open' || value.decision === 'counter')
       ? value.offer !== null
-      : value.offer === null);
+      : value.offer === null) &&
+    (value.token_usage === undefined || value.token_usage === null || isRecord(value.token_usage));
 }
 
 export async function runBackendNegotiationStep(
@@ -976,4 +982,31 @@ export async function getBackendWording(
   }
 
   return payload as WordingResponse;
+}
+
+export async function analyzeBackendNegotiation(
+  request: {
+    scenario: 'vendor' | 'job' | 'budget';
+    config: BackendScenarioConfig;
+    final_terms: BackendTerms | null;
+  },
+  signal?: AbortSignal,
+): Promise<BackendAnalytics | null> {
+  try {
+    const response = await fetch(`${API_URL}/api/v1/negotiate/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (isRecord(payload) && isRecord(payload.zopa)) {
+      return payload as unknown as BackendAnalytics;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
