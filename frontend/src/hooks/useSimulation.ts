@@ -264,20 +264,23 @@ export function useSimulation() {
             ? async (agent, state) => {
               const participantIds = new Set(state.agents.map((candidate) => candidate.id));
               const transcript = state.transcript
-                .filter((entry) => participantIds.has(entry.by))
+                .filter((entry) => participantIds.has(entry.by) || (entry.by === 'orchestrator' && Boolean(entry.x)))
                 .map((entry) => ({
                 round: entry.round,
                 speaker: entry.name,
                 speaker_id: entry.by,
-                decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : 'message'),
+                decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : (entry.x ? 'counter' : 'message')),
                 message: entry.text,
                 offer: entry.x
                   ? toBackendIssueValues(entry.x, backendScenario)
                   : null,
                 }));
+              const effectiveConfig = state.maxRounds > backendConfig.rounds_limit
+                ? { ...backendConfig, rounds_limit: state.maxRounds }
+                : backendConfig;
               const response = await runBackendNegotiationStep({
                 scenario: backendScenario,
-                config: backendConfig,
+                config: effectiveConfig,
                 current_round: state.table ? state.round : state.turnCount === 0 ? 0 : state.round,
                 table: state.table
                   ? toBackendIssueValues(state.table.x, backendScenario)

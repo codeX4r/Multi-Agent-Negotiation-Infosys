@@ -431,7 +431,9 @@ def _validate_step_offer_matches_transcript(
     for entry in reversed(transcript_so_far):
         if not isinstance(entry, dict):
             continue
-        if entry.get("speaker_id") not in participant_ids:
+        speaker_id = entry.get("speaker_id")
+        is_mediator_offer = speaker_id == "orchestrator" and entry.get("offer") is not None
+        if speaker_id not in participant_ids and not is_mediator_offer:
             continue
         if entry.get("decision") in ("open", "counter"):
             if entry.get("offer") is None:
