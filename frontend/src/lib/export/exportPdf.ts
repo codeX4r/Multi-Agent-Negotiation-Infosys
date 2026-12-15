@@ -4,7 +4,7 @@
  */
 
 import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
+import autoTable from 'jspdf-autotable';
 import type { ExportOptions, ExportData } from './exportTypes';
 
 /** Page margins */
@@ -14,14 +14,17 @@ const CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN;
 
 /** Color palette */
 const COLORS = {
-  primary: [11, 16, 32] as [number, number, number],      // #0b1020
-  secondary: [122, 167, 255] as [number, number, number], // #7aa7ff
-  accent: [110, 231, 224] as [number, number, number],    // #6ee7e0
+  primary: [11, 16, 32] as [number, number, number],      // #0b1020 (header & table headers)
+  secondary: [59, 130, 246] as [number, number, number],  // #3b82f6
+  accent: [14, 116, 144] as [number, number, number],     // #0e7490 (section subheaders on white)
   success: [103, 214, 163] as [number, number, number],   // #67d6a3
   warning: [244, 198, 106] as [number, number, number],   // #f4c66a
   danger: [240, 139, 145] as [number, number, number],    // #f08b91
-  muted: [154, 169, 194] as [number, number, number],     // #9aa9c2
-  text: [238, 243, 255] as [number, number, number],      // #eef3ff
+  muted: [71, 85, 105] as [number, number, number],       // #475569 (labels on white)
+  text: [15, 23, 42] as [number, number, number],         // #0f172a (body text on white)
+  headerText: [238, 243, 255] as [number, number, number],// #eef3ff (light text on dark fills)
+  headerMuted: [154, 169, 194] as [number, number, number],
+  altRow: [241, 245, 249] as [number, number, number],    // #f1f5f9 (striped table rows)
   panel: [19, 27, 46] as [number, number, number],        // #131b2e
   line: [43, 56, 83] as [number, number, number],         // #2b3853
 };
@@ -134,7 +137,7 @@ function drawHeader(doc: jsPDF, data: ExportData, y: number): number {
   doc.rect(0, 0, PAGE_WIDTH, 35, 'F');
 
   // Title
-  doc.setTextColor(...COLORS.text);
+  doc.setTextColor(...COLORS.headerText);
   doc.setFontSize(22);
   doc.setFont('helvetica', 'bold');
   doc.text('Negotiation Arena', MARGIN, 14);
@@ -142,7 +145,7 @@ function drawHeader(doc: jsPDF, data: ExportData, y: number): number {
   // Subtitle
   doc.setFontSize(10);
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...COLORS.muted);
+  doc.setTextColor(...COLORS.headerMuted);
   doc.text('Multi-Agent Negotiation Simulation Report', MARGIN, 20);
 
   // Mode badge
@@ -157,7 +160,7 @@ function drawHeader(doc: jsPDF, data: ExportData, y: number): number {
   doc.text(mode, PAGE_WIDTH - MARGIN - modeWidth + 3, 15);
 
   // Scenario name
-  doc.setTextColor(...COLORS.text);
+  doc.setTextColor(...COLORS.headerText);
   doc.setFontSize(14);
   doc.setFont('helvetica', 'bold');
   doc.text(data.scenario.name, PAGE_WIDTH - MARGIN - modeWidth, 25);
@@ -165,7 +168,7 @@ function drawHeader(doc: jsPDF, data: ExportData, y: number): number {
   // Export info
   doc.setFontSize(8);
   doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...COLORS.muted);
+  doc.setTextColor(...COLORS.headerMuted);
   const exportTime = new Date(data.metadata.exportedAt).toLocaleString();
   doc.text(`Exported: ${exportTime}`, MARGIN, 30);
 
@@ -287,14 +290,14 @@ function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
   ]);
 
   // @ts-ignore - autotable types
-  doc.autoTable({
+  autoTable(doc, {
     startY: y,
     head: [['#', 'Name', 'Role', 'Personality', 'Skill', 'Human', 'Satisfaction']],
     body: tableData,
     theme: 'striped',
     headStyles: {
       fillColor: COLORS.primary,
-      textColor: COLORS.text,
+      textColor: COLORS.headerText,
       fontStyle: 'bold',
       fontSize: 8,
     },
@@ -303,7 +306,7 @@ function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
       textColor: COLORS.text,
     },
     alternateRowStyles: {
-      fillColor: [20, 30, 50],
+      fillColor: COLORS.altRow,
     },
     columnStyles: {
       0: { cellWidth: 10, halign: 'center' },
@@ -318,7 +321,7 @@ function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
     tableWidth: CONTENT_WIDTH,
   });
 
-  return (doc as any).lastAutoTable.finalY + 6;
+  return ((doc as any).lastAutoTable?.finalY ?? y) + 6;
 }
 
 /**
@@ -355,7 +358,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
         const pref = agent.target[issue.id];
         const reserve = agent.walkAway[issue.id];
         const range = pref - reserve;
-        if (range > 0) {
+        if (range !== 0) {
           const score = Math.max(0, Math.min(1, (value - reserve) / range)) * weight;
           if (score > bestScore) {
             bestScore = score;
@@ -369,7 +372,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
   });
 
   // @ts-ignore
-  doc.autoTable({
+  autoTable(doc, {
     startY: y,
     head: [['Issue', data.outcome.status === 'deal' ? 'Agreed Value' : 'Last Offer', 'Best For']],
     body: termsData,
@@ -385,7 +388,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
       textColor: COLORS.text,
     },
     alternateRowStyles: {
-      fillColor: [20, 30, 50],
+      fillColor: COLORS.altRow,
     },
     columnStyles: {
       0: { cellWidth: 50 },
@@ -396,7 +399,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
     tableWidth: CONTENT_WIDTH,
   });
 
-  return (doc as any).lastAutoTable.finalY + 6;
+  return ((doc as any).lastAutoTable?.finalY ?? y) + 6;
 }
 
 /**
@@ -449,7 +452,7 @@ function drawAnalytics(doc: jsPDF, data: ExportData, y: number): number {
     ]);
 
     // @ts-ignore
-    doc.autoTable({
+    autoTable(doc, {
       startY: y,
       head: [['Issue', 'ZOPA Exists', 'Low', 'High', 'Overlap']],
       body: zopaIssueData,
@@ -460,7 +463,7 @@ function drawAnalytics(doc: jsPDF, data: ExportData, y: number): number {
       tableWidth: CONTENT_WIDTH,
     });
 
-    y = (doc as any).lastAutoTable.finalY + 8;
+    y = ((doc as any).lastAutoTable?.finalY ?? y) + 8;
   }
 
   // Pareto
@@ -582,12 +585,12 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
   ]);
 
   // @ts-ignore
-  doc.autoTable({
+  autoTable(doc, {
     startY: y,
     head: [['Round', 'Turn', 'Speaker', 'Action', 'Message', 'Offer?', 'Utility']],
     body: tableData,
     theme: 'striped',
-    headStyles: { fillColor: COLORS.primary, textColor: COLORS.text, fontSize: 7 },
+    headStyles: { fillColor: COLORS.primary, textColor: COLORS.headerText, fontSize: 7 },
     bodyStyles: { fontSize: 7, textColor: COLORS.text, cellPadding: 2 },
     alternateRowStyles: { fillColor: [20, 30, 50] },
     columnStyles: {
@@ -609,7 +612,7 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
     },
   });
 
-  return (doc as any).lastAutoTable.finalY + 4;
+  return ((doc as any).lastAutoTable?.finalY ?? y) + 4;
 }
 
 /**
