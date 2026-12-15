@@ -29,12 +29,12 @@ export function snapState(S: SimulationState): Snap {
 }
 
 const ACK: Partial<Record<HumanMove['type'], RegExp>> = {
-  concession: /appreciat|thank|movement|moving|moved|step|progress|closer|good faith|fair|meet you/i,
-  big_concession: /appreciat|thank|movement|moving|moved|step|progress|closer|good faith|fair|meet you|generous|real|serious move|significant|shift/i,
-  lowball: /too low|too far|not (a )?(workable|realistic|serious)|far apart|well below|below anything|can'?t work|cannot work|unrealistic|way off|nowhere near|non-starter|not workable|at risk|unable to deliver|would not get approved/i,
+  concession: /appreciat|thank|good to see|glad|movement|moving|moved|step|progress|closer|good faith|fair|meet you/i,
+  big_concession: /appreciat|thank|good to see|glad|movement|moving|moved|step|progress|closer|good faith|fair|meet you|generous|real|serious move|significant|shift/i,
+  lowball: /too low|too far|far from|far off|lowball|insult|not even close|not close|not (a )?(workable|realistic|serious)|far apart|well below|below anything|can'?t work|cannot work|unrealistic|way off|nowhere near|non-starter|not workable|at risk|unable to deliver|would not get approved/i,
   retreat: /\bback\b|backtrack|backward|moved away|earlier (offer|position|split)|reopen|took back/i,
   threat: /alternative|other (offer|option)s?|elsewhere|walk|options|competitor|pressure/i,
-  question: /\?|to answer|good question|because|the reason|happy to explain/i,
+  question: /\?|to answer|good question|because|the reason|happy to explain|honestly|simply put|the thing is/i,
 };
 
 const check = (id: string, label: string, pass: boolean, detail: string, hard: boolean): Check =>

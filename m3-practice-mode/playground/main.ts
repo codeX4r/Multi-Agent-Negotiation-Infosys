@@ -137,7 +137,7 @@ function renderReport() {
     <p class="mut" style="margin-top:0">Seven simulated player styles (fair, polite, rude, lowballer, stubborn, bluffer, typer) play every seat of every scenario with fixed seeds, once on the current engine and once with the kit attached. Hard rules must hold every time; the rest must reach the threshold.</p>
     <table><thead><tr><th>Check</th><th>Needs</th>${scs.map(sc => `<th>${sc} before</th><th>${sc} after</th>`).join('')}</tr></thead>
     <tbody>${rows}<tr><td>Sessions</td><td></td>${deals}</tr></tbody></table>
-    <p class="mut">"AI stays within its own limits" is an engine-level finding: the offer generator can place one term past the agent's own reserve. The kit reports it; the fix is a two-line filter in the engine's offer generator (see INTEGRATION.md).</p></div>`;
+    <p class="mut">"AI stays within its own limits": the original offer generator could place one term past the agent's own walk-away value. A small marked filter in the engine copy (on with the kit) fixes it; see INTEGRATION.md.</p></div>`;
 }
 
 $('scenario').onchange = fillSeats;

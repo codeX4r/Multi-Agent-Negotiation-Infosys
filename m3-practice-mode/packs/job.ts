@@ -31,7 +31,7 @@ export const jobPack: ScenarioPack = {
     },
     lowball: {
       aggressive: ['{value} on {issue} is not realistic for this role.', 'That is way off our band.'],
-      collaborative: ['That is too far from what the role and band allow.', '{value} for {issue} is well below what we can work with.'],
+      collaborative: ['That is too far from what the role and band allow.', '{value} for {issue} is far from what we can work with.'],
       risk_averse: ['I am afraid {value} on {issue} would not get approved here.'],
     },
     retreat: {

@@ -24,6 +24,11 @@
      "total": 4315,
      "example": "buyer/fair: lowball -> \"We can't accept that; price at ₹9,50,000 is out of range. We need pric…\""
     },
+    "tone_trust": {
+     "pass": 0,
+     "total": 1194,
+     "example": "buyer/fair: pushy 95%, trust change from tone 0.0"
+    },
     "reciprocity": {
      "pass": 708,
      "total": 747,
@@ -80,6 +85,11 @@
      "total": 911,
      "example": "candidate/fair: human conceded 11 pts; AI gave up -1.6 pts, moved -1.7 pts towards the human"
     },
+    "tone_trust": {
+     "pass": 0,
+     "total": 1105,
+     "example": "candidate/fair: pushy 95%, trust change from tone 0.0"
+    },
     "no_stall": {
      "pass": 280,
      "total": 280
@@ -100,6 +110,11 @@
      "pass": 0,
      "total": 8046,
      "example": "eng/fair: offer silently dropped (engine returned ok but recorded nothing)"
+    },
+    "tone_trust": {
+     "pass": 0,
+     "total": 398,
+     "example": "eng/fair: pushy 95%, trust change from tone 0.0"
     },
     "within_range": {
      "pass": 3177,
@@ -133,79 +148,82 @@
   "after": {
    "vendor": {
     "within_range": {
-     "pass": 4793,
-     "total": 4793
+     "pass": 4804,
+     "total": 4804
     },
     "own_limits": {
-     "pass": 3762,
-     "total": 4793,
-     "example": "buyer/fair: offered past its own limit on Payment"
+     "pass": 4804,
+     "total": 4804
     },
     "offer_submitted": {
-     "pass": 2464,
-     "total": 2464
+     "pass": 2502,
+     "total": 2502
     },
     "lowball_pushback": {
-     "pass": 1735,
-     "total": 1735
+     "pass": 1815,
+     "total": 1815
     },
     "acknowledges": {
-     "pass": 4231,
-     "total": 4407,
+     "pass": 4274,
+     "total": 4468,
      "example": "buyer/bluffer: threat -> \"If another supplier can truly match our quality, take that option. Oth…\""
     },
     "reciprocity": {
-     "pass": 719,
-     "total": 729,
-     "example": "vendor/fair: human conceded 13 pts; AI gave up 0.0 pts, moved -2.1 pts towards the human"
+     "pass": 661,
+     "total": 668,
+     "example": "vendor/fair: human conceded 3 pts; AI gave up 0.0 pts, moved 0.0 pts towards the human"
+    },
+    "tone_trust": {
+     "pass": 879,
+     "total": 927,
+     "example": "vendor/polite: warm 100%, trust change from tone 1.0"
     },
     "no_bad_accept": {
-     "pass": 1066,
-     "total": 1066
+     "pass": 1098,
+     "total": 1098
     },
     "no_stall": {
      "pass": 280,
      "total": 280
     },
     "deal_reachable": {
-     "pass": 113,
+     "pass": 115,
      "total": 120,
      "example": "vendor/fair: breakdown (Round limit reached without agreement)"
     },
     "typed_offer": {
-     "pass": 268,
-     "total": 268
+     "pass": 278,
+     "total": 278
     }
    },
    "job": {
     "within_range": {
-     "pass": 3150,
-     "total": 3150
+     "pass": 3155,
+     "total": 3155
     },
     "own_limits": {
-     "pass": 2772,
-     "total": 3150,
-     "example": "candidate/fair: offered past its own limit on Joining bonus"
+     "pass": 3155,
+     "total": 3155
     },
     "no_bad_accept": {
-     "pass": 2066,
-     "total": 2066
+     "pass": 2087,
+     "total": 2087
     },
     "offer_submitted": {
-     "pass": 2321,
-     "total": 2321
+     "pass": 2329,
+     "total": 2329
     },
     "lowball_pushback": {
-     "pass": 1338,
-     "total": 1338
+     "pass": 1340,
+     "total": 1340
     },
     "acknowledges": {
-     "pass": 3831,
-     "total": 3831
+     "pass": 3820,
+     "total": 3820
     },
     "reciprocity": {
-     "pass": 799,
-     "total": 806,
+     "pass": 798,
+     "total": 805,
      "example": "candidate/fair: human conceded 3 pts; AI gave up 0.0 pts, moved 0.0 pts towards the human"
     },
     "no_stall": {
@@ -216,37 +234,47 @@
      "pass": 120,
      "total": 120
     },
+    "tone_trust": {
+     "pass": 796,
+     "total": 801,
+     "example": "candidate/polite: warm 100%, trust change from tone 0.0"
+    },
     "typed_offer": {
-     "pass": 258,
-     "total": 258
+     "pass": 264,
+     "total": 264
     }
    },
    "budget": {
     "offer_submitted": {
-     "pass": 1885,
-     "total": 1885
+     "pass": 1895,
+     "total": 1895
+    },
+    "tone_trust": {
+     "pass": 647,
+     "total": 656,
+     "example": "mkt/rude: pushy 100%, trust change from tone 0.0"
     },
     "within_range": {
-     "pass": 3440,
-     "total": 3440
+     "pass": 3466,
+     "total": 3466
     },
     "own_limits": {
-     "pass": 3440,
-     "total": 3440
+     "pass": 3466,
+     "total": 3466
     },
     "acknowledges": {
-     "pass": 2039,
-     "total": 2163,
+     "pass": 2104,
+     "total": 2233,
      "example": "eng/bluffer: threat -> \"I understand you could escalate. Let us agree a split ourselves. I can…\""
     },
     "reciprocity": {
-     "pass": 787,
-     "total": 853,
+     "pass": 818,
+     "total": 886,
      "example": "eng/fair: human conceded 5 pts; AI gave up 0.0 pts, moved -9.3 pts towards the human"
     },
     "no_bad_accept": {
-     "pass": 1029,
-     "total": 1029
+     "pass": 1038,
+     "total": 1038
     },
     "no_stall": {
      "pass": 280,
@@ -257,8 +285,8 @@
      "total": 120
     },
     "lowball_pushback": {
-     "pass": 738,
-     "total": 738
+     "pass": 759,
+     "total": 759
     },
     "typed_offer": {
      "pass": 259,
@@ -290,25 +318,25 @@
   },
   "after": {
    "vendor": {
-    "deals": 169,
+    "deals": 162,
     "total": 280,
     "stuck": 0,
-    "rounds": 3059
+    "rounds": 3083
    },
    "job": {
-    "deals": 197,
+    "deals": 199,
     "total": 280,
     "stuck": 0,
-    "rounds": 2725
+    "rounds": 2738
    },
    "budget": {
-    "deals": 241,
+    "deals": 233,
     "total": 280,
     "stuck": 0,
-    "rounds": 2393
+    "rounds": 2415
    }
   }
  },
  "games": 20,
- "seconds": 137.503
+ "seconds": 55.16
 }

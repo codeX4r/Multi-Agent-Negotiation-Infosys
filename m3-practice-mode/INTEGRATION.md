@@ -7,8 +7,10 @@ LLM wording hook, the backend) keeps working as it does today.
 
 ## 1. Copy or reference the folder
 
-Either keep `m3-practice-mode/` at the repo root (as it is on this branch), or move it to
-`frontend/src/practice-kit/`. If you move it, change only the paths in `core/engine.ts`, for example:
+This folder carries its own copy of the engine in `engine/` (so it runs on any branch). Inside the app,
+point `core/engine.ts` at the app's engine instead, so there is only one engine. Either keep
+`m3-practice-mode/` at the repo root or move it to `frontend/src/practice-kit/`, then change only the paths in
+`core/engine.ts`, for example:
 
 ```ts
 export { utility, snap, applyConstraint, progress, idealOffer } from '@/engine/utility';
@@ -98,5 +100,16 @@ fixing at the source. Once they are fixed, the matching kit option can be switch
    const pool = candidates.filter(c => inOwnLimits(c.x));
    ```
 
-   The kit cannot patch this from outside (the function is imported directly), so the report shows it
-   as an open engine finding (78 to 91 percent on vendor and job).
+   This exact filter is applied in this folder's `engine/utility.ts` (marked `[M3 patch]`, on with the kit):
+   own-limit checks went from 84.5 and 90.9 percent to 100 percent. Copy it into `frontend/src/engine/utility.ts`.
+
+## Live practice mode in the app
+
+The live mode (`core/live.ts`) needs Node for the Gemini key, so it belongs on a server, not in the browser.
+Two ways to use it:
+
+- Run `server/server.ts` next to the app and call its API from the practice screen:
+  `POST /api/sessions`, `GET /api/sessions/:id/events` (Server-Sent Events), `POST /api/sessions/:id/say`.
+- Or move the same logic behind the existing FastAPI backend: the pieces are small (`intent.ts`,
+  `voice.ts`, `live.ts`) and the prompts and guardrails port directly. The M2 wording engine
+  (`m2-backend/llm_wording_engine`) already uses the same Gemini setup and `.env`.

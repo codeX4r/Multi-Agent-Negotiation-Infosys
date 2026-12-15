@@ -4,5 +4,5 @@
     "strict": true, "noEmit": true, "skipLibCheck": true, "esModuleInterop": true, "isolatedModules": true,
     "types": ["node"]
   },
-  "include": ["index.ts", "core", "packs", "validation", "playground", "tests", "play.ts"]
+  "include": ["index.ts", "core", "engine", "packs", "validation", "playground", "tests", "play.ts"]
 }

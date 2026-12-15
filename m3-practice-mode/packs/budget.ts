@@ -31,7 +31,7 @@ export const budgetPack: ScenarioPack = {
     },
     lowball: {
       aggressive: ['{value} on {issue} leaves us unable to deliver. Not workable.', 'That split is way off.'],
-      collaborative: ['That split is too far from what each team needs.', '{value} for {issue} is well below what keeps the plan alive.'],
+      collaborative: ['That split is too far from what each team needs.', '{value} for {issue} is far from what keeps the plan alive.'],
       risk_averse: ['I am afraid {value} on {issue} would put the whole plan at risk.'],
     },
     retreat: {

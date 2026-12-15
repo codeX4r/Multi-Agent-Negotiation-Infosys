@@ -14,3 +14,9 @@ export { humanTurnChecks, aiTurnChecks } from './core/checks';
 export { createPracticeSession } from './core/session';
 export { getPack, PACKS, vendorPack, jobPack, budgetPack } from './packs';
 export type { ScenarioPack, HumanMove, Check, TurnReport } from './core/types';
+
+// live practice mode (Node only: reads the Gemini key from .env)
+export { createLiveSession, type LiveEvent, type LiveSession, type LiveSnapshot } from './core/live';
+export { understand, classifyByRules, INTENTS, type Intent, type Understanding } from './core/intent';
+export { makeLLM, GeminiLLM, MockLLM, onLLMCall, type LLM } from './core/llm';
+export { checkLine, makeVoice, offScriptReply } from './core/voice';
