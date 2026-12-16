@@ -247,6 +247,108 @@ describe('Orchestrator', () => {
       expect(state.transcript.at(-1)?.x).toBeUndefined();
     });
 
+    it('ends a backend-declared deadlock with the backend outcome reason', async () => {
+      const reason = 'No new offer appeared for 2 consecutive rounds.';
+      const onEnd = vi.fn();
+      const agentTurn = vi.fn(async () => ({
+        decision: 'reject' as const,
+        offer: null,
+        message: `Negotiation deadlocked: ${reason}`,
+        reasoning: reason,
+        deadlockTriggered: true,
+        deadlockAction: 'deadlock' as const,
+        outcomeReason: reason,
+      }));
+      engine.init(config, {
+        agentTurn,
+        onThinking: async () => {},
+        onTurn: vi.fn(),
+        onUpdate: vi.fn(),
+        onHumanTurn: vi.fn(),
+        onModal: async () => 'extend',
+        onEnd,
+      });
+
+      await engine.step();
+
+      expect(engine.state?.status).toBe('breakdown');
+      expect(engine.state?.endReason).toBe(reason);
+      expect(engine.state?.backendOutcome).toBe('deadlock');
+      expect(onEnd).toHaveBeenCalledWith('breakdown');
+    });
+
+    it('records the backend mediator proposal once and continues with later agent turns', async () => {
+      const compromise = {
+        price: 1100000,
+        delivery: 25,
+        warranty: 12,
+        payment: 30,
+      };
+      const agentTurn = vi.fn()
+        .mockResolvedValueOnce({
+          decision: 'counter' as const,
+          offer: compromise,
+          message: 'Mediator intervention: A compromise proposal is available.',
+          reasoning: 'Internal mediator reasoning.',
+          deadlockTriggered: true,
+          deadlockAction: 'mediate' as const,
+          outcomeReason: 'A compromise proposal is available.',
+        })
+        .mockResolvedValueOnce({
+          decision: 'counter' as const,
+          offer: compromise,
+          message: 'The compromise can be considered.',
+          reasoning: 'Normal agent response.',
+          deadlockTriggered: false,
+          deadlockAction: null,
+          outcomeReason: null,
+        });
+      engine.init(config, { ...hooks, agentTurn });
+
+      await engine.step();
+
+      const state = engine.state!;
+      const mediatorEntries = state.transcript.filter((entry) => entry.kind === 'mediator');
+      expect(mediatorEntries).toHaveLength(1);
+      expect(mediatorEntries[0]).toMatchObject({
+        by: 'orchestrator',
+        name: 'Mediator',
+        public: true,
+        text: 'Mediator intervention: A compromise proposal is available.',
+        x: compromise,
+      });
+      expect(state.table).toMatchObject({ by: 'orchestrator', x: compromise });
+      expect(state.offers.filter((offer) => offer.by === 'orchestrator')).toHaveLength(1);
+
+      await engine.step();
+
+      expect(agentTurn).toHaveBeenCalledTimes(2);
+      expect(state.transcript.filter((entry) => entry.kind === 'mediator')).toHaveLength(1);
+      expect(state.transcript.at(-1)?.text).toBe('The compromise can be considered.');
+    });
+
+    it('shows a backend-declared rejection as a breakdown with its reason', async () => {
+      const reason = 'The parties could not find acceptable terms.';
+      engine.init(config, {
+        ...hooks,
+        agentTurn: vi.fn().mockResolvedValue({
+          decision: 'reject' as const,
+          offer: null,
+          message: 'I cannot accept these terms.',
+          reasoning: reason,
+          deadlockTriggered: false,
+          deadlockAction: null,
+          outcomeReason: reason,
+        }),
+      });
+
+      await engine.step();
+
+      expect(engine.state?.status).toBe('breakdown');
+      expect(engine.state?.backendOutcome).toBe('breakdown');
+      expect(engine.state?.endReason).toBe(reason);
+    });
+
     it('advances round after all agents have acted', async () => {
       const state = (engine as any).state;
       // 3 agents, so 3 steps = 1 round

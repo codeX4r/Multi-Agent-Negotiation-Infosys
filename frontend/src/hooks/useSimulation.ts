@@ -16,7 +16,7 @@ import type {
 } from "@/engine/types";
 import { useUIStore } from "@/stores/ui-store";
 import { useConfigStore } from "@/stores/config-store";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type BackendDeadlockMetrics } from "@/stores/session-store";
 import { getScenario } from "@/engine/scenarios";
 import {
   buildBackendScenarioConfig,
@@ -48,6 +48,7 @@ let activeSim: Simulation | null = null;
 export function useSimulation() {
   const simRef = useRef<Simulation | null>(activeSim);
   const isLoopingRef = useRef(false);
+  const backendDeadlockMetricsRef = useRef<BackendDeadlockMetrics | null>(null);
   const [isInitialized, setIsInitialized] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,6 +80,7 @@ export function useSimulation() {
       setZopaOverlap: s.setZopaOverlap,
       setDeadlockRisk: s.setDeadlockRisk,
       setDeadlockStalled: s.setDeadlockStalled,
+      setBackendDeadlock: s.setBackendDeadlock,
       setAgreementLikelihood: s.setAgreementLikelihood,
       updateAgentState: s.updateAgentState,
       setInnerVoiceText: s.setInnerVoiceText,
@@ -96,6 +98,7 @@ export function useSimulation() {
     async (draft?: SessionDraft) => {
       try {
         setError(null);
+        backendDeadlockMetricsRef.current = null;
         session.reset()
         const sim = createSimulation();
         activeSim = sim;
@@ -226,8 +229,11 @@ export function useSimulation() {
               session.setConcessionLines(computeConcessionLines(state, scenario));
               session.setStanceBars(computeStanceBars(state, scenario));
               session.setZopaOverlap(computeZopaOverlap(state, scenario));
-              session.setDeadlockRisk(state.deadlock.risk);
-              session.setDeadlockStalled(state.deadlock.stalled);
+              const deadlockMetrics = useBackendAgentTurns
+                ? backendDeadlockMetricsRef.current
+                : null;
+              session.setDeadlockRisk(deadlockMetrics?.risk ?? state.deadlock.risk);
+              session.setDeadlockStalled(deadlockMetrics?.stalledRounds ?? state.deadlock.stalled);
               session.setAgreementLikelihood(computeAgreementLikelihood(state, scenario));
             }
           },
@@ -242,8 +248,11 @@ export function useSimulation() {
               session.setConcessionLines(computeConcessionLines(state, scenario));
               session.setStanceBars(computeStanceBars(state, scenario));
               session.setZopaOverlap(computeZopaOverlap(state, scenario));
-              session.setDeadlockRisk(state.deadlock.risk);
-              session.setDeadlockStalled(state.deadlock.stalled);
+              const deadlockMetrics = useBackendAgentTurns
+                ? backendDeadlockMetricsRef.current
+                : null;
+              session.setDeadlockRisk(deadlockMetrics?.risk ?? state.deadlock.risk);
+              session.setDeadlockStalled(deadlockMetrics?.stalledRounds ?? state.deadlock.stalled);
               session.setAgreementLikelihood(computeAgreementLikelihood(state, scenario));
             }
           },
@@ -261,16 +270,23 @@ export function useSimulation() {
             ? async (agent, state) => {
               const participantIds = new Set(state.agents.map((candidate) => candidate.id));
               const transcript = state.transcript
-                .filter((entry) => participantIds.has(entry.by))
+                .filter((entry) =>
+                  participantIds.has(entry.by) ||
+                  (entry.kind === 'mediator' && entry.public === true)
+                )
                 .map((entry) => ({
-                round: entry.round,
-                speaker: entry.name,
-                speaker_id: entry.by,
-                decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : 'message'),
-                message: entry.text,
-                offer: entry.x
-                  ? toBackendIssueValues(entry.x, backendScenario)
-                  : null,
+                  round: entry.round,
+                  speaker: entry.kind === 'mediator' ? 'Mediator' : entry.name,
+                  speaker_id: entry.kind === 'mediator' ? 'mediator' : entry.by,
+                  decision: entry.decision ?? (
+                    entry.kind === 'mediator'
+                      ? 'counter'
+                      : entry.kind === 'walk' ? 'walk' : 'message'
+                  ),
+                  message: entry.text,
+                  offer: entry.x
+                    ? toBackendIssueValues(entry.x, backendScenario)
+                    : null,
                 }));
               const response = await runBackendNegotiationStep({
                 scenario: backendScenario,
@@ -282,6 +298,17 @@ export function useSimulation() {
                 transcript_so_far: transcript,
                 acting_party_id: agent.id,
               });
+              const deadlockMetrics: BackendDeadlockMetrics = {
+                risk: response.deadlock_risk,
+                stalledRounds: response.stalled_rounds,
+                threshold: backendConfig.deadlock_after_stalled_rounds,
+                action: response.deadlock_action,
+                triggered: response.deadlock_triggered,
+              };
+              backendDeadlockMetricsRef.current = deadlockMetrics;
+              session.setBackendDeadlock(deadlockMetrics);
+              session.setDeadlockRisk(response.deadlock_risk);
+              session.setDeadlockStalled(response.stalled_rounds);
               return {
                 decision: response.decision,
                 offer: response.offer
@@ -289,6 +316,9 @@ export function useSimulation() {
                   : null,
                 message: response.message,
                 reasoning: response.reasoning,
+                deadlockTriggered: response.deadlock_triggered,
+                deadlockAction: response.deadlock_action,
+                outcomeReason: response.outcome_reason,
               };
             }
             : undefined,

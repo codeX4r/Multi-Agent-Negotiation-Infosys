@@ -284,7 +284,7 @@ function OfferCard({
       <div className="hd">
         <span>OFFER ON TABLE</span>
         <span style={{ color: 'var(--text)' }}>
-          by {agents.find((a) => a.id === offer.by)?.name || offer.by}
+          by {offer.by === 'orchestrator' ? 'Mediator' : agents.find((a) => a.id === offer.by)?.name || offer.by}
         </span>
       </div>
       {scenario?.issues.map((is: any) => (
@@ -445,7 +445,10 @@ export function ArenaScreen() {
   } = useUIStore();
 
   const { engineState, transcript, tableOffer, concessionLines, stanceBars,
-    zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore();
+    zopaOverlap, deadlockRisk, deadlockStalled, backendDeadlock, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore();
+  const configuredDeadlockThreshold = useConfigStore((s) => s.draft.deadlockN);
+  const configuredMode = useConfigStore((s) => s.draft.mode);
+  const configuredScenarioId = useConfigStore((s) => s.draft.scenarioId);
 
   const { initialize, togglePlay, stepOnce, togglePause, sendMessage,
     acceptOffer, walkAway, suggestConcession,
@@ -515,7 +518,19 @@ export function ArenaScreen() {
   const human = engineState?.agents.find((a) => a.human) || null;
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
   const participantIds = new Set(engineState?.agents.map((agent) => agent.id) ?? []);
-  const publicTranscript = transcript.filter((entry) => participantIds.has(entry.by));
+  const publicTranscript = transcript.filter(
+    (entry) => participantIds.has(entry.by) || entry.public === true,
+  );
+  const isBackendPractice = Boolean(
+    prac && configuredMode === 'practice' && [
+      'vendor',
+      'job',
+      'budget',
+      'vendor_pricing',
+      'job_offer',
+      'project_budget',
+    ].includes(configuredScenarioId),
+  );
 
   const msgInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
@@ -651,6 +666,28 @@ export function ArenaScreen() {
   const backendOutcome = engineState.backendOutcome;
   const showBackendResult = Boolean(backendOutcome && engineState.status !== 'running');
   const backendOutcomeTitle = backendOutcome ? getOutcomeTitle(backendOutcome) : null;
+  const backendDeadlockStatus = !backendDeadlock
+    ? 'Awaiting first backend update'
+    : backendOutcome === 'deadlock' || backendDeadlock.action === 'deadlock'
+      ? 'Deadlock detected'
+      : backendOutcome === 'breakdown' || engineState.status === 'breakdown'
+        ? 'Negotiation breakdown'
+        : engineState.status === 'deal'
+          ? 'Negotiation resolved'
+          : backendDeadlock.action === 'mediate'
+            ? 'Mediator intervening'
+            : backendDeadlock.stalledRounds > 0
+              ? 'Stalled negotiation'
+              : 'Negotiation progressing';
+  const displayedDeadlockRisk = isBackendPractice
+    ? backendDeadlock?.risk ?? null
+    : deadlockRisk;
+  const displayedStalledRounds = isBackendPractice
+    ? backendDeadlock?.stalledRounds ?? null
+    : prac ? deadlockStalled : engineState.deadlock.stalled;
+  const displayedDeadlockThreshold = isBackendPractice
+    ? backendDeadlock?.threshold ?? configuredDeadlockThreshold
+    : 3;
 
   /* ── Tone preview (practice only) ── */
   let tonePreview: { label: string; p: Record<string, number> } | null = null;
@@ -863,6 +900,7 @@ export function ArenaScreen() {
                     key={i}
                     entry={entry}
                     agents={engineState.agents}
+                    scenario={scenario}
                     showReasoning={isSim && mindReveal}
                   />
                 ))}
@@ -1090,16 +1128,31 @@ export function ArenaScreen() {
 
               <div className="sect">
                 <h4>Deadlock risk</h4>
+                {prac && (
+                  <div className="metricline" style={{ marginTop: 0 }}>
+                    <span>Backend status</span>
+                    <strong aria-live="polite">
+                      {isBackendPractice ? backendDeadlockStatus : engineState.status === 'running'
+                        ? 'Negotiation progressing'
+                        : engineState.status === 'deal'
+                          ? 'Negotiation resolved'
+                          : 'Negotiation breakdown'}
+                    </strong>
+                  </div>
+                )}
                 <div className="metricline" style={{ marginTop: 0 }}>
                   <span>
-                    Stalled {engineState.deadlock.stalled} rd
-                    {engineState.deadlock.stalled === 1 ? '' : 's'}, trigger at 3
+                    {displayedStalledRounds == null
+                      ? `Stalled rounds: —, threshold ${displayedDeadlockThreshold}`
+                      : `Stalled ${displayedStalledRounds} rd${displayedStalledRounds === 1 ? '' : 's'}, threshold ${displayedDeadlockThreshold}`}
                   </span>
-                  <strong>{Math.round(deadlockRisk * 100)}%</strong>
+                  <strong>{displayedDeadlockRisk == null ? '—' : `${Math.round(displayedDeadlockRisk * 100)}%`}</strong>
                 </div>
-                <div className="bar risk">
-                  <span style={{ width: `${deadlockRisk * 100}%` }}></span>
-                </div>
+                {displayedDeadlockRisk != null && (
+                  <div className="bar risk">
+                    <span style={{ width: `${displayedDeadlockRisk * 100}%` }}></span>
+                  </div>
+                )}
               </div>
 
               <div className="sect">
@@ -1152,15 +1205,18 @@ export function ArenaScreen() {
 function TranscriptMsg({
   entry,
   agents,
+  scenario,
   showReasoning,
 }: {
   entry: TranscriptEntry;
   agents: Agent[];
+  scenario: any;
   showReasoning: boolean;
 }) {
   const agent = agents.find((item) => item.id === entry.by);
   const isMe = Boolean(agent?.human);
   const isOrchestrator = entry.by === 'orchestrator';
+  const isMediator = entry.kind === 'mediator';
   const isEvent = entry.kind === 'event';
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
@@ -1170,6 +1226,7 @@ function TranscriptMsg({
 
   let className = 'msg';
   if (isMe) className += ' me';
+  else if (isMediator) className += ' mediator';
   else if (isRound) className += ' round';
   else if (isEvent) className += ' ev';
   else if (isDeal) className += ' deal';
@@ -1179,8 +1236,8 @@ function TranscriptMsg({
   return (
     <div className={className}>
       <div className="msghead">
-        <strong style={{ color: agent?.color || '#9aa9c2' }}>
-          {agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
+        <strong style={{ color: agent?.color || (isMediator ? '#c4b5fd' : '#9aa9c2') }}>
+          {isMediator ? 'Mediator' : agent?.name || (entry.public ? entry.name : isOrchestrator ? 'Orchestrator' : entry.by)}
         </strong>
         {entry.tone && <span className={`chipx stc ${entry.tone}`}>{entry.tone}</span>}
         {entry.decision && entry.decision !== 'message' && (
@@ -1188,6 +1245,16 @@ function TranscriptMsg({
         )}
       </div>
       <div className="msgbody">{entry.text}</div>
+      {isMediator && entry.x && scenario?.issues && (
+        <div className="offer mediator-offer" aria-label="Mediator proposed compromise">
+          <strong>Proposed compromise</strong>
+          {scenario.issues.map((issue: any) => (
+            <div key={issue.id}>
+              {issue.label}: <b>{fmtVal(issue, entry.x![issue.id])}</b>
+            </div>
+          ))}
+        </div>
+      )}
       {showRationale && (
         <p className="msgreason">
           <strong>Why they chose this:</strong> {rationale}

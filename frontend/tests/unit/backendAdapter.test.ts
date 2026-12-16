@@ -678,6 +678,11 @@ describe('backend adapter', () => {
       },
       reasoning: 'Improves the buyer’s high-priority price and delivery terms.',
       deal_reached: false,
+      deadlock_triggered: false,
+      deadlock_action: null,
+      outcome_reason: null,
+      deadlock_risk: 0.08,
+      stalled_rounds: 0,
     };
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify(stepResponse), { status: 200 }),

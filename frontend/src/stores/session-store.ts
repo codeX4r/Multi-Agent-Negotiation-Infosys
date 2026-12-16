@@ -3,6 +3,14 @@ import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
 import { create } from 'zustand';
 import type { SimulationState, TranscriptEntry, Offer, Agent, AgentThought } from '@/engine/types';
 
+export interface BackendDeadlockMetrics {
+  risk: number;
+  stalledRounds: number;
+  threshold: number;
+  action: 'mediate' | 'deadlock' | null;
+  triggered: boolean;
+}
+
 interface SessionState {
   // Running simulation state (not persisted)
   engineState: SimulationState | null;
@@ -31,6 +39,8 @@ interface SessionState {
   setDeadlockRisk: (val: number) => void;
   deadlockStalled: number;
   setDeadlockStalled: (val: number) => void;
+  backendDeadlock: BackendDeadlockMetrics | null;
+  setBackendDeadlock: (metrics: BackendDeadlockMetrics | null) => void;
 
   agreementLikelihood: number;
   setAgreementLikelihood: (val: number) => void;
@@ -83,6 +93,7 @@ const defaultState = {
   zopaOverlap: 0,
   deadlockRisk: 0.2,
   deadlockStalled: 0,
+  backendDeadlock: null,
   agreementLikelihood: 0,
   agentStates: new Map(),
   innerVoiceText: 'Negotiation in progress. Notes on each move will appear here.',
@@ -119,6 +130,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setZopaOverlap: (zopaOverlap) => set({ zopaOverlap }),
   setDeadlockRisk: (deadlockRisk) => set({ deadlockRisk }),
   setDeadlockStalled: (deadlockStalled) => set({ deadlockStalled }),
+  setBackendDeadlock: (backendDeadlock) => set({ backendDeadlock }),
   setAgreementLikelihood: (agreementLikelihood) => set({ agreementLikelihood }),
   setBackendAnalytics: (backendAnalytics) => set({ backendAnalytics }),
   updateAgentState: (agentId, patch) => {

@@ -199,6 +199,11 @@ export interface BackendStepResponse {
   offer: BackendTerms | null;
   reasoning: string;
   deal_reached: boolean;
+  deadlock_triggered: boolean;
+  deadlock_action: 'mediate' | 'deadlock' | null;
+  outcome_reason: string | null;
+  deadlock_risk: number;
+  stalled_rounds: number;
 }
 
 export type BackendVendorConfig = BackendScenarioConfig;
@@ -581,6 +586,15 @@ function isBackendStepResponse(value: unknown, request: BackendStepRequest): val
     typeof value.message === 'string' &&
     typeof value.reasoning === 'string' &&
     typeof value.deal_reached === 'boolean' &&
+    typeof value.deadlock_triggered === 'boolean' &&
+    (value.deadlock_action === null ||
+      value.deadlock_action === 'mediate' ||
+      value.deadlock_action === 'deadlock') &&
+    (value.outcome_reason === null || typeof value.outcome_reason === 'string') &&
+    isFiniteNumber(value.deadlock_risk) &&
+    value.deadlock_risk >= 0 &&
+    value.deadlock_risk <= 1 &&
+    isNonNegativeInteger(value.stalled_rounds) &&
     (value.offer === null || isBackendTerms(value.offer, request.scenario)) &&
     ((value.decision === 'open' || value.decision === 'counter')
       ? value.offer !== null

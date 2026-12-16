@@ -289,6 +289,7 @@ export interface TranscriptEntry {
   kind: 'offer' | 'accept' | 'message' | 'system' | 'event' | 'deal' | 'breakdown' | 'mediator' | 'walk' | 'round';
   decision?: 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
   text: string;
+  public?: boolean;
   tone?: 'warm' | 'firm' | 'wary' | 'pushy' | 'neutral';
   toneP?: Record<string, number>;
   x?: Record<string, number>;
@@ -394,6 +395,9 @@ export interface EngineHooks {
     offer: Record<string, number> | null;
     message: string;
     reasoning: string;
+    deadlockTriggered?: boolean;
+    deadlockAction?: 'mediate' | 'deadlock' | null;
+    outcomeReason?: string | null;
   }>;
   onModal?: (type: 'event' | 'deadlock', data: any) => Promise<string>;
   onEnd?: (status: SessionStatus) => void;

@@ -537,8 +537,11 @@ export class NegotiationEngine {
     const prevOwn = S.offers.filter(f => f.by === agent.id).slice(-1)[0];
     const lastSpk = table && table.by !== agent.id ? table.by : null;
 
-    const tone = (decision === 'accept' ? 'warm'
-      : ({ aggressive: 'firm', collaborative: 'warm', risk_averse: 'wary' }[agent.personality] || 'firm')) as import('./types').ToneLabel;
+    const isMediatorTurn = backendTurn?.deadlockAction === 'mediate';
+    const tone = (isMediatorTurn
+      ? 'neutral'
+      : decision === 'accept' ? 'warm'
+        : ({ aggressive: 'firm', collaborative: 'warm', risk_averse: 'wary' }[agent.personality] || 'firm')) as import('./types').ToneLabel;
 
     const ph = backendTurn
       ? {
@@ -585,25 +588,43 @@ export class NegotiationEngine {
     const entry: TranscriptEntry = {
       turn: S.turnCount + 1,
       round: S.round,
-      by: agent.id,
-      name: agent.name,
-      kind: decision === 'accept'
-        ? 'accept'
-        : decision === 'reject'
-          ? 'breakdown'
-          : decision === 'message'
-            ? 'message'
-            : 'offer',
+      by: isMediatorTurn ? 'orchestrator' : agent.id,
+      name: isMediatorTurn ? 'Mediator' : agent.name,
+      kind: isMediatorTurn
+        ? 'mediator'
+        : decision === 'accept'
+          ? 'accept'
+          : decision === 'reject'
+            ? 'breakdown'
+            : decision === 'message'
+              ? 'message'
+              : 'offer',
       decision,
       text,
       tone,
+      public: isMediatorTurn || undefined,
       x: x ? clone(x) : undefined,
-      rationale: ph.rationale,
-      thought,
-      uSelf: r2(x ? utility(agent, x, this.scenario!) : u)
+      rationale: isMediatorTurn ? undefined : ph.rationale,
+      thought: isMediatorTurn ? undefined : thought,
+      uSelf: isMediatorTurn ? undefined : r2(x ? utility(agent, x, this.scenario!) : u)
     };
 
-    this.commit(agent, decision, x, entry, tone);
+    const backendDeadlock =
+      backendTurn?.deadlockTriggered && backendTurn.deadlockAction === 'deadlock';
+    const rejectionReason = decision === 'reject'
+      ? backendTurn?.outcomeReason?.trim() || backendTurn?.message || undefined
+      : undefined;
+    if (backendDeadlock) S.backendOutcome = 'deadlock';
+    else if (decision === 'reject') S.backendOutcome = 'breakdown';
+    this.commit(
+      agent,
+      decision,
+      x,
+      entry,
+      tone,
+      rejectionReason,
+      isMediatorTurn ? 'orchestrator' : agent.id
+    );
   }
 
   private commit(
@@ -611,10 +632,12 @@ export class NegotiationEngine {
     decision: 'accept' | 'reject' | 'counter' | 'open' | 'message' | 'walk',
     x: Record<string, number> | null,
     entry: TranscriptEntry,
-    tone: 'warm' | 'firm' | 'wary' | 'pushy' | 'neutral'
+    tone: 'warm' | 'firm' | 'wary' | 'pushy' | 'neutral',
+    rejectionReason?: string,
+    offerOwnerId: string = agent.id
   ): void {
     const S = this.state!;
-    const prevByA = S.offers.filter(f => f.by === agent.id).slice(-1)[0];
+    const prevByA = S.offers.filter(f => f.by === offerOwnerId).slice(-1)[0];
 
     if (decision === 'accept') {
       if (!S.accepts.includes(agent.id)) S.accepts.push(agent.id);
@@ -626,28 +649,32 @@ export class NegotiationEngine {
         S.trust[agent.id][by] = clamp(S.trust[agent.id][by] + 0.03, 0.02, 0.98);
       }
     } else if (x) {
-      S.agents.forEach(o => {
-        if (o.id === agent.id) return;
-        const ref = prevByA ? prevByA.x : (S.table && S.table.x);
-        const d = ref ? (utility(o, x, this.scenario!) - utility(o, ref, this.scenario!)) * 1.2 : 0;
-        if (S.trust[o.id]?.[agent.id] != null) {
-          S.trust[o.id][agent.id] = clamp(S.trust[o.id][agent.id] + clamp(d, -0.12, 0.12), 0.02, 0.98);
-        }
-      });
-      S.table = { x: clone(x), by: agent.id, round: S.round, turn: S.turnCount + 1 };
+      if (offerOwnerId === agent.id) {
+        S.agents.forEach(o => {
+          if (o.id === agent.id) return;
+          const ref = prevByA ? prevByA.x : (S.table && S.table.x);
+          const d = ref ? (utility(o, x, this.scenario!) - utility(o, ref, this.scenario!)) * 1.2 : 0;
+          if (S.trust[o.id]?.[agent.id] != null) {
+            S.trust[o.id][agent.id] = clamp(S.trust[o.id][agent.id] + clamp(d, -0.12, 0.12), 0.02, 0.98);
+          }
+        });
+      }
+      S.table = { x: clone(x), by: offerOwnerId, round: S.round, turn: S.turnCount + 1 };
       S.accepts = [];
-      S.offers.push({ by: agent.id, x: clone(x), round: S.round, turn: S.turnCount + 1 });
+      S.offers.push({ by: offerOwnerId, x: clone(x), round: S.round, turn: S.turnCount + 1 });
     }
 
     // Tone-based trust update
     const toneDelta: Record<string, number> = { warm: 0.04, firm: 0, wary: -0.01, pushy: -0.07, neutral: 0 };
     const TD = toneDelta[tone] || 0;
 
-    S.agents.forEach(o => {
-      if (o.id !== agent.id && S.trust[o.id]?.[agent.id] != null) {
-        S.trust[o.id][agent.id] = clamp(S.trust[o.id][agent.id] + TD, 0.02, 0.98);
-      }
-    });
+    if (offerOwnerId === agent.id) {
+      S.agents.forEach(o => {
+        if (o.id !== agent.id && S.trust[o.id]?.[agent.id] != null) {
+          S.trust[o.id][agent.id] = clamp(S.trust[o.id][agent.id] + TD, 0.02, 0.98);
+        }
+      });
+    }
 
     // Calculate trust delta for entry
     let delta = 0;
@@ -677,7 +704,7 @@ export class NegotiationEngine {
     this.snapshot();
     this.hooks.onTurn?.(entry);
     if (decision === 'reject') {
-      this.end('breakdown', `${agent.name} rejected the offer`);
+      this.end('breakdown', rejectionReason ?? `${agent.name} rejected the offer`);
     }
   }
 

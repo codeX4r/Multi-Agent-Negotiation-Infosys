@@ -11,11 +11,13 @@ const offerScenarios: Array<{
   id: BackendStepRequest['scenario'];
   title: string;
   cardTitle?: string;
+  openerRole: string;
   fields: OfferField[];
 }> = [
   {
     id: 'vendor',
     title: 'Vendor Pricing',
+    openerRole: 'Vendor',
     fields: [
       { label: 'Price', backendKey: 'price', format: (value) => `₹${Math.round(value).toLocaleString('en-IN')}` },
       { label: 'Delivery', backendKey: 'delivery_days', format: (value) => `${Math.round(value)} days` },
@@ -26,6 +28,7 @@ const offerScenarios: Array<{
   {
     id: 'job',
     title: 'Job Offer',
+    openerRole: 'Recruiter',
     fields: [
       { label: 'Base salary', backendKey: 'salary', format: (value) => `₹${value.toFixed(1)} LPA` },
       { label: 'Joining bonus', backendKey: 'bonus', format: (value) => `₹${value.toFixed(2).replace(/\.00$/, '')} L` },
@@ -37,6 +40,7 @@ const offerScenarios: Array<{
     id: 'budget',
     title: 'Budget Allocation',
     cardTitle: 'Project Budget',
+    openerRole: 'Eng Head',
     fields: [
       { label: 'Engineering', backendKey: 'eng', format: (value) => `₹${Math.round(value)} L` },
       { label: 'Marketing', backendKey: 'mkt', format: (value) => `₹${Math.round(value)} L` },
@@ -52,6 +56,11 @@ async function installPracticeBackendMocks(
   options: {
     discussionOnly?: boolean;
     responseOffers?: (BackendTerms | null)[];
+    deadlockRisk?: (request: BackendStepRequest) => number;
+    deadlockAction?: (request: BackendStepRequest) => 'mediate' | 'deadlock' | null;
+    stalledRounds?: (request: BackendStepRequest) => number;
+    outcomeReason?: (request: BackendStepRequest) => string | null;
+    responseDelayMs?: (request: BackendStepRequest) => number;
   } = {},
 ) {
   await page.route('**/api/v1/sessions?limit=50', async (route) => {
@@ -71,8 +80,12 @@ async function installPracticeBackendMocks(
       request.transcript_so_far.some(
         (entry) => entry.speaker === 'You' && entry.decision === 'message',
       );
-    const decision = isDiscussionReply ? 'message' : request.table ? 'counter' : 'open';
-    const offer = decision === 'message'
+    const deadlockAction = options.deadlockAction?.(request) ?? null;
+    const outcomeReason = options.outcomeReason?.(request) ?? null;
+    const decision = deadlockAction === 'deadlock'
+      ? 'reject'
+      : isDiscussionReply ? 'message' : request.table ? 'counter' : 'open';
+    const offer = decision === 'message' || decision === 'reject'
       ? null
       : !request.table
         ? request.config.opening_offer ?? (
@@ -94,6 +107,10 @@ async function installPracticeBackendMocks(
           }
           : party.target;
     options.responseOffers?.push(offer);
+    const responseDelayMs = options.responseDelayMs?.(request) ?? 0;
+    if (responseDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, responseDelayMs));
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -103,12 +120,19 @@ async function installPracticeBackendMocks(
         speaker_id: party.id,
         decision,
         utility: 0.8,
-        message: isDiscussionReply
-          ? `Mock ${party.role} discussion reply.`
-          : `Mock ${party.role} response.`,
+        message: deadlockAction === 'mediate'
+          ? `Mediator intervention: ${outcomeReason ?? 'A compromise proposal was submitted.'}`
+          : isDiscussionReply
+            ? `Mock ${party.role} discussion reply.`
+            : `Mock ${party.role} response.`,
         offer,
         reasoning: `Mock reasoning for ${party.role}.`,
         deal_reached: false,
+        deadlock_triggered: deadlockAction !== null,
+        deadlock_action: deadlockAction,
+        outcome_reason: outcomeReason,
+        deadlock_risk: options.deadlockRisk?.(request) ?? 0.08,
+        stalled_rounds: options.stalledRounds?.(request) ?? 0,
       }),
     });
   });
@@ -204,6 +228,11 @@ test('Budget Practice waits for the human Eng opener and sends normalized terms 
         offer: null,
         reasoning: 'Respond to the current allocation.',
         deal_reached: false,
+        deadlock_triggered: false,
+        deadlock_action: null,
+        outcome_reason: null,
+        deadlock_risk: 0.36,
+        stalled_rounds: 1,
       }),
     });
   });
@@ -251,6 +280,128 @@ test('Budget Practice waits for the human Eng opener and sends normalized terms 
   await expect(page.locator('#transcript')).not.toContainText('Round 1 / 9');
   await expect(page.getByRole('button', { name: 'Make offer' })).toBeEnabled();
 });
+
+test('Budget Practice displays backend deadlock risk after repeating the human offer', async ({ page }) => {
+  const requests: BackendStepRequest[] = [];
+  await installPracticeBackendMocks(page, requests, {
+    deadlockRisk: (request) => {
+      const humanOffers = request.transcript_so_far.filter(
+        (entry) => entry.speaker_id === 'eng' &&
+          (entry.decision === 'open' || entry.decision === 'counter') &&
+          entry.offer !== null,
+      );
+      return humanOffers.length >= 2 ? 0.73 : 0.24;
+    },
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Start new negotiation' }).click();
+  await page.locator('.modecard:has(h3:has-text("Practice, You play"))').click();
+  await page.locator('.scard:has(h3:has-text("Project Budget"))').click();
+  await page.getByRole('button', { name: 'Next: Table setup' }).click();
+  await expect(page.getByRole('radio', { name: 'Eng Head' })).toBeChecked();
+  await page.getByRole('button', { name: 'Next: Briefing' }).click();
+  await page.getByRole('button', { name: 'Enter Arena' }).click();
+
+  const makeOffer = page.getByRole('button', { name: 'Make offer' });
+  const riskSection = page.locator('.sect').filter({
+    has: page.getByRole('heading', { name: 'Deadlock risk' }),
+  });
+  await expect(makeOffer).toBeEnabled();
+  await makeOffer.click();
+  await page.getByRole('button', { name: 'Send offer' }).click();
+  await expect.poll(() => requests.length).toBe(2);
+  await expect(riskSection.locator('.metricline').nth(1).locator('strong')).toHaveText('24%');
+
+  await expect(makeOffer).toBeEnabled();
+  await makeOffer.click();
+  await page.getByRole('button', { name: 'Send offer' }).click();
+  await expect.poll(() => requests.length).toBe(4);
+  await expect(riskSection.locator('.metricline').nth(1).locator('strong')).toHaveText('73%');
+
+  const repeatedHumanOffers = requests[2].transcript_so_far.filter(
+    (entry) => entry.speaker_id === 'eng' &&
+      (entry.decision === 'open' || entry.decision === 'counter') &&
+      entry.offer !== null,
+  );
+  expect(repeatedHumanOffers).toHaveLength(2);
+  expect(repeatedHumanOffers[1].offer).toEqual(repeatedHumanOffers[0].offer);
+});
+
+for (const scenario of offerScenarios) {
+  test(`Practice ${scenario.title} displays the backend mediator proposal once and continues`, async ({ page }) => {
+    const requests: BackendStepRequest[] = [];
+    const reason = 'Repeated proposals need a mediator.';
+    await installPracticeBackendMocks(page, requests, {
+      deadlockAction: (request) =>
+        request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator')
+          ? null
+          : 'mediate',
+      deadlockRisk: (request) =>
+        request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator') ? 0.08 : 0.61,
+      stalledRounds: (request) =>
+        request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator') ? 0 : 2,
+      outcomeReason: (request) =>
+        request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator') ? null : reason,
+      responseDelayMs: (request) =>
+        request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator') ? 700 : 0,
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Start new negotiation' }).click();
+    await page.locator('.modecard:has(h3:has-text("Practice, You play"))').click();
+    await page.locator(`.scard:has(h3:has-text("${scenario.cardTitle ?? scenario.title}"))`).click();
+    await page.getByRole('button', { name: 'Next: Table setup' }).click();
+    await page.locator('.field').filter({ hasText: 'You play as' })
+      .getByRole('radio', { name: scenario.openerRole }).click();
+    await page.getByRole('button', { name: 'Next: Briefing' }).click();
+    await page.getByRole('button', { name: 'Enter Arena' }).click();
+
+    const makeOffer = page.getByRole('button', { name: 'Make offer' });
+    await expect(makeOffer).toBeEnabled();
+    const riskSection = page.locator('.sect').filter({
+      has: page.getByRole('heading', { name: 'Deadlock risk' }),
+    });
+    await expect(riskSection).toContainText('Awaiting first backend update');
+    await expect(riskSection).toContainText('Stalled rounds: —');
+    await expect(riskSection).toContainText('—');
+
+    await makeOffer.click();
+    await page.getByRole('button', { name: 'Send offer' }).click();
+    await expect.poll(() => requests.length).toBe(2);
+
+    const mediatorRequest = requests.find((request) =>
+      request.transcript_so_far.some((entry) => entry.speaker_id === 'mediator'),
+    );
+    expect(mediatorRequest?.transcript_so_far).toContainEqual(expect.objectContaining({
+      speaker: 'Mediator',
+      speaker_id: 'mediator',
+      decision: 'counter',
+      message: `Mediator intervention: ${reason}`,
+      offer: expect.any(Object),
+    }));
+
+    const transcript = page.locator('#transcript');
+    const mediatorEntry = transcript.locator('.msg.mediator');
+    await expect(mediatorEntry).toHaveCount(1);
+    await expect(mediatorEntry).toContainText(`Mediator intervention: ${reason}`);
+    await expect(mediatorEntry).toContainText('Proposed compromise');
+    await expect(page.locator('#offercard')).toContainText('by Mediator');
+    await expect(riskSection).toContainText('Mediator intervening');
+    await expect(riskSection).toContainText('Stalled 2 rds, threshold 3');
+    await expect(riskSection).toContainText('61%');
+
+    const nextParty = requests[1].config.parties.find(
+      (party) => party.id === requests[1].acting_party_id,
+    );
+    if (!nextParty) throw new Error('The negotiation did not continue after mediation.');
+    await expect(transcript).toContainText(`Mock ${nextParty.role} response.`);
+    await expect(mediatorEntry).toHaveCount(1);
+    await expect(riskSection).toContainText('Negotiation progressing');
+    await expect(riskSection).toContainText('Stalled 0 rds, threshold 3');
+    await expect(riskSection).toContainText('8%');
+  });
+}
 
 for (const scenario of [
   { id: 'vendor', title: 'Vendor Pricing', openerRole: 'Vendor' },
@@ -306,6 +457,57 @@ for (const scenario of [
   });
 }
 
+for (const scenario of [
+  { title: 'Vendor Pricing', openerRole: 'Vendor' },
+  { title: 'Job Offer', openerRole: 'Recruiter' },
+  { title: 'Project Budget', openerRole: 'Eng Head' },
+]) {
+  test(`Practice ${scenario.title} shows terminal backend deadlock metrics on the outcome screen`, async ({ page }) => {
+    const requests: BackendStepRequest[] = [];
+    const outcomeReason = `${scenario.title}: backend detected 3 stalled rounds.`;
+    const repeatedOfferCount = (request: BackendStepRequest) =>
+      request.transcript_so_far.filter(
+        (entry) => entry.speaker === 'You' &&
+          (entry.decision === 'open' || entry.decision === 'counter') &&
+          entry.offer !== null,
+      ).length;
+    await installPracticeBackendMocks(page, requests, {
+      deadlockRisk: (request) => repeatedOfferCount(request) >= 2 ? 0.79 : 0.24,
+      deadlockAction: (request) => repeatedOfferCount(request) >= 2 ? 'deadlock' : null,
+      stalledRounds: (request) => repeatedOfferCount(request) >= 2 ? 3 : 1,
+      outcomeReason: (request) => repeatedOfferCount(request) >= 2 ? outcomeReason : null,
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Start new negotiation' }).click();
+    await page.locator('.modecard:has(h3:has-text("Practice, You play"))').click();
+    await page.locator(`.scard:has(h3:has-text("${scenario.title}"))`).click();
+    await page.getByRole('button', { name: 'Next: Table setup' }).click();
+    await page.locator('.field').filter({ hasText: 'You play as' })
+      .getByRole('radio', { name: scenario.openerRole }).click();
+    await page.getByRole('button', { name: 'Next: Briefing' }).click();
+    await page.getByRole('button', { name: 'Enter Arena' }).click();
+
+    const makeOffer = page.getByRole('button', { name: 'Make offer' });
+    await expect(makeOffer).toBeEnabled();
+    await makeOffer.click();
+    await page.getByRole('button', { name: 'Send offer' }).click();
+    await expect.poll(() => requests.length).toBeGreaterThanOrEqual(2);
+
+    await expect(makeOffer).toBeEnabled();
+    await makeOffer.click();
+    await page.getByRole('button', { name: 'Send offer' }).click();
+    await expect(page.locator('#outcome')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('#outcome .big')).toHaveText('No deal');
+    await expect(page.locator('#outcome')).toContainText(outcomeReason);
+    const deadlockMetrics = page.locator('.deadlock-outcome-summary');
+    await expect(deadlockMetrics).toContainText('Deadlock Risk');
+    await expect(deadlockMetrics).toContainText('79%');
+    await expect(deadlockMetrics).toContainText('Stalled rounds');
+    await expect(deadlockMetrics).toContainText('3');
+  });
+}
+
 test('Practice actions call the backend step endpoint and update the live transcript', async ({ page }) => {
   const stepRequests: BackendStepRequest[] = [];
   const responseOffers: (Record<string, number> | null)[] = [];
@@ -349,6 +551,11 @@ test('Practice actions call the backend step endpoint and update the live transc
         offer,
         reasoning: `LLM reasoning for ${party.role}.`,
         deal_reached: false,
+        deadlock_triggered: false,
+        deadlock_action: null,
+        outcome_reason: null,
+        deadlock_risk: 0.42,
+        stalled_rounds: 1,
       }),
     });
   });

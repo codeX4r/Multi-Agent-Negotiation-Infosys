@@ -16,7 +16,13 @@ import type { Agent, Scenario, SimulationState } from '@/engine/types';
 
 export function OutcomeScreen() {
   const { setScreen, go } = useUIStore();
-  const { engineState, transcript, backendAnalytics } = useSessionStore();
+  const {
+    engineState,
+    transcript,
+    backendAnalytics,
+    deadlockRisk,
+    deadlockStalled,
+  } = useSessionStore();
   const { draft, buildEngineConfig, getResolvedScenario } = useConfigStore();
 
   const scenario = engineState ? getResolvedScenario(engineState.scenario) : null;
@@ -87,6 +93,20 @@ export function OutcomeScreen() {
             </Button>
           </div>
         </div>
+
+        {prac && engineState.backendOutcome === 'deadlock' && (
+          <Card className="deadlock-outcome-summary">
+            <h3>Deadlock metrics</h3>
+            <div className="metricline">
+              <span>Deadlock Risk</span>
+              <strong>{Math.round(deadlockRisk * 100)}%</strong>
+            </div>
+            <div className="metricline">
+              <span>Stalled rounds</span>
+              <strong>{deadlockStalled}</strong>
+            </div>
+          </Card>
+        )}
 
         <div className="grid g4" style={{ marginTop: 14 }}>
           <Card>

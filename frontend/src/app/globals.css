@@ -2202,6 +2202,22 @@
     font-style: normal;
   }
 
+  .msg.mediator {
+    border-color: var(--color-violet);
+    background: #292044;
+    color: #e5dcff;
+    font-style: normal;
+  }
+
+  .msg.mediator .mediator-offer > strong {
+    display: block;
+    margin-bottom: 4px;
+  }
+
+  .msg.mediator .mediator-offer > div {
+    margin-top: 3px;
+  }
+
   .msg.deal {
     border-color: var(--color-green);
     background: #143528;
