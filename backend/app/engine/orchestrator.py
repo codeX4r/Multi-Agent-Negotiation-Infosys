@@ -93,6 +93,165 @@ def _decide_llm_turn(
     return decision
 
 
+def _record_deadlock_round(
+    detector: DeadlockDetector,
+    round_no: int,
+    max_rounds: int,
+    round_had_new_offer: bool,
+    last_proposer_id: Optional[str],
+    party_ids: list[str],
+    agent_profiles: dict[str, AgentProfile],
+    on_table: Optional[Terms],
+    issues: list[NegotiationIssue],
+) -> None:
+    waiting_agents = [
+        agent_profiles[party_id]
+        for party_id in party_ids
+        if party_id != last_proposer_id
+    ]
+    margin = detector.compute_margin(waiting_agents, on_table, issues)
+    detector.record_round(round_no, max_rounds, round_had_new_offer, margin)
+
+
+def _offer_signature(offer: Terms) -> tuple:
+    return tuple(sorted(offer.model_dump(exclude_none=True).items()))
+
+
+def _is_mediator_entry(entry: dict) -> bool:
+    return (
+        entry.get("speaker_id") == "mediator"
+        or (
+            isinstance(entry.get("message"), str)
+            and entry["message"].startswith("Mediator intervention:")
+        )
+    )
+
+
+def _rebuild_step_deadlock_state(
+    config: NegotiationConfig,
+    current_round: int,
+    transcript_so_far: list[dict],
+    agent_profiles: dict[str, AgentProfile],
+) -> tuple[DeadlockDetector, list[Terms], set, Optional[int], bool]:
+    """Rebuild completed-round deadlock state from a stateless step transcript."""
+    detector = DeadlockDetector(
+        threshold=config.deadlock_after_stalled_rounds,
+        autonomy=config.orchestrator_autonomy,
+    )
+    party_ids = [party.id for party in config.parties]
+    last_offer_by_party: dict[str, Optional[Terms]] = {
+        party_id: None for party_id in party_ids
+    }
+    seen_offers = set()
+    table: Optional[Terms] = None
+    last_proposer_id: Optional[str] = None
+    completed_rounds: dict[int, list[dict]] = {}
+    current_round_has_mediator_entry = False
+
+    for entry in transcript_so_far:
+        if not isinstance(entry, dict):
+            continue
+        round_no = entry.get("round")
+        if not isinstance(round_no, int) or isinstance(round_no, bool) or round_no < 0:
+            continue
+        is_mediator = _is_mediator_entry(entry)
+        if entry.get("speaker_id") not in agent_profiles and not is_mediator:
+            continue
+        if round_no == current_round and is_mediator:
+            current_round_has_mediator_entry = True
+        if round_no == 0 or round_no < current_round:
+            completed_rounds.setdefault(round_no, []).append(entry)
+
+    for round_no in sorted(completed_rounds):
+        entries = completed_rounds[round_no]
+        round_had_new_offer = False
+
+        for entry in entries:
+            if _is_mediator_entry(entry):
+                raw_offer = entry.get("offer")
+                if isinstance(raw_offer, dict):
+                    offer = Terms.model_validate(raw_offer)
+                    table = offer
+                    seen_offers.add(_offer_signature(offer))
+                last_proposer_id = "mediator"
+                continue
+            if entry.get("decision") not in ("open", "counter"):
+                continue
+            raw_offer = entry.get("offer")
+            if not isinstance(raw_offer, dict):
+                continue
+            offer = Terms.model_validate(raw_offer)
+            table = offer
+            speaker_id = entry.get("speaker_id")
+            last_proposer_id = speaker_id
+            last_offer_by_party[speaker_id] = offer
+            seen_offers.add(_offer_signature(offer))
+            round_had_new_offer = True
+
+        if round_no > 0:
+            _record_deadlock_round(
+                detector=detector,
+                round_no=round_no,
+                max_rounds=config.rounds_limit,
+                round_had_new_offer=round_had_new_offer,
+                last_proposer_id=last_proposer_id,
+                party_ids=party_ids,
+                agent_profiles=agent_profiles,
+                on_table=table,
+                issues=config.issues,
+            )
+
+        next_round_has_mediator_entry = any(
+            _is_mediator_entry(entry)
+            for entry in completed_rounds.get(round_no + 1, [])
+        ) or (
+            round_no + 1 == current_round and current_round_has_mediator_entry
+        )
+        if (
+            round_no > 0
+            and detector.should_trigger()
+            and next_round_has_mediator_entry
+        ):
+            resolution, compromise, _ = detector.resolve(
+                round_no,
+                [offer for offer in last_offer_by_party.values() if offer is not None],
+                config.issues,
+                config.constraint,
+                seen_offers,
+            )
+            if resolution == "mediate" and compromise is not None:
+                table = compromise
+                seen_offers.add(_offer_signature(compromise))
+            detector.mediated = True
+            detector.stalled_rounds = 0
+
+    last_completed_round = max(
+        (round_no for round_no in completed_rounds if round_no > 0),
+        default=None,
+    )
+    if current_round_has_mediator_entry and detector.should_trigger():
+        if not detector.mediated:
+            detector.resolve(
+                last_completed_round or 0,
+                [offer for offer in last_offer_by_party.values() if offer is not None],
+                config.issues,
+                config.constraint,
+                seen_offers,
+            )
+        detector.stalled_rounds = 0
+    elif current_round_has_mediator_entry:
+        detector.mediated = True
+        detector.stalled_rounds = 0
+
+    return (
+        detector,
+        [offer for offer in last_offer_by_party.values() if offer is not None],
+        seen_offers,
+        last_completed_round,
+        current_round_has_mediator_entry,
+    )
+
+
 def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dict:
     """Run a negotiation using LLM-driven agents, falling back to rule-based evaluation offline."""
     issues = config.issues
@@ -330,11 +489,17 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
             break
 
         # Deadlock detection & mediator resolution
-        waiting_agents = [
-            agent_profiles[p.id] for p in config.parties if p.id != last_proposer_id
-        ]
-        margin = detector.compute_margin(waiting_agents, on_table, issues)
-        detector.record_round(round_no, config.rounds_limit, round_had_new_offer, margin)
+        _record_deadlock_round(
+            detector=detector,
+            round_no=round_no,
+            max_rounds=config.rounds_limit,
+            round_had_new_offer=round_had_new_offer,
+            last_proposer_id=last_proposer_id,
+            party_ids=[p.id for p in config.parties],
+            agent_profiles=agent_profiles,
+            on_table=on_table,
+            issues=issues,
+        )
 
         if detector.should_trigger():
             last_offers = [o for o in last_offer_by_party.values() if o is not None]
@@ -497,6 +662,74 @@ def run_negotiation_step(
     if table is None and acting_party_id != config.opener_id:
         raise ValueError("The configured opener must make the first structured offer")
 
+    agent_profiles = {
+        configured_party.id: _party_to_profile(configured_party, config.issues)
+        for configured_party in config.parties
+    }
+    (
+        detector,
+        last_offers,
+        seen_offers,
+        last_completed_round,
+        current_round_has_mediator_entry,
+    ) = _rebuild_step_deadlock_state(
+        config,
+        current_round,
+        transcript_so_far,
+        agent_profiles,
+    )
+
+    if detector.should_trigger() and not current_round_has_mediator_entry:
+        resolution, compromise, resolution_reason = detector.resolve(
+            last_completed_round or 0,
+            last_offers,
+            config.issues,
+            config.constraint,
+            seen_offers,
+        )
+        if resolution == "mediate" and compromise is not None:
+            average_utility = round(
+                sum(
+                    utility(agent, compromise, config.issues)
+                    for agent in agent_profiles.values()
+                )
+                / max(1, len(agent_profiles)),
+                3,
+            )
+            return {
+                "round": current_round,
+                "speaker": party.role,
+                "speaker_id": acting_party_id,
+                "decision": "counter",
+                "utility": average_utility,
+                "message": f"Mediator intervention: {resolution_reason}",
+                "offer": compromise.model_dump(exclude_none=True),
+                "reasoning": resolution_reason,
+                "deal_reached": False,
+                "deadlock_triggered": True,
+                "deadlock_action": "mediate",
+                "outcome_reason": resolution_reason,
+                "deadlock_risk": detector.risk,
+                "stalled_rounds": detector.stalled_rounds,
+            }
+
+        return {
+            "round": current_round,
+            "speaker": party.role,
+            "speaker_id": acting_party_id,
+            "decision": "reject",
+            "utility": utility(profile, table, config.issues) if table else 0.0,
+            "message": f"Negotiation deadlocked: {resolution_reason}",
+            "offer": None,
+            "reasoning": resolution_reason,
+            "deal_reached": False,
+            "deadlock_triggered": True,
+            "deadlock_action": "deadlock",
+            "outcome_reason": resolution_reason,
+            "deadlock_risk": detector.risk,
+            "stalled_rounds": detector.stalled_rounds,
+        }
+
     provider = llm_provider.create_provider()
     if provider is None:
         raise LLMProviderUnavailableError("No LLM provider is configured")
@@ -539,6 +772,11 @@ def run_negotiation_step(
             "offer": offer.model_dump(exclude_none=True),
             "reasoning": decision.reasoning_summary,
             "deal_reached": False,
+            "deadlock_triggered": False,
+            "deadlock_action": None,
+            "outcome_reason": None,
+            "deadlock_risk": detector.risk,
+            "stalled_rounds": detector.stalled_rounds,
         }
 
     agent = LLMAgent(
@@ -607,6 +845,11 @@ def run_negotiation_step(
         "offer": offer.model_dump(exclude_none=True) if offer is not None else None,
         "reasoning": decision.reasoning_summary,
         "deal_reached": action == "accept" and len(approvals | {acting_party_id}) == len(config.parties),
+        "deadlock_triggered": False,
+        "deadlock_action": None,
+        "outcome_reason": None,
+        "deadlock_risk": detector.risk,
+        "stalled_rounds": detector.stalled_rounds,
     }
 
 

@@ -291,6 +291,233 @@ def test_negotiate_step_returns_one_llm_turn():
     assert "authoritative" in system_prompt.lower()
 
 
+def test_negotiate_step_replays_stalled_rounds_and_returns_mediator_offer():
+    config = make_vendor_config()
+    config.deadlock_after_stalled_rounds = 2
+    config.orchestrator_autonomy = 2
+    opening_offer = {
+        "price": 1250000,
+        "delivery_days": 30,
+        "warranty_months": 24,
+        "payment_days": 30,
+    }
+    buyer_counter = {
+        "price": 1000000,
+        "delivery_days": 20,
+        "warranty_months": 18,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 0,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "open",
+            "message": "Opening offer.",
+            "offer": opening_offer,
+        },
+        {
+            "round": 1,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "counter",
+            "message": "Counteroffer.",
+            "offer": buyer_counter,
+        },
+        {
+            "round": 2,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "message",
+            "message": "The terms remain difficult.",
+            "offer": None,
+        },
+        {
+            "round": 3,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "message",
+            "message": "I still need movement.",
+            "offer": None,
+        },
+    ]
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/negotiate/step",
+                json={
+                    "scenario": "vendor",
+                    "config": config.model_dump(),
+                    "current_round": 4,
+                    "table": buyer_counter,
+                    "transcript_so_far": transcript,
+                    "acting_party_id": "vendor",
+                },
+            )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["decision"] == "counter"
+    assert result["offer"] is not None
+    assert result["deadlock_triggered"] is True
+    assert result["deadlock_action"] == "mediate"
+    assert result["stalled_rounds"] == 0
+    assert result["deadlock_risk"] > 0
+    assert result["message"].startswith("Mediator intervention:")
+    mock_create.assert_not_called()
+
+
+def test_negotiate_step_does_not_trigger_for_changing_round_margins():
+    config = make_vendor_config()
+    config.deadlock_after_stalled_rounds = 2
+    opening_offer = {
+        "price": 1250000,
+        "delivery_days": 30,
+        "warranty_months": 24,
+        "payment_days": 30,
+    }
+    counters = [
+        {
+            "price": 1000000,
+            "delivery_days": 20,
+            "warranty_months": 18,
+            "payment_days": 30,
+        },
+        {
+            "price": 1100000,
+            "delivery_days": 25,
+            "warranty_months": 24,
+            "payment_days": 45,
+        },
+        {
+            "price": 1050000,
+            "delivery_days": 15,
+            "warranty_months": 30,
+            "payment_days": 15,
+        },
+    ]
+    transcript = [
+        {
+            "round": 0,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "open",
+            "message": "Opening offer.",
+            "offer": opening_offer,
+        },
+        *[
+            {
+                "round": round_no,
+                "speaker": "Buyer",
+                "speaker_id": "buyer",
+                "decision": "counter",
+                "message": f"Counter {round_no}.",
+                "offer": offer,
+            }
+            for round_no, offer in enumerate(counters, start=1)
+        ],
+    ]
+    latest_offer = counters[-1]
+
+    with (
+        patch(
+            "app.engine.orchestrator.DeadlockDetector.compute_margin",
+            side_effect=[0.1, 0.2, 0.3],
+        ),
+        patch("app.engine.llm_provider.create_provider") as mock_create,
+    ):
+        mock_provider = Mock()
+        mock_provider.complete.return_value = (
+            '{"action": "message", "reasoning_summary": "Still negotiating.", '
+            '"message": "Let us continue.", "proposed_terms": null, '
+            '"concessions": [], "confidence": 0.8}'
+        )
+        mock_create.return_value = mock_provider
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/negotiate/step",
+                json={
+                    "scenario": "vendor",
+                    "config": config.model_dump(),
+                    "current_round": 4,
+                    "table": latest_offer,
+                    "transcript_so_far": transcript,
+                    "acting_party_id": "vendor",
+                },
+            )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["decision"] == "message"
+    assert result["deadlock_triggered"] is False
+    assert result["deadlock_action"] is None
+    assert result["stalled_rounds"] == 0
+    assert result["deadlock_risk"] > 0
+    mock_provider.complete.assert_called_once()
+
+
+def test_negotiate_step_returns_terminal_deadlock_signal():
+    config = make_vendor_config()
+    config.deadlock_after_stalled_rounds = 2
+    opening_offer = {
+        "price": 1250000,
+        "delivery_days": 30,
+        "warranty_months": 24,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 0,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "open",
+            "message": "Opening offer.",
+            "offer": opening_offer,
+        },
+        {
+            "round": 1,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "message",
+            "message": "No new terms.",
+            "offer": None,
+        },
+        {
+            "round": 2,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "message",
+            "message": "Still no agreement.",
+            "offer": None,
+        },
+    ]
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/negotiate/step",
+                json={
+                    "scenario": "vendor",
+                    "config": config.model_dump(),
+                    "current_round": 3,
+                    "table": opening_offer,
+                    "transcript_so_far": transcript,
+                    "acting_party_id": "vendor",
+                },
+            )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["decision"] == "reject"
+    assert result["deadlock_triggered"] is True
+    assert result["deadlock_action"] == "deadlock"
+    assert result["outcome_reason"]
+    assert result["stalled_rounds"] == 2
+    assert result["deadlock_risk"] > 0
+    mock_create.assert_not_called()
+
+
 def test_budget_step_uses_normalized_human_offer_and_history():
     config = build_frontend_config("budget", "aggressive", "collaborative", 9)
     human_offer = {"eng": 27, "mkt": 14, "ops": 9, "timeline": 9}

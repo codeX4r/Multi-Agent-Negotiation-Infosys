@@ -53,6 +53,11 @@ class StepResponse(BaseModel):
     offer: dict[str, Any] | None
     reasoning: str
     deal_reached: bool
+    deadlock_triggered: bool = False
+    deadlock_action: Literal["mediate", "deadlock"] | None = None
+    outcome_reason: str | None = None
+    deadlock_risk: float = Field(default=0.08, ge=0.0, le=1.0)
+    stalled_rounds: int = Field(default=0, ge=0)
 
 
 class WordingRequest(BaseModel):
