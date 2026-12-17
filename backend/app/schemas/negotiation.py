@@ -42,6 +42,13 @@ class StepRequest(BaseModel):
         return self
 
 
+class TokenUsage(BaseModel):
+    """Token usage for an LLM call."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
 class StepResponse(BaseModel):
     """One negotiation turn, in the same shape as a transcript entry."""
     round: int
@@ -91,13 +98,6 @@ class WordingRequest(BaseModel):
     model_config = {
         "extra": "allow",
     }
-
-
-class TokenUsage(BaseModel):
-    """Token usage for an LLM call."""
-    input_tokens: int = 0
-    output_tokens: int = 0
-    total_tokens: int = 0
 
 
 class WordingResponse(BaseModel):
