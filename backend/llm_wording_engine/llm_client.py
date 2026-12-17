@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import os
 import threading
 import time
@@ -16,6 +17,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, List, Optional, Union
+
+logger = logging.getLogger(__name__)
 
 _CALL_CONTEXT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "llm_call_context", default=None
@@ -63,7 +66,7 @@ def set_logger(fn) -> None:
 
 
 def _log(msg: str) -> None:
-    print(f"[{_ts()}] [GEMINI RETRY] {msg}", flush=True)
+    logger.warning("[GEMINI RETRY] %s", msg)
     if _LOG:
         _LOG(msg)
 
@@ -223,9 +226,11 @@ class GeminiClient(LLMClient):
             ctx_parts.append(f"Attempt: {ctx['attempt']}")
         ctx_str = " | ".join(ctx_parts) if ctx_parts else "Context: direct"
 
-        print(
-            f"[{_ts()}] [GEMINI CALL #{call_no}] -> Model: {self.model} | {ctx_str}",
-            flush=True,
+        logger.info(
+            "[GEMINI CALL #%d] Model=%s %s",
+            call_no,
+            self.model,
+            ctx_str,
         )
         t0 = time.perf_counter()
 
@@ -250,16 +255,20 @@ class GeminiClient(LLMClient):
                     r = _post(url, body, {"x-goog-api-key": self.key})
                 except LLMError as retry_err:
                     elapsed = time.perf_counter() - t0
-                    print(
-                        f"[{_ts()}] [GEMINI ERR  #{call_no}] <- {elapsed:.2f}s | {retry_err}",
-                        flush=True,
+                    logger.warning(
+                        "[GEMINI ERR #%d] Elapsed=%.2fs Error=%s",
+                        call_no,
+                        elapsed,
+                        retry_err,
                     )
                     raise
             else:
                 elapsed = time.perf_counter() - t0
-                print(
-                    f"[{_ts()}] [GEMINI ERR  #{call_no}] <- {elapsed:.2f}s | {e}",
-                    flush=True,
+                logger.warning(
+                    "[GEMINI ERR #%d] Elapsed=%.2fs Error=%s",
+                    call_no,
+                    elapsed,
+                    e,
                 )
                 raise
         try:
@@ -278,11 +287,15 @@ class GeminiClient(LLMClient):
                 cum_calls = _GEMINI_CALL_COUNT
                 cum_tokens = _GEMINI_TOTAL_INPUT_TOKENS + _GEMINI_TOTAL_OUTPUT_TOKENS
 
-            print(
-                f"[{_ts()}] [GEMINI OK   #{call_no}] <- {elapsed:.2f}s | "
-                f"Tokens: in={input_tokens}, out={output_tokens}, total={input_tokens + output_tokens} "
-                f"(Server total: {cum_calls} calls, {cum_tokens} tokens)",
-                flush=True,
+            logger.info(
+                "[GEMINI OK #%d] Elapsed=%.2fs Tokens=in:%s,out:%s,total:%s ServerTotal=%d_calls/%d_tokens",
+                call_no,
+                elapsed,
+                input_tokens,
+                output_tokens,
+                input_tokens + output_tokens,
+                cum_calls,
+                cum_tokens,
             )
 
             return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)

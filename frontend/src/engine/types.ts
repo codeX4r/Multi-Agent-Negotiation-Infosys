@@ -390,7 +390,7 @@ export interface EngineHooks {
     agent: Agent,
     state: SimulationState,
   ) => Promise<{
-    decision: 'open' | 'counter' | 'accept' | 'reject' | 'message';
+    decision: 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
     offer: Record<string, number> | null;
     message: string;
     reasoning: string;

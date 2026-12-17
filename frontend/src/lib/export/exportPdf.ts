@@ -8,6 +8,16 @@ import autoTable from 'jspdf-autotable';
 import type { ExportOptions, ExportData } from './exportTypes';
 
 /** Page margins */
+function getLastAutoTableFinalY(doc: unknown, fallback: number): number {
+  if (typeof doc === 'object' && doc !== null && 'lastAutoTable' in doc) {
+    const table = (doc as { lastAutoTable?: { finalY?: number } }).lastAutoTable;
+    if (typeof table?.finalY === 'number') {
+      return table.finalY;
+    }
+  }
+  return fallback;
+}
+
 const MARGIN = 15;
 const PAGE_WIDTH = 210; // A4 in mm
 const CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN;
@@ -321,7 +331,7 @@ function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
     tableWidth: CONTENT_WIDTH,
   });
 
-  return ((doc as any).lastAutoTable?.finalY ?? y) + 6;
+  return getLastAutoTableFinalY(doc, y) + 6;
 }
 
 /**
@@ -345,7 +355,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
   }
 
   // Terms table
-  const termsData = data.scenario.issues.map((issue: any) => {
+  const termsData = data.scenario.issues.map((issue) => {
     const value = data.finalTerms![issue.id];
     const formatted = formatIssueValue(issue, value);
 
@@ -399,7 +409,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
     tableWidth: CONTENT_WIDTH,
   });
 
-  return ((doc as any).lastAutoTable?.finalY ?? y) + 6;
+  return getLastAutoTableFinalY(doc, y) + 6;
 }
 
 /**
@@ -463,7 +473,7 @@ function drawAnalytics(doc: jsPDF, data: ExportData, y: number): number {
       tableWidth: CONTENT_WIDTH,
     });
 
-    y = ((doc as any).lastAutoTable?.finalY ?? y) + 8;
+    y = getLastAutoTableFinalY(doc, y) + 8;
   }
 
   // Pareto
@@ -612,7 +622,7 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
     },
   });
 
-  return ((doc as any).lastAutoTable?.finalY ?? y) + 4;
+  return getLastAutoTableFinalY(doc, y) + 4;
 }
 
 /**

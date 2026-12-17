@@ -517,6 +517,40 @@ export class NegotiationEngine {
     let x: Record<string, number> | null = null;
 
     if (backendTurn) {
+      if (backendTurn.decision === 'walk') {
+        const feel = emotionLabel(S.emo[agent.id] || { v: 0, a: 0 });
+        const lastSpk = table && table.by !== agent.id ? table.by : null;
+        const trustIn = lastSpk && S.trust[agent.id]?.[lastSpk] != null
+          ? r2(S.trust[agent.id][lastSpk])
+          : null;
+        const entry: TranscriptEntry = {
+          turn: S.turnCount + 1,
+          round: S.round,
+          by: agent.id,
+          name: agent.name,
+          kind: 'walk',
+          decision: 'walk',
+          text: backendTurn.message || `${agent.name} walked away from this negotiation.`,
+          tone: 'firm',
+          rationale: backendTurn.reasoning,
+          thought: {
+            u: r2(u),
+            T: r2(T),
+            batna: r2(agent.batnaU),
+            hidden: (this.scenario!.issues.find(i => i.id === agent.hidden) || {}).label || agent.hidden,
+            feel,
+            trustIn,
+            lastSpk: lastSpk ? this.nameOf(lastSpk) : null,
+            plan: backendTurn.reasoning,
+          },
+          uSelf: r2(u),
+        };
+        S.transcript.push(entry);
+        S.turnCount++;
+        this.snapshot();
+        this.end('breakdown', `${agent.name} walked away`);
+        return;
+      }
       decision = backendTurn.decision;
       x = backendTurn.offer ? clone(backendTurn.offer) : null;
     } else {

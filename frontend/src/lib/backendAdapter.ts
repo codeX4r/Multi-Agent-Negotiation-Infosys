@@ -200,7 +200,7 @@ export interface BackendStepResponse {
   round: number;
   speaker: string;
   speaker_id: string;
-  decision: 'open' | 'counter' | 'accept' | 'reject' | 'message';
+  decision: BackendDecision;
   utility: number;
   message: string;
   offer: BackendTerms | null;
@@ -593,7 +593,8 @@ function isBackendStepResponse(value: unknown, request: BackendStepRequest): val
       value.decision === 'counter' ||
       value.decision === 'accept' ||
       value.decision === 'reject' ||
-      value.decision === 'message') &&
+      value.decision === 'message' ||
+      value.decision === 'walk') &&
     isFiniteNumber(value.utility) &&
     value.utility >= 0 &&
     value.utility <= 1 &&

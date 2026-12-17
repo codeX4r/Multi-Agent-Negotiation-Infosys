@@ -101,11 +101,11 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
     """Run a negotiation using LLM-driven agents, falling back to rule-based evaluation offline."""
     t_start = time.perf_counter()
     stats_before = get_gemini_telemetry()
-    print(
-        f"\n==================== SIMULATION START ====================\n"
-        f"Scenario: {scenario} | Parties: {[p.id for p in config.parties]} | Max rounds: {config.rounds_limit}\n"
-        f"==========================================================",
-        flush=True,
+    logger.info(
+        "[SIMULATION START] Scenario=%s Parties=%s MaxRounds=%s",
+        scenario,
+        [p.id for p in config.parties],
+        config.rounds_limit,
     )
     try:
         res = _run_configured_negotiation_impl(config, scenario)
@@ -114,13 +114,13 @@ def _run_configured_negotiation(config: NegotiationConfig, scenario: str) -> dic
         stats_after = get_gemini_telemetry()
         delta_calls = stats_after["calls"] - stats_before["calls"]
         delta_tokens = stats_after["total_tokens"] - stats_before["total_tokens"]
-        print(
-            f"==================== SIMULATION END ======================\n"
-            f"Scenario: {scenario} | Gemini calls this run: {delta_calls} | "
-            f"Tokens this run: {delta_tokens} | Elapsed: {elapsed:.2f}s | "
-            f"Server cumulative Gemini calls: {stats_after['calls']}\n"
-            f"==========================================================\n",
-            flush=True,
+        logger.info(
+            "[SIMULATION END] Scenario=%s GeminiCalls=%d Tokens=%d Elapsed=%.2fs ServerTotalCalls=%d",
+            scenario,
+            delta_calls,
+            delta_tokens,
+            elapsed,
+            stats_after["calls"],
         )
     return res
 
@@ -514,9 +514,12 @@ def run_negotiation_step(
     """Run exactly one configured party turn using the LLM-backed agent."""
     t_start = time.perf_counter()
     stats_before = get_gemini_telemetry()
-    print(
-        f"--- [PRACTICE TURN START] Scenario: {scenario} | Round: {current_round}/{config.rounds_limit} | Party: {acting_party_id} ---",
-        flush=True,
+    logger.info(
+        "[PRACTICE TURN START] Scenario=%s Round=%s/%s Party=%s",
+        scenario,
+        current_round,
+        config.rounds_limit,
+        acting_party_id,
     )
     try:
         return _run_negotiation_step_impl(
@@ -531,10 +534,12 @@ def run_negotiation_step(
         elapsed = time.perf_counter() - t_start
         stats_after = get_gemini_telemetry()
         delta_calls = stats_after["calls"] - stats_before["calls"]
-        print(
-            f"--- [PRACTICE TURN END  ] Party: {acting_party_id} | Gemini calls this turn: {delta_calls} "
-            f"(Server cumulative: {stats_after['calls']}) | Elapsed: {elapsed:.2f}s ---",
-            flush=True,
+        logger.info(
+            "[PRACTICE TURN END] Party=%s GeminiCalls=%d ServerTotalCalls=%d Elapsed=%.2fs",
+            acting_party_id,
+            delta_calls,
+            stats_after["calls"],
+            elapsed,
         )
 
 

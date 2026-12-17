@@ -54,7 +54,7 @@ class StepResponse(BaseModel):
     round: int
     speaker: str
     speaker_id: str
-    decision: Literal["open", "counter", "accept", "reject", "message"]
+    decision: Literal["open", "counter", "accept", "reject", "message", "walk"]
     utility: float
     message: str
     offer: dict[str, Any] | None

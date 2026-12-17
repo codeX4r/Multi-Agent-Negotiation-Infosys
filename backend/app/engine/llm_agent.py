@@ -504,20 +504,29 @@ Make your decision now. Return ONLY the JSON object."""
                         if decision.proposed_terms is not None
                         else "none"
                     )
-                    print(
-                        f"[AGENT OK   ] Round {context.round_number}/{context.max_rounds} | "
-                        f"{self.config.role} ({self.config.agent_id}) -> action={decision.action} | offer={offer_preview}",
-                        flush=True,
+                    logger.info(
+                        "[AGENT OK] Round=%s/%s Agent=%s (%s) action=%s offer=%s",
+                        context.round_number,
+                        context.max_rounds,
+                        self.config.role,
+                        self.config.agent_id,
+                        decision.action,
+                        offer_preview,
                     )
                     logger.info(f"Agent {self.config.agent_id} decided: {decision.action} (attempt {attempt+1})")
                     return decision
 
                 # Add validation feedback to prompt for retry
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n" + "\n".join(errors)
-                print(
-                    f"[AGENT RETRY] Round {context.round_number}/{context.max_rounds} | "
-                    f"{self.config.role} ({self.config.agent_id}) attempt {attempt+1}/{self.max_retries} rejected: {errors}",
-                    flush=True,
+                logger.warning(
+                    "[AGENT RETRY] Round=%s/%s Agent=%s (%s) attempt=%d/%d rejected=%s",
+                    context.round_number,
+                    context.max_rounds,
+                    self.config.role,
+                    self.config.agent_id,
+                    attempt + 1,
+                    self.max_retries,
+                    errors,
                 )
                 logger.warning(f"Agent {self.config.agent_id} validation failed (attempt {attempt+1}): {errors}")
 
@@ -528,10 +537,15 @@ Make your decision now. Return ONLY the JSON object."""
                     self._total_input_tokens += int(token_usage.get("input", 0) or 0)
                     self._total_output_tokens += int(token_usage.get("output", 0) or 0)
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
-                print(
-                    f"[AGENT ERR  ] Round {context.round_number}/{context.max_rounds} | "
-                    f"{self.config.role} ({self.config.agent_id}) attempt {attempt+1}/{self.max_retries} error: {e}",
-                    flush=True,
+                logger.warning(
+                    "[AGENT ERR] Round=%s/%s Agent=%s (%s) attempt=%d/%d error=%s",
+                    context.round_number,
+                    context.max_rounds,
+                    self.config.role,
+                    self.config.agent_id,
+                    attempt + 1,
+                    self.max_retries,
+                    e,
                 )
                 logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
             finally:
