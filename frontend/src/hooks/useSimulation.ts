@@ -1,4 +1,6 @@
 "use client";
+import { DeadlockModal, type DeadlockAction, type DeadlockModalData } from '@/features/arena/DeadlockModal';
+import { createElement } from 'react';
 
 import { useEffect, useRef, useCallback, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -307,7 +309,29 @@ export function useSimulation() {
             : undefined,
           onModal: async (type, data) => {
             if (type === "deadlock") {
-              return data?.canExtend ? "extend" : "end";
+              const sessionState = useSessionStore.getState();
+              const modalData: DeadlockModalData = {
+                reason: data?.reason === "limit" ? "limit" : "stall",
+                canExtend: Boolean(data?.canExtend),
+                stalled: typeof data?.stalled === "number" ? data.stalled : sessionState.deadlockStalled,
+                deadlockThreshold: typeof data?.deadlockN === "number" ? data.deadlockN : (configDraft.deadlockN || 3),
+                risk: typeof data?.risk === "number" ? data.risk : sessionState.deadlockRisk,
+                round: typeof data?.round === "number" ? data.round : undefined,
+                maxRounds: typeof data?.maxRounds === "number" ? data.maxRounds : undefined,
+              };
+              return new Promise<DeadlockAction>((resolve) => {
+                let settled = false;
+                const finish = (choice: DeadlockAction) => {
+                  if (settled) return;
+                  settled = true;
+                  useUIStore.getState().closeModal();
+                  resolve(choice);
+                };
+                useUIStore.getState().openModal(
+                  createElement(DeadlockModal, { data: modalData, onChoice: finish }),
+                  false,
+                );
+              });
             }
             return "extend";
           },

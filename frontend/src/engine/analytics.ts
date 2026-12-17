@@ -181,9 +181,7 @@ export async function persistPracticeSession(
   const isDeal = engineState.status === 'deal';
   const outcome = isDeal
     ? 'deal'
-    : engineState.round >= engineState.maxRounds
-      ? 'deadlock'
-      : 'breakdown';
+    : engineState.backendOutcome ?? (/deadlock|stalled|round limit/i.test(engineState.endReason || '') ? 'deadlock' : 'breakdown');
 
   const satisfaction = Object.fromEntries(
     engineState.agents.map((agent) => {

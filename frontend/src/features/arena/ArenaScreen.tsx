@@ -1093,7 +1093,7 @@ export function ArenaScreen() {
                 <div className="metricline" style={{ marginTop: 0 }}>
                   <span>
                     Stalled {engineState.deadlock.stalled} rd
-                    {engineState.deadlock.stalled === 1 ? '' : 's'}, trigger at 3
+                    {engineState.deadlock.stalled === 1 ? '' : 's'}, trigger at {useConfigStore.getState().draft.deadlockN || 3}
                   </span>
                   <strong>{Math.round(deadlockRisk * 100)}%</strong>
                 </div>

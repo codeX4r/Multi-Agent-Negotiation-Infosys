@@ -268,7 +268,15 @@ export class NegotiationEngine {
       if (auto >= 1 && !S.deadlock.extended) {
         const choice = auto === 3
           ? 'extend'
-          : await this.ask('deadlock', { reason: 'limit', canExtend: true });
+          : await this.ask('deadlock', {
+            reason: 'limit',
+            canExtend: true,
+            stalled: S.deadlock.stalled,
+            risk: S.deadlock.risk,
+            round: this.effectiveLimit(),
+            maxRounds: this.effectiveLimit(),
+            deadlockN: config.deadlockN,
+          });
 
         if (choice === 'extend') {
           S.maxRounds += 2;
@@ -458,7 +466,11 @@ export class NegotiationEngine {
       : await this.ask('deadlock', {
           reason: 'stall',
           canExtend: !D.extended,
-          stalled: D.stalled
+          stalled: D.stalled,
+          risk: D.risk,
+          round: S.round,
+          maxRounds: this.effectiveLimit(),
+          deadlockN: config.deadlockN,
         });
 
     D.stalled = 0;

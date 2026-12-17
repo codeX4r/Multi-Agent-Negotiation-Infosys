@@ -212,7 +212,7 @@ export function OutcomeScreen() {
         <div className="grid g5" style={{ marginTop: 14 }}>
           <Card>
             <span className={`pill ${report.deal ? 'live' : 'bad'}`}>RESULT</span>
-            <div className="kpi">{report.deal ? 'Agreement' : 'Breakdown'}</div>
+            <div className="kpi">{report.deal ? 'Agreement' : (/deadlock|stalled|round limit/i.test(report.reason || '') ? 'Deadlock' : 'Breakdown')}</div>
             <p className="mini">{report.turns} turns, {report.events} events</p>
           </Card>
           <Card>
@@ -256,7 +256,7 @@ export function OutcomeScreen() {
                 </thead>
                 <tbody>
                   {scenario.issues.map((is: any) => {
-                    const bestAgent = findBestForIssue(is, report);
+                    const bestAgents = findBestAgentsForIssue(is, report);
                     return (
                       <tr key={is.id}>
                         <td>{is.label}</td>
@@ -264,8 +264,12 @@ export function OutcomeScreen() {
                           {fmtVal(is, report.terms?.[is.id] ?? 0)}
                         </td>
                         <td>
-                          {bestAgent ? (
-                            <span style={{ color: bestAgent.color }}>● {bestAgent.human ? 'You' : bestAgent.name}</span>
+                          {bestAgents.length > 0 ? (
+                            bestAgents.map((bestAgent: any, i: number) => (
+                              <span key={bestAgent.id} style={{ color: bestAgent.color }}>
+                                {i > 0 ? ' / ' : ''}● {bestAgent.human ? 'You' : bestAgent.name}
+                              </span>
+                            ))
                           ) : '—'}
                         </td>
                       </tr>
@@ -280,14 +284,16 @@ export function OutcomeScreen() {
 
           <Card>
             <h3>Objective satisfaction per agent</h3>
-            <p className="mini">Needle = score, dashed red = walk-away (BATNA)</p>
+            <p className="mini">{report.deal ? 'Needle = final score, dashed red = walk-away (BATNA)' : 'No deal: scores capped at walk-away (BATNA) · dashed red = walk-away'}</p>
             <div className="gauges" style={{ marginTop: 8 }}>
               {report.per.map((p: any) => (
                 <div key={p.id} className="gaugebox">
-                  <svg viewBox="0 0 160 96" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
+                  <svg viewBox="0 0 160 112" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
                   <div style={{ fontWeight: 800, color: p.color }}>{p.human ? 'You' : p.name}</div>
                   <div className="mini">
-                    {p.aboveBatna ? '✓ above walk-away' : 'below walk-away'}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
+                    {report.deal
+                      ? (p.aboveBatna ? '✓ above walk-away' : 'below walk-away')
+                      : `last offer ${Math.round(p.finalU * 100)}% (${p.aboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
                   </div>
                 </div>
               ))}
@@ -299,8 +305,8 @@ export function OutcomeScreen() {
           <Card>
             <h3>Concession timeline</h3>
             <p className="mini">
-              How much each party's own latest offer is worth to itself. Lines fall as they concede towards their walk-away (dashed).
-              The dot at the end is the final deal value; purple markers are events.
+              How much each party's own latest offer is worth to itself across offer turns. Lines fall as they concede towards their walk-away (dashed).{' '}
+              {report.deal ? 'The dot at the end is the final deal value' : "The dot marks each party's last offer"}; purple markers are events.
             </p>
             <svg id="outchart" ref={chartRef} viewBox="0 0 520 220" style={{ width: '100%', marginTop: 8 }} />
             <div className="legend">
@@ -321,7 +327,7 @@ export function OutcomeScreen() {
                   <span style={{ color: p.color }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
                   <strong>{Math.round(p.moved * 100)} pts moved</strong>
                 </div>
-                <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 160)}%`, background: p.color }}></span></div>
+                <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 100)}%`, background: p.color }}></span></div>
               </div>
             ))}
 
@@ -329,7 +335,7 @@ export function OutcomeScreen() {
             {report.turning.slice(0, 5).map((t: any, idx: number) => (
               <div key={idx} className="habit">
                 <span>{t.event ? '⚡' : t.d >= 0 ? '📈' : '📉'}</span>
-                <span><b>R{t.round}, {t.who}</b> {t.text?.slice(0, 110)}</span>
+                <span><b>R{t.round}, {t.who}</b> {truncateWords(t.text, 110)}</span>
               </div>
             ))}
 
@@ -404,7 +410,7 @@ interface Report {
 }
 
 function generateReport(analytics: import('@/features/arena/backend-simulation-api').BackendAnalytics | null): Report | null {
-  const sessionStore = require('@/stores/session-store').useSessionStore.getState();
+  const sessionStore = useSessionStore.getState();
   const engineState = sessionStore.engineState;
   if (!engineState) return null;
 
@@ -521,21 +527,29 @@ function generateReport(analytics: import('@/features/arena/backend-simulation-a
   };
 }
 
-function findBestForIssue(issue: any, report: Report) {
-  let best: any = null;
+function findBestAgentsForIssue(issue: any, report: Report) {
+  let best: any[] = [];
   let bestScore = 0.05;
-  let bestWeight = -1;
   report.per.forEach((a: any) => {
     const w = a.w?.[issue.id] || 0;
     if (w <= 0) return;
     const vIssue = calculateVIssue(a, issue.id, report.terms?.[issue.id] ?? 0);
-    if (vIssue > bestScore + 1e-6 || (Math.abs(vIssue - bestScore) <= 1e-6 && vIssue > 0.05 && w > bestWeight)) {
+    if (vIssue > bestScore + 1e-6) {
       bestScore = vIssue;
-      bestWeight = w;
-      best = a;
+      best = [a];
+    } else if (Math.abs(vIssue - bestScore) <= 1e-6 && vIssue > 0.05) {
+      best.push(a);
     }
   });
   return best;
+}
+
+function truncateWords(text: string | undefined, maxLen: number): string {
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const sliced = text.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced).trimEnd()}…`;
 }
 
 function calculateVIssue(agent: any, issueId: string, val: number) {
@@ -577,7 +591,7 @@ function createGauge(val: number, color: string, batna: number): string {
     <line x1="${xm}" y1="${ym}" x2="${xm2}" y2="${ym2}" stroke="#f08b91" stroke-width="2.5" stroke-dasharray="3 2"/>
     <line x1="80" y1="82" x2="${x}" y2="${y}" stroke="#eef3ff" stroke-width="3" stroke-linecap="round"/>
     <circle cx="80" cy="82" r="6" fill="#eef3ff"/>
-    <text x="80" y="66" text-anchor="middle" fill="#eef3ff" font-size="17" font-weight="800">${Math.round(val * 100)}%</text>
+    <text x="80" y="105" text-anchor="middle" fill="#eef3ff" font-size="16" font-weight="800">${Math.round(val * 100)}%</text>
   `;
 }
 
@@ -681,7 +695,3 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
   svg.innerHTML = parts.join('');
 }
 
-function exportReport() {
-  // Export functionality - simplified
-  alert('Export functionality to be implemented');
-}
