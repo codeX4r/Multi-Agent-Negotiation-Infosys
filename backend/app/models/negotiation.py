@@ -45,6 +45,7 @@ class NegotiationIssue(BaseModel):
     max: FiniteFloat
     step: FiniteFloat = Field(gt=0)
     derived: bool = False
+    unit: str | None = None
 
     @model_validator(mode="after")
     def validate_range(self):
@@ -72,7 +73,9 @@ class NegotiationParty(BaseModel):
 class NegotiationConfig(BaseModel):
     parties: list[NegotiationParty] = Field(min_length=2, max_length=5)
     issues: list[NegotiationIssue] = Field(min_length=1)
+    currency: Literal["INR"] = "INR"
     opener_id: str = Field(min_length=1)
+    opening_offer: dict[str, FiniteFloat] | None = None
     rounds_limit: int = Field(ge=1, le=100)
     deadlock_after_stalled_rounds: int = Field(ge=1, le=100)
     constraint: SumConstraint | None = None
@@ -144,4 +147,26 @@ class NegotiationConfig(BaseModel):
                     )
                     if not isclose(total, self.constraint.total, abs_tol=1e-8):
                         raise ValueError("party targets and walk_away must satisfy the sum constraint")
+
+        if self.opening_offer is not None:
+            opening_values = self.opening_offer
+            expected_fields = {
+                IssueTermField[issue_id] for issue_id in issue_ids
+            }
+            if set(opening_values) != expected_fields:
+                raise ValueError("opening_offer must define every issue for the configured scenario")
+            for issue_id, issue in issues_by_id.items():
+                value = opening_values[IssueTermField[issue_id]]
+                units = (value - issue.min) / issue.step
+                if not issue.min <= value <= issue.max:
+                    raise ValueError(f"opening_offer {issue_id} must stay inside its range")
+                if not isclose(units, round(units), abs_tol=1e-8):
+                    raise ValueError(f"opening_offer {issue_id} must align with its step")
+            if self.constraint is not None:
+                total = opening_values[IssueTermField[self.constraint.derived]] + sum(
+                    opening_values[IssueTermField[issue_id]]
+                    for issue_id in self.constraint.of
+                )
+                if not isclose(total, self.constraint.total, abs_tol=1e-8):
+                    raise ValueError("opening_offer must satisfy the sum constraint")
         return self

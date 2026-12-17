@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnalyticsSummaryCard } from '@/features/arena/AnalyticsSummaryCard';
 import {
   ArrowLeft, ArrowRight, CheckCircle, XCircle,
-  TrendingUp, Download, RotateCcw, BarChart2, Plus
+  TrendingUp, Download, RotateCcw, BarChart2, Plus,
+  FileText, FileJson, Table, ChevronDown, Loader2
 } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -12,11 +13,20 @@ import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { getScenario, PERSONALITIES, CLIMATES, BACKDROPS, AUTONOMY, SEAT_COLORS, fmtVal } from '@/engine/scenarios';
+import { computeFrontendAnalytics } from '@/engine/analytics';
 import type { Agent, Scenario, SimulationState } from '@/engine/types';
+import {
+  buildExportData,
+  downloadJsonExport,
+  downloadCsvExport,
+  downloadPdfExport,
+  type ExportOptions,
+  type ExportFormat,
+} from '@/lib/export';
 
 export function OutcomeScreen() {
   const { setScreen, go } = useUIStore();
-  const { engineState, transcript, backendAnalytics } = useSessionStore();
+  const { engineState, transcript, backendAnalytics, tokenUsage } = useSessionStore();
   const { draft, buildEngineConfig, getResolvedScenario } = useConfigStore();
 
   const scenario = engineState ? getResolvedScenario(engineState.scenario) : null;
@@ -30,8 +40,13 @@ export function OutcomeScreen() {
 
   const prac = config?.mode === 'practice';
 
+  // Use backend analytics when available, or compute identical ZOPA & Pareto analytics locally (Practice / custom scenarios)
+  const effectiveAnalytics = engineState && scenario
+    ? (backendAnalytics ?? computeFrontendAnalytics(engineState, scenario))
+    : null;
+
   // Generate report from session data
-  const report = generateReport();
+  const report = generateReport(effectiveAnalytics);
 
   const chartRef = useRef<SVGSVGElement>(null);
 
@@ -49,9 +64,56 @@ export function OutcomeScreen() {
     useUIStore.getState().setScreen('replay');
   };
 
-  const handleExport = () => {
-    // Export functionality
-    exportReport();
+  // Export state
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportLoading, setExportLoading] = useState<ExportFormat | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleExport = (format: ExportFormat) => {
+    setExportOpen(false);
+    setExportLoading(format);
+    setExportError(null);
+
+    if (!engineState || !scenario || !config) {
+      setExportError('No negotiation data available for export');
+      setExportLoading(null);
+      return;
+    }
+
+    try {
+      // Build export data
+      const exportData = buildExportData(
+        engineState,
+        scenario,
+        config,
+        effectiveAnalytics,
+        tokenUsage
+      );
+
+      const options: ExportOptions = {
+        format,
+        includeTranscript: true,
+        includeOffers: true,
+        includeAnalytics: true,
+        includeTokenUsage: true,
+      };
+
+      switch (format) {
+        case 'pdf':
+          downloadPdfExport(exportData, options);
+          break;
+        case 'json':
+          downloadJsonExport(exportData, options);
+          break;
+        case 'csv':
+          downloadCsvExport(exportData);
+          break;
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExportLoading(null);
+    }
   };
 
   if (!engineState || !scenario || !report) {
@@ -65,7 +127,7 @@ export function OutcomeScreen() {
   return (
     <section id="outcome" className="screen active">
       <div id="outcomebody">
-        <div className={`banner ${report.deal ? 'ok' : 'bad'}`}>
+        <div className={`banner ${report.deal ? 'ok' : 'bad'} ${exportOpen ? 'dropdown-open' : ''}`}>
           <div>
             <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
               Session completed, {scenario.name}
@@ -79,19 +141,78 @@ export function OutcomeScreen() {
             <Button className="primary" onClick={handleOpenReplay}>
               <RotateCcw size={16} /> Open Replay Lab
             </Button>
-            <Button onClick={handleExport}>
-              <Download size={16} /> Export
-            </Button>
+
+            {/* Export Dropdown */}
+            <div className="dropdown">
+              <Button
+                onClick={() => setExportOpen(!exportOpen)}
+                disabled={exportLoading !== null}
+              >
+                <Download size={16} />
+                {exportLoading ? (
+                  <Loader2 size={16} className="spin" />
+                ) : (
+                  <>
+                    Export
+                    <ChevronDown size={12} style={{ marginLeft: 4 }} />
+                  </>
+                )}
+              </Button>
+
+              {exportOpen && (
+                <div className="dropdown-menu" role="menu">
+                  <div className="dropdown-header">
+                    <FileText size={14} /> Export Report
+                  </div>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('pdf')}
+                    disabled={exportLoading !== null}
+                  >
+                    <FileText size={14} />
+                    <span>Download PDF Report</span>
+                    <span className="dropdown-desc">Professional formatted report</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('json')}
+                    disabled={exportLoading !== null}
+                  >
+                    <FileJson size={14} />
+                    <span>Download JSON Data</span>
+                    <span className="dropdown-desc">Complete structured data</span>
+                  </button>
+                  <button
+                    className="dropdown-item"
+                    role="menuitem"
+                    onClick={() => handleExport('csv')}
+                    disabled={exportLoading !== null}
+                  >
+                    <Table size={14} />
+                    <span>Download CSV Transcript</span>
+                    <span className="dropdown-desc">Spreadsheet-compatible</span>
+                  </button>
+                  {exportError && (
+                    <div className="dropdown-error" role="alert">
+                      {exportError}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <Button className="ghost" onClick={handleNewSession}>
               <Plus size={16} /> New session
             </Button>
           </div>
         </div>
 
-        <div className="grid g4" style={{ marginTop: 14 }}>
+        <div className="grid g5" style={{ marginTop: 14 }}>
           <Card>
             <span className={`pill ${report.deal ? 'live' : 'bad'}`}>RESULT</span>
-            <div className="kpi">{report.deal ? 'Agreement' : 'Breakdown'}</div>
+            <div className="kpi">{report.deal ? 'Agreement' : (/deadlock|stalled|round limit/i.test(report.reason || '') ? 'Deadlock' : 'Breakdown')}</div>
             <p className="mini">{report.turns} turns, {report.events} events</p>
           </Card>
           <Card>
@@ -109,6 +230,20 @@ export function OutcomeScreen() {
             <div className="kpi">{report.fairness}</div>
             <p className="mini">{report.fairnessGap} pt gap best to worst</p>
           </Card>
+          {report.pareto && (
+            <Card>
+              <span className={`pill ${report.pareto.is_pareto_optimal ? 'live' : 'warn'}`}>
+                {report.pareto.is_pareto_optimal ? 'PARETO OPTIMAL' : 'SUBOPTIMAL'}
+              </span>
+              <div className="kpi">{(report.pareto.efficiency_score * 100).toFixed(0)}%</div>
+              <p className="mini">
+                Joint: {report.pareto.agreement_joint_utility.toFixed(2)} / {report.pareto.best_feasible_joint_utility.toFixed(2)}
+                {report.pareto.value_left_on_table > 0 && (
+                  <span style={{ color: 'var(--amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
+                )}
+              </p>
+            </Card>
+          )}
         </div>
 
         <div className="grid g2" style={{ marginTop: 14 }}>
@@ -121,7 +256,7 @@ export function OutcomeScreen() {
                 </thead>
                 <tbody>
                   {scenario.issues.map((is: any) => {
-                    const bestAgent = findBestForIssue(is, report);
+                    const bestAgents = findBestAgentsForIssue(is, report);
                     return (
                       <tr key={is.id}>
                         <td>{is.label}</td>
@@ -129,8 +264,12 @@ export function OutcomeScreen() {
                           {fmtVal(is, report.terms?.[is.id] ?? 0)}
                         </td>
                         <td>
-                          {bestAgent ? (
-                            <span style={{ color: bestAgent.color }}>● {bestAgent.human ? 'You' : bestAgent.name}</span>
+                          {bestAgents.length > 0 ? (
+                            bestAgents.map((bestAgent: any, i: number) => (
+                              <span key={bestAgent.id} style={{ color: bestAgent.color }}>
+                                {i > 0 ? ' / ' : ''}● {bestAgent.human ? 'You' : bestAgent.name}
+                              </span>
+                            ))
                           ) : '—'}
                         </td>
                       </tr>
@@ -145,14 +284,16 @@ export function OutcomeScreen() {
 
           <Card>
             <h3>Objective satisfaction per agent</h3>
-            <p className="mini">Needle = score, dashed red = walk-away (BATNA)</p>
+            <p className="mini">{report.deal ? 'Needle = final score, dashed red = walk-away (BATNA)' : 'No deal: scores capped at walk-away (BATNA) · dashed red = walk-away'}</p>
             <div className="gauges" style={{ marginTop: 8 }}>
               {report.per.map((p: any) => (
                 <div key={p.id} className="gaugebox">
-                  <svg viewBox="0 0 160 96" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
+                  <svg viewBox="0 0 160 112" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
                   <div style={{ fontWeight: 800, color: p.color }}>{p.human ? 'You' : p.name}</div>
                   <div className="mini">
-                    {p.aboveBatna ? '✓ above walk-away' : 'below walk-away'}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
+                    {report.deal
+                      ? (p.aboveBatna ? '✓ above walk-away' : 'below walk-away')
+                      : `last offer ${Math.round(p.finalU * 100)}% (${p.aboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
                   </div>
                 </div>
               ))}
@@ -164,8 +305,8 @@ export function OutcomeScreen() {
           <Card>
             <h3>Concession timeline</h3>
             <p className="mini">
-              How much each party's own latest offer is worth to itself. Lines fall as they concede towards their walk-away (dashed).
-              The dot at the end is the final deal value; purple markers are events.
+              How much each party's own latest offer is worth to itself across offer turns. Lines fall as they concede towards their walk-away (dashed).{' '}
+              {report.deal ? 'The dot at the end is the final deal value' : "The dot marks each party's last offer"}; purple markers are events.
             </p>
             <svg id="outchart" ref={chartRef} viewBox="0 0 520 220" style={{ width: '100%', marginTop: 8 }} />
             <div className="legend">
@@ -186,7 +327,7 @@ export function OutcomeScreen() {
                   <span style={{ color: p.color }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
                   <strong>{Math.round(p.moved * 100)} pts moved</strong>
                 </div>
-                <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 160)}%`, background: p.color }}></span></div>
+                <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 100)}%`, background: p.color }}></span></div>
               </div>
             ))}
 
@@ -194,7 +335,7 @@ export function OutcomeScreen() {
             {report.turning.slice(0, 5).map((t: any, idx: number) => (
               <div key={idx} className="habit">
                 <span>{t.event ? '⚡' : t.d >= 0 ? '📈' : '📉'}</span>
-                <span><b>R{t.round}, {t.who}</b> {t.text?.slice(0, 110)}</span>
+                <span><b>R{t.round}, {t.who}</b> {truncateWords(t.text, 110)}</span>
               </div>
             ))}
 
@@ -212,11 +353,26 @@ export function OutcomeScreen() {
           </Card>
         </div>
       </div>
-      {backendAnalytics && (
+      {effectiveAnalytics && (
           <div style={{ marginTop: 14 }}>
-            <AnalyticsSummaryCard analytics={backendAnalytics} />
+            <AnalyticsSummaryCard
+              analytics={effectiveAnalytics}
+              tokenUsage={tokenUsage}
+              issueLabels={Object.fromEntries(scenario.issues.map((is: any) => [is.id, is.label]))}
+            />
           </div>
         )}
+      {tokenUsage && !effectiveAnalytics && (
+        <Card className="mt-14">
+          <div className="metricline">
+            <span>LLM Tokens</span>
+            <strong>
+              {tokenUsage.input.toLocaleString()} in / {tokenUsage.output.toLocaleString()} out
+              {' '}({(tokenUsage.input + tokenUsage.output).toLocaleString()} total)
+            </strong>
+          </div>
+        </Card>
+      )}
     </section>
   );
 }
@@ -242,10 +398,19 @@ interface Report {
   risk: number[];
   fairness: string;
   fairnessGap: number;
+  // Pareto efficiency
+  pareto?: {
+    is_pareto_optimal: boolean;
+    efficiency_score: number;
+    agreement_joint_utility: number;
+    best_feasible_joint_utility: number;
+    value_left_on_table: number;
+    party_utilities: Record<string, number>;
+  };
 }
 
-function generateReport(): Report | null {
-  const sessionStore = require('@/stores/session-store').useSessionStore.getState();
+function generateReport(analytics: import('@/features/arena/backend-simulation-api').BackendAnalytics | null): Report | null {
+  const sessionStore = useSessionStore.getState();
   const engineState = sessionStore.engineState;
   if (!engineState) return null;
 
@@ -260,6 +425,7 @@ function generateReport(): Report | null {
     const firstU = offs.length ? calculateUtility(a, offs[0].x, scenario) : null;
     const lastU = offs.length ? calculateUtility(a, offs[offs.length - 1].x, scenario) : null;
     const finalU = engineState.table ? calculateUtility(a, engineState.table.x, scenario) : 0;
+    const endU = lastU != null ? (deal ? Math.min(lastU, finalU) : lastU) : null;
     const firstGive = offs.findIndex((f: any, i: number) =>
       i > 0 && calculateUtility(a, f.x, scenario) < calculateUtility(a, offs[i - 1].x, scenario) - 0.005
     );
@@ -277,7 +443,7 @@ function generateReport(): Report | null {
       batna: a.batnaU,
       firstU,
       lastU,
-      moved: firstU != null ? Math.max(0, firstU - lastU!) : 0,
+      moved: firstU != null && endU != null ? Math.max(0, firstU - endU) : 0,
       offers: offs.length,
       firstGiveTurn: firstGive > 0 ? offs[firstGive].turn : null,
       aboveBatna: finalU >= a.batnaU,
@@ -337,6 +503,9 @@ function generateReport(): Report | null {
   const fairnessGap = per.length ? Math.max(...per.map((p: any) => p.sat)) - Math.min(...per.map((p: any) => p.sat)) : 0;
   const fairness = fairnessGap <= 15 ? 'Balanced' : fairnessGap <= 30 ? 'Uneven' : 'Lopsided';
 
+  // Pareto Efficiency (synced with backend/local analytics)
+  const pareto: Report['pareto'] = deal && analytics?.pareto ? analytics.pareto : undefined;
+
   return {
     deal,
     reason: engineState.endReason,
@@ -354,19 +523,33 @@ function generateReport(): Report | null {
     risk: engineState.deadlock.riskHist,
     fairness,
     fairnessGap,
+    pareto,
   };
 }
 
-function findBestForIssue(issue: any, report: Report) {
-  let best: any = null, bestVal = -1;
+function findBestAgentsForIssue(issue: any, report: Report) {
+  let best: any[] = [];
+  let bestScore = 0.05;
   report.per.forEach((a: any) => {
     const w = a.w?.[issue.id] || 0;
-    if (!w) return;
-    const vIssue = calculateVIssue(a, issue.id, report.terms?.[issue.id] || 0);
-    const val = w * vIssue;
-    if (val > bestVal) { bestVal = val; best = a; }
+    if (w <= 0) return;
+    const vIssue = calculateVIssue(a, issue.id, report.terms?.[issue.id] ?? 0);
+    if (vIssue > bestScore + 1e-6) {
+      bestScore = vIssue;
+      best = [a];
+    } else if (Math.abs(vIssue - bestScore) <= 1e-6 && vIssue > 0.05) {
+      best.push(a);
+    }
   });
   return best;
+}
+
+function truncateWords(text: string | undefined, maxLen: number): string {
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const sliced = text.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced).trimEnd()}…`;
 }
 
 function calculateVIssue(agent: any, issueId: string, val: number) {
@@ -408,7 +591,7 @@ function createGauge(val: number, color: string, batna: number): string {
     <line x1="${xm}" y1="${ym}" x2="${xm2}" y2="${ym2}" stroke="#f08b91" stroke-width="2.5" stroke-dasharray="3 2"/>
     <line x1="80" y1="82" x2="${x}" y2="${y}" stroke="#eef3ff" stroke-width="3" stroke-linecap="round"/>
     <circle cx="80" cy="82" r="6" fill="#eef3ff"/>
-    <text x="80" y="66" text-anchor="middle" fill="#eef3ff" font-size="17" font-weight="800">${Math.round(val * 100)}%</text>
+    <text x="80" y="105" text-anchor="middle" fill="#eef3ff" font-size="16" font-weight="800">${Math.round(val * 100)}%</text>
   `;
 }
 
@@ -423,8 +606,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  const history = engineState.uHist || [];
+  const scenario = useConfigStore.getState().getResolvedScenario(engineState.scenario);
+  const offers = engineState.offers || [];
   const agents = engineState.agents || [];
+  const isDeal = engineState.status === 'deal' && engineState.table != null;
   const parts: string[] = [];
 
   // Horizontal grid & Y labels
@@ -436,7 +621,7 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     );
   });
 
-  if (history.length === 0) {
+  if (offers.length === 0 || !scenario) {
     parts.push(
       `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="#8ea0c2" font-size="12">No offer history recorded</text>`
     );
@@ -444,13 +629,14 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     return;
   }
 
-  const maxIdx = Math.max(1, history.length - 1);
-  const xAt = (idx: number) => padL + (history.length === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
+  const totalSteps = offers.length + (isDeal ? 1 : 0);
+  const maxIdx = Math.max(1, totalSteps - 1);
+  const xAt = (idx: number) => padL + (totalSteps === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
   const yAt = (u: number) => padT + plotH * (1 - Math.max(0, Math.min(1, u)));
 
   // Event markers
   (engineState.events || []).forEach((ev: any) => {
-    const idx = history.findIndex((pt: any) => pt.round >= ev.round);
+    const idx = offers.findIndex((o: any) => o.round >= ev.round);
     if (idx >= 0) {
       const ex = xAt(idx);
       parts.push(
@@ -459,35 +645,48 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     }
   });
 
-  // BATNA dashed lines + agent utility trajectories
+  // BATNA dashed lines + each party's own offer concession curve
   agents.forEach((agent: any) => {
     const by = yAt(agent.batnaU ?? 0.25);
     parts.push(
       `<line x1="${padL}" y1="${by.toFixed(1)}" x2="${w - padR}" y2="${by.toFixed(1)}" stroke="${agent.color}" stroke-opacity="0.3" stroke-width="1" stroke-dasharray="4 3" />`
     );
 
-    const pts = history.map((pt: any, idx: number) => {
-      const val = pt.u?.[agent.id] ?? 0;
-      return `${xAt(idx).toFixed(1)},${yAt(val).toFixed(1)}`;
+    const pts: { x: number; y: number }[] = [];
+    offers.forEach((off: any, idx: number) => {
+      if (off.by === agent.id) {
+        pts.push({
+          x: xAt(idx),
+          y: yAt(calculateUtility(agent, off.x, scenario)),
+        });
+      }
     });
 
+    if (isDeal && engineState.table) {
+      pts.push({
+        x: xAt(offers.length),
+        y: yAt(calculateUtility(agent, engineState.table.x, scenario)),
+      });
+    }
+
     if (pts.length > 1) {
+      const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
       parts.push(
-        `<polyline fill="none" stroke="${agent.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(' ')}" />`
+        `<polyline fill="none" stroke="${agent.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${poly}" />`
       );
     }
 
-    const lastVal = history[history.length - 1]?.u?.[agent.id] ?? 0;
-    const lx = xAt(history.length - 1);
-    const ly = yAt(lastVal);
-    parts.push(
-      `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="4" fill="${agent.color}" stroke="#0b1220" stroke-width="1.5" />`
-    );
+    if (pts.length > 0) {
+      const last = pts[pts.length - 1];
+      parts.push(
+        `<circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4" fill="${agent.color}" stroke="#0b1220" stroke-width="1.5" />`
+      );
+    }
   });
 
   // X-axis round labels
-  const firstRound = history[0]?.round ?? 1;
-  const lastRound = history[history.length - 1]?.round ?? firstRound;
+  const firstRound = offers[0]?.round ?? 1;
+  const lastRound = offers[offers.length - 1]?.round ?? firstRound;
   parts.push(
     `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">R${firstRound}</text>`,
     `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">R${lastRound}</text>`
@@ -496,7 +695,3 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
   svg.innerHTML = parts.join('');
 }
 
-function exportReport() {
-  // Export functionality - simplified
-  alert('Export functionality to be implemented');
-}

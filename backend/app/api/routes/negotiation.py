@@ -1,9 +1,21 @@
 """Negotiation endpoints."""
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from app.schemas.negotiation import RunRequest, NegotiationResponse, WordingRequest, WordingResponse
+from app.schemas.negotiation import (
+    AnalyzeRequest,
+    RunRequest,
+    StepRequest,
+    StepResponse,
+    NegotiationResponse,
+    WordingRequest,
+    WordingResponse,
+)
 from app.services.negotiation_service import run_negotiation
+from app.engine.orchestrator import (
+    LLMProviderUnavailableError,
+    run_negotiation_step,
+)
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
 from app.database import get_database
@@ -22,6 +34,41 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_save_negotiation_session, result, req)
 
     return result
+
+
+@router.post("/analyze")
+async def analyze_negotiation(req: AnalyzeRequest):
+    """Compute ZOPA and Pareto analytics for any configured session (including Practice mode)."""
+    from app.engine.analytics import analyze_zopa, pareto_efficiency
+    from app.engine.orchestrator import _party_to_profile
+
+    agent_list = [_party_to_profile(party, req.config.issues) for party in req.config.parties]
+    zopa_report = analyze_zopa(agent_list, req.config.issues)
+    pareto_report = None
+    if req.final_terms is not None:
+        agreement = Terms(**req.final_terms)
+        pareto_report = pareto_efficiency(agent_list, agreement, req.config.issues)
+    return {
+        "zopa": zopa_report,
+        "pareto": pareto_report,
+    }
+
+
+@router.post("/step", response_model=StepResponse)
+async def negotiate_step(req: StepRequest):
+    """Run one LLM-backed turn for the specified configured party."""
+    try:
+        table = Terms(**req.table) if req.table is not None else None
+        return run_negotiation_step(
+            scenario=req.scenario,
+            config=req.config,
+            current_round=req.current_round,
+            table=table,
+            transcript_so_far=req.transcript_so_far,
+            acting_party_id=req.acting_party_id,
+        )
+    except LLMProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):
@@ -128,12 +175,16 @@ async def get_wording(req: WordingRequest):
         approved_terms=approved_terms,
     )
 
+    from app.schemas.negotiation import TokenUsage
+
     if wording_result is not None:
+        tu = wording_result.get("token_usage")
         return WordingResponse(
             message=wording_result["message"],
             source=wording_result["source"],
             provider=wording_result.get("provider"),
             model=wording_result.get("model"),
+            token_usage=TokenUsage(**tu) if isinstance(tu, dict) else None,
         )
 
     return WordingResponse(
@@ -141,4 +192,5 @@ async def get_wording(req: WordingRequest):
         source="fallback",
         provider=None,
         model=None,
+        token_usage=None,
     )

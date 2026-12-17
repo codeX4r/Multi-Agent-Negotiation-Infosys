@@ -5,7 +5,7 @@ import pytest
 
 from llm_wording_engine import WordingEngine, WordingRequest, Turn
 from llm_wording_engine.engine import parse_json
-from llm_wording_engine.llm_client import LLMError, ScriptedClient, make_client
+from llm_wording_engine.llm_client import LLMError, LLMResponse, ScriptedClient, make_client
 from llm_wording_engine.prompts import system_prompt, user_prompt
 from llm_wording_engine.safety import check_offer, fallback_offer, utility
 from llm_wording_engine.sample_scenarios import SCENARIOS, agents_for
@@ -25,12 +25,19 @@ def reply(**kw):
     d = {"reasoning": "test reasoning", "decision": "counter", "message": "Here is our counter.",
          "offer": {"price": 1000000, "delivery": 20, "warranty": 18}, "tone": "warm"}
     d.update(kw)
+    return LLMResponse(text=json.dumps(d))
+
+def reply_str(**kw):
+    """Helper that returns a string (for string concatenation tests)."""
+    d = {"reasoning": "test reasoning", "decision": "counter", "message": "Here is our counter.",
+         "offer": {"price": 1000000, "delivery": 20, "warranty": 18}, "tone": "warm"}
+    d.update(kw)
     return json.dumps(d)
 
 
 # ---------------------------------------------------------------- parsing
 @pytest.mark.parametrize("text", [
-    reply(), "```json\n" + reply() + "\n```", "Sure! Here you go:\n" + reply() + "\nHope that helps.",
+    reply_str(), "```json\n" + reply_str() + "\n```", "Sure! Here you go:\n" + reply_str() + "\nHope that helps.",
 ])
 def test_parse_json_handles_fences_and_prose(text):
     assert parse_json(text)["decision"] == "counter"
@@ -57,6 +64,10 @@ def test_decision_hint_is_passed_to_model_and_enforced():
     assert "already decided" in client.calls[0][1]
     assert res.decision == "counter"
     assert any("evaluator" in n for n in res.guardrail_notes)
+    # Verify token usage is captured (ScriptedClient returns 0 tokens by default)
+    assert res.token_usage is not None
+    assert res.token_usage.input_tokens == 0
+    assert res.token_usage.output_tokens == 0
 
 
 # ---------------------------------------------------------------- engine with a model reply
@@ -65,6 +76,24 @@ def test_valid_model_counter_passes_through():
     assert res.source == "llm" and res.decision == "counter"
     assert res.offer == {"price": 1000000, "delivery": 20, "warranty": 18}
     assert res.guardrail_notes == []
+
+
+def test_token_usage_is_tracked_from_llm_response():
+    """Test that token usage from LLM responses is properly captured in WordingResult."""
+    # Create a mock LLM response with token usage
+    response_with_tokens = LLMResponse(
+        text=json.dumps({"reasoning": "test", "decision": "counter", "message": "test",
+                         "offer": {"price": 1000000, "delivery": 20, "warranty": 18}, "tone": "warm"}),
+        input_tokens=150,
+        output_tokens=75
+    )
+    client = ScriptedClient([response_with_tokens])
+    res = WordingEngine(client=client).reason(buyer_req())
+
+    assert res.token_usage is not None
+    assert res.token_usage.input_tokens == 150
+    assert res.token_usage.output_tokens == 75
+    assert res.token_usage.total_tokens == 225
 
 
 def test_offer_beyond_own_limit_is_pulled_back():

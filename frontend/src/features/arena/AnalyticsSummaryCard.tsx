@@ -5,9 +5,11 @@ import type { BackendAnalytics } from "./backend-simulation-api";
 
 interface AnalyticsSummaryCardProps {
   analytics?: BackendAnalytics | null;
+  tokenUsage?: { input: number; output: number } | null;
+  issueLabels?: Record<string, string>;
 }
 
-export function AnalyticsSummaryCard({ analytics }: AnalyticsSummaryCardProps) {
+export function AnalyticsSummaryCard({ analytics, tokenUsage, issueLabels }: AnalyticsSummaryCardProps) {
   if (!analytics) return null;
 
   const { zopa, pareto } = analytics;
@@ -29,7 +31,7 @@ export function AnalyticsSummaryCard({ analytics }: AnalyticsSummaryCardProps) {
       <div className="backend-satisfaction-list">
         {issueEntries.map((item) => (
           <div className="metricline" key={item.issue_id}>
-            <span>{item.issue_id}</span>
+            <span>{issueLabels?.[item.issue_id] ?? item.issue_id}</span>
             <strong>
               {item.has_zopa
                 ? `${item.low} – ${item.high} (${(item.overlap_ratio * 100).toFixed(0)}% overlap)`
@@ -61,6 +63,18 @@ export function AnalyticsSummaryCard({ analytics }: AnalyticsSummaryCardProps) {
               <strong>{pareto.value_left_on_table.toFixed(2)}</strong>
             </div>
           )}
+        </div>
+      )}
+
+      {tokenUsage && (
+        <div className="backend-satisfaction-list" style={{ marginTop: "0.75rem" }}>
+          <div className="metricline">
+            <span>LLM Tokens</span>
+            <strong>
+              {tokenUsage.input.toLocaleString()} in / {tokenUsage.output.toLocaleString()} out
+              {" "} ({Math.round((tokenUsage.input + tokenUsage.output) / 1000)}K total)
+            </strong>
+          </div>
         </div>
       )}
     </Card>

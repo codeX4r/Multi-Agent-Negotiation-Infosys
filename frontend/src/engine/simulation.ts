@@ -180,6 +180,7 @@ export interface SessionDraft {
   roles: string[];
   autonomy: 0 | 1 | 2 | 3;
   tab?: string;
+  openingOffer?: Record<string, number> | null;
   roleOverrides?: Record<string, Partial<Role>>;
   customScenario?: Scenario;
 }
@@ -210,6 +211,7 @@ export function buildEngineConfig(draft: SessionDraft): EngineConfig {
   return {
     scenario: draft.scenarioId,
     mode: draft.mode,
+    ...(draft.openingOffer ? { openingOffer: { ...draft.openingOffer } } : {}),
     rounds: draft.rounds,
     climate: draft.climate,
     eventFreq: draft.eventFreq,

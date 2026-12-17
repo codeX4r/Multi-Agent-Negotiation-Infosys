@@ -51,7 +51,7 @@ def build_frontend_config(
 ) -> NegotiationConfig:
     if scenario == "vendor":
         issues = [
-            {"id": "price", "min": 900000, "max": 1300000, "step": 10000},
+            {"id": "price", "min": 900000, "max": 1300000, "step": 10000, "unit": "INR"},
             {"id": "delivery", "min": 10, "max": 45, "step": 1},
             {"id": "warranty", "min": 6, "max": 36, "step": 6},
             {"id": "payment", "min": 0, "max": 60, "step": 15},
@@ -83,8 +83,8 @@ def build_frontend_config(
         responder_id = "buyer"
     elif scenario == "job":
         issues = [
-            {"id": "salary", "min": 12, "max": 24, "step": 0.5},
-            {"id": "bonus", "min": 0, "max": 3, "step": 0.25},
+            {"id": "salary", "min": 12, "max": 24, "step": 0.5, "unit": "INR lakh/year"},
+            {"id": "bonus", "min": 0, "max": 3, "step": 0.25, "unit": "INR lakh"},
             {"id": "start", "min": 2, "max": 12, "step": 1},
             {"id": "remote", "min": 0, "max": 5, "step": 1},
         ]
@@ -115,9 +115,9 @@ def build_frontend_config(
         responder_id = "candidate"
     elif scenario == "budget":
         issues = [
-            {"id": "eng", "min": 8, "max": 34, "step": 1},
-            {"id": "mkt", "min": 6, "max": 30, "step": 1},
-            {"id": "ops", "min": 5, "max": 28, "step": 1, "derived": True},
+            {"id": "eng", "min": 8, "max": 34, "step": 1, "unit": "INR lakh"},
+            {"id": "mkt", "min": 6, "max": 30, "step": 1, "unit": "INR lakh"},
+            {"id": "ops", "min": 5, "max": 28, "step": 1, "derived": True, "unit": "INR lakh"},
             {"id": "timeline", "min": 3, "max": 9, "step": 1},
         ]
         parties = [
