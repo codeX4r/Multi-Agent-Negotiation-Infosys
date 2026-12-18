@@ -123,3 +123,45 @@ def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
     assert result["analytics"]["deadlock"]["detected"] is True
     actions = [i["action"] for i in result["analytics"]["deadlock"]["interventions"]]
     assert "mediate" in actions and "declare_deadlock" in actions
+
+
+def test_step_validation_accepts_mediator_compromise_offer_on_table():
+    from app.engine.orchestrator import _validate_step_offer_matches_transcript
+    from app.models import Terms
+
+    mediator_terms = {
+        "price": 1075000,
+        "delivery_days": 28,
+        "warranty_months": 12,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 1,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "open",
+            "message": "Opening offer",
+            "offer": {
+                "price": 950000,
+                "delivery_days": 15,
+                "warranty_months": 24,
+                "payment_days": 60,
+            },
+        },
+        {
+            "round": 3,
+            "speaker": "Moderator",
+            "speaker_id": "orchestrator",
+            "decision": "counter",
+            "message": "Mediator: split-the-difference proposal.",
+            "offer": mediator_terms,
+        },
+    ]
+
+    _validate_step_offer_matches_transcript(
+        "vendor",
+        Terms(**mediator_terms),
+        transcript,
+        {"buyer", "vendor", "finance"},
+    )

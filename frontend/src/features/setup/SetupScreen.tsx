@@ -15,16 +15,17 @@ import { Toggle } from '@/components/ui/Toggle';
 import { Segmented } from '@/components/ui/Segmented';
 import { Slider } from '@/components/ui/Slider';
 import { Stepper } from '@/components/ui/Slider';
-import { getScenario } from '@/engine/scenarios';
+import { fmtVal, getScenario } from '@/engine/scenarios';
 import { BACKDROPS, PERSONALITIES, SKILLS, CLIMATES, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS, AUTONOMY, SEAT_COLORS } from '@/engine/types';
 import type { Issue, Role } from '@/engine/types';
+import { buildBackendScenarioConfig, toEngineIssueValues } from '@/lib/backendAdapter';
 
 export function SetupScreen() {
   const { go, setScreen } = useUIStore();
   const {
     draft,
     setScenario, setMode, setSeats, setHuman, swapSeats,
-    updateRole, setClimate, setEventFreq, setRounds, setDeadlockN,
+    updateRole, setOpeningOffer, setClimate, setEventFreq, setRounds, setDeadlockN,
     setBackdrop, setOrchestratorRoles, setAutonomy, setTab,
     setCustomName, setCustomBlurb, setCustomSeatCount, updateCustomRoleName,
     setCustomIssues, addCustomIssue, removeCustomIssue,
@@ -174,6 +175,27 @@ export function SetupScreen() {
   const renderSeatsTab = () => {
     const n = draft.seats.length;
     const prac = draft.mode === 'practice';
+    const defaultOpeningOffer = (() => {
+      if (
+        !scenario?.opener ||
+        !draft.seats.includes(scenario.opener) ||
+        !['vendor', 'job', 'budget'].includes(scenario.id)
+      ) {
+        return null;
+      }
+      const engineConfig = buildEngineConfig();
+      const backendConfig = buildBackendScenarioConfig({
+        ...engineConfig,
+        openingOffer: undefined,
+      });
+      if (!backendConfig.opening_offer) {
+        throw new Error('The configured opener is missing its opening offer.');
+      }
+      return toEngineIssueValues(
+        backendConfig.opening_offer,
+        scenario.id as 'vendor' | 'job' | 'budget',
+      );
+    })();
 
     // Calculate seat positions around a circle
     const seatPositions = Array.from({ length: n }, (_, i) => {
@@ -324,6 +346,69 @@ export function SetupScreen() {
             );
           })}
           <p className="mini">Aggr, Coll, Risk = aggressive, collaborative, risk-averse. N, S, E = novice, skilled, expert.</p>
+
+          {scenario && !scenario.custom && scenario.opener && (
+            <div className="field" id="opening-offer-settings" style={{ marginTop: 18 }}>
+              <label>Opening offer</label>
+              {defaultOpeningOffer ? (
+                <>
+                  <p className="mini">
+                    The configured opener starts with its scenario target by default. Customize the terms for this negotiation if needed.
+                  </p>
+                  <label className="row" style={{ justifyContent: 'flex-start', gap: 8 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Customize opening offer"
+                      checked={Boolean(draft.openingOffer)}
+                      onChange={(event) => setOpeningOffer(
+                        event.target.checked ? { ...defaultOpeningOffer } : null,
+                      )}
+                    />
+                    <span>Customize opening terms</span>
+                  </label>
+                  {(draft.openingOffer ?? defaultOpeningOffer) && scenario.issues.map((issue) => {
+                    const values = draft.openingOffer ?? defaultOpeningOffer;
+                    const value = values?.[issue.id] ?? issue.min;
+                    return (
+                      <div className="of" key={issue.id}>
+                        <label>
+                          {issue.label} <b>{fmtVal(issue, value)}</b>
+                        </label>
+                        {!issue.derived && (
+                          <input
+                            type="range"
+                            min={issue.min}
+                            max={issue.max}
+                            step={issue.step}
+                            value={value}
+                            disabled={draft.openingOffer === null}
+                            aria-label={`Opening ${issue.label}`}
+                            onChange={(event) => {
+                              const next = {
+                                ...(draft.openingOffer ?? defaultOpeningOffer),
+                                [issue.id]: Number(event.target.value),
+                              };
+                              const constraint = scenario.constraint;
+                              if (constraint?.type === 'sum') {
+                                next[constraint.derived] = constraint.total -
+                                  constraint.of.reduce((sum, id) => sum + next[id], 0);
+                              }
+                              setOpeningOffer(next);
+                            }}
+                          />
+                        )}
+                        {issue.derived && <div className="u">auto: remainder</div>}
+                      </div>
+                    );
+                  })}
+                </>
+              ) : (
+                <p className="mini">
+                  Add the configured opener to the table to set an opening offer.
+                </p>
+              )}
+            </div>
+          )}
         </Card>
       </div>
     );

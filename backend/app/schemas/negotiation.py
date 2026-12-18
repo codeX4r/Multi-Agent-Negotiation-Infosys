@@ -25,6 +25,58 @@ class RunRequest(BaseModel):
         return self
 
 
+class StepRequest(BaseModel):
+    """Request for one configured agent turn."""
+    scenario: Literal["vendor", "job", "budget"]
+    config: NegotiationConfig
+    current_round: int = Field(ge=0)
+    table: dict[str, Any] | None
+    transcript_so_far: list[dict[str, Any]]
+    acting_party_id: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_config_scenario(self):
+        issue_ids = {issue.id for issue in self.config.issues}
+        if issue_ids != SCENARIO_ISSUES[self.scenario]:
+            raise ValueError(f"config issues do not match the {self.scenario} scenario")
+        return self
+
+
+class TokenUsage(BaseModel):
+    """Token usage for an LLM call."""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
+class StepResponse(BaseModel):
+    """One negotiation turn, in the same shape as a transcript entry."""
+    round: int
+    speaker: str
+    speaker_id: str
+    decision: Literal["open", "counter", "accept", "reject", "message", "walk"]
+    utility: float
+    message: str
+    offer: dict[str, Any] | None
+    reasoning: str
+    deal_reached: bool
+    token_usage: TokenUsage | None = None
+
+
+class AnalyzeRequest(BaseModel):
+    """Request to compute ZOPA and Pareto analytics for a configured session."""
+    scenario: Literal["vendor", "job", "budget"]
+    config: NegotiationConfig
+    final_terms: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def validate_config_scenario(self):
+        issue_ids = {issue.id for issue in self.config.issues}
+        if issue_ids != SCENARIO_ISSUES[self.scenario]:
+            raise ValueError(f"config issues do not match the {self.scenario} scenario")
+        return self
+
+
 class WordingRequest(BaseModel):
     """Request for LLM-generated wording for a negotiation turn.
 
@@ -54,9 +106,20 @@ class WordingResponse(BaseModel):
     source: Literal["llm", "fallback"] = "fallback"
     provider: str | None = None
     model: str | None = None
+    token_usage: TokenUsage | None = None
 
 
 # Re-export NegotiationResponse from models for API use
 from app.models import NegotiationResponse
 
-__all__ = ["RunRequest", "NegotiationResponse", "Personality", "WordingRequest", "WordingResponse"]
+__all__ = [
+    "RunRequest",
+    "StepRequest",
+    "StepResponse",
+    "AnalyzeRequest",
+    "NegotiationResponse",
+    "Personality",
+    "TokenUsage",
+    "WordingRequest",
+    "WordingResponse",
+]

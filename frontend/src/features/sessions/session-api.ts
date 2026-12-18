@@ -16,6 +16,8 @@ export interface StoredNegotiationSession {
   transcript: Array<Record<string, unknown>>;
   analytics: Record<string, unknown> | null;
   parties: Array<{ id: string; role: string; personality: string; skill: string }>;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
   created_at: string;
   updated_at: string;
 }
@@ -70,6 +72,8 @@ export function saveNegotiationSession(payload: {
   transcript: Array<Record<string, unknown>>;
   analytics: Record<string, unknown> | null;
   parties: Array<{ id: string; role: string; personality: string; skill: string }>;
+  total_input_tokens?: number;
+  total_output_tokens?: number;
 }) {
   return apiRequest<StoredNegotiationSession>("/api/v1/sessions", {
     method: "POST",

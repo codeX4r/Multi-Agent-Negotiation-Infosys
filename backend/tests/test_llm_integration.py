@@ -1,6 +1,6 @@
 """Tests for LLM layering refinements, Project Budget constraints, and FastAPI endpoints."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 
@@ -169,6 +169,40 @@ def test_generate_wording_handles_open_without_current_offer():
     assert res is not None
     assert res["message"]
     assert res["source"] in ("llm", "fallback")
+
+
+def test_generate_wording_normalizes_foreign_currency_symbols():
+    config = build_frontend_config("vendor", "aggressive", "collaborative", 8)
+    party = config.parties[0]
+    agent = AgentProfile(
+        id=party.id,
+        role=party.role,
+        personality=party.personality,
+        skill=party.skill,
+        wants_higher_price=True,
+        target=Terms(**party.target),
+        batna=Terms(**party.walk_away),
+        weights=party.weights,
+    )
+    engine = Mock()
+    engine.reason_dict.return_value = {
+        "message": "My offer is $1,250,000.",
+        "source": "llm",
+    }
+
+    with patch("app.engine.llm_wording._get_engine", return_value=engine):
+        result = generate_wording_result(
+            agent=agent,
+            scenario="vendor",
+            decision="open",
+            current_offer=None,
+            transcript=[],
+            round_number=0,
+            max_rounds=8,
+        )
+
+    assert result is not None
+    assert result["message"] == "My offer is ₹12,50,000."
 
 
 def test_fastapi_endpoints_run_on_localhost():

@@ -60,7 +60,8 @@ export function Providers({ children }: { children: ReactNode }) {
             <button className="ibtn" data-tip="Save and exit" onClick={async () => {
               const ui = useUIStore.getState();
               const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
-              const { engineConfig } = useConfigStore.getState();
+              const { buildEngineConfig } = useConfigStore.getState();
+              const engineConfig = buildEngineConfig();
               if (!engineState || !engineConfig) {
                 ui.showToast('Start a negotiation first to save');
                 return;
@@ -68,8 +69,8 @@ export function Providers({ children }: { children: ReactNode }) {
               try {
                 const satisfaction: Record<string, number> = {};
                 for (const a of engineState.agents) {
-                  const hist = engineState.uHist?.[a.id] ?? [];
-                  satisfaction[a.id] = hist.length > 0 ? hist[hist.length - 1] : 0;
+                  const lastEntry = [...engineState.uHist].reverse().find((entry) => entry.u?.[a.id] != null);
+                  satisfaction[a.id] = lastEntry ? lastEntry.u[a.id] : 0;
                 }
                 await saveNegotiationSession({
                   scenario: engineConfig.scenario,

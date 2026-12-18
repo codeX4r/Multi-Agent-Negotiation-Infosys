@@ -3,6 +3,7 @@
 
 import json
 
+from app.engine.currency import normalize_inr_message
 from llm_wording_engine import WordingEngine
 from llm_wording_engine.schema import Issue
 
@@ -206,7 +207,11 @@ def generate_wording_result(
 
         result = _get_engine().reason_dict(request)
         message = result.get("message")
-        cleaned = message.strip() if isinstance(message, str) and message.strip() else None
+        cleaned = (
+            normalize_inr_message(message.strip())
+            if isinstance(message, str) and message.strip()
+            else None
+        )
         if cleaned is None:
             return None
         return {
@@ -215,6 +220,7 @@ def generate_wording_result(
             "provider": result.get("provider"),
             "model": result.get("model"),
             "guardrail_notes": result.get("guardrail_notes", []),
+            "token_usage": result.get("token_usage"),
         }
 
     except Exception as error:

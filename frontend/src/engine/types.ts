@@ -203,6 +203,7 @@ export interface Event {
 
 export interface Scenario {
   id: string;
+  currency?: 'INR';
   name: string;
   icon: string;
   diff: string;
@@ -366,6 +367,7 @@ export interface SimulationState {
 export interface EngineConfig {
   scenario: string;
   mode: NegotiationMode;
+  openingOffer?: Record<string, number>;
   rounds: number;
   climate: ClimateType;
   eventFreq: number;
@@ -384,6 +386,15 @@ export interface EngineHooks {
   onTurn?: (entry: TranscriptEntry) => void;
   onUpdate?: () => void;
   onHumanTurn?: (agent: Agent) => void;
+  agentTurn?: (
+    agent: Agent,
+    state: SimulationState,
+  ) => Promise<{
+    decision: 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
+    offer: Record<string, number> | null;
+    message: string;
+    reasoning: string;
+  }>;
   onModal?: (type: 'event' | 'deadlock', data: any) => Promise<string>;
   onEnd?: (status: SessionStatus) => void;
   rephrase?: (agent: Agent, info: RephraseInfo) => Promise<string | null>;

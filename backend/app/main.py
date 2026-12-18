@@ -1,5 +1,7 @@
 """FastAPI application entry point."""
 
+import logging
+import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -9,6 +11,19 @@ from fastapi.responses import FileResponse, RedirectResponse
 from app.api.errors import register_exception_handlers
 from app.api.routes import health, negotiation, sessions
 from app.database import connect_to_mongo, close_mongo_connection
+
+
+if os.environ.get("LLM_TELEMETRY", "").strip().lower() in {"1", "true", "yes", "on"}:
+    _telemetry_handler = logging.StreamHandler()
+    _telemetry_handler.setFormatter(
+        logging.Formatter("[%(asctime)s] %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
+    )
+    for _logger_name in ("app", "llm_wording_engine"):
+        _lg = logging.getLogger(_logger_name)
+        _lg.setLevel(logging.INFO)
+        if not _lg.handlers:
+            _lg.addHandler(_telemetry_handler)
+        _lg.propagate = False
 
 
 @asynccontextmanager
@@ -27,9 +42,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_default_origins = "http://localhost:3000,http://127.0.0.1:3000"
+_cors_origins = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ORIGINS", _default_origins).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )

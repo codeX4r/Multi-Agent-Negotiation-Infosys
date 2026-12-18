@@ -42,6 +42,21 @@ function calculateUtility(agent: Agent, x: Record<string, number>, scenario: any
   return u;
 }
 
+function changeOfferValue(
+  scenario: any,
+  values: Record<string, number>,
+  issueId: string,
+  value: number,
+): Record<string, number> {
+  const next = { ...values, [issueId]: value };
+  const constraint = scenario?.constraint;
+  if (constraint?.type === 'sum') {
+    next[constraint.derived] = constraint.total -
+      constraint.of.reduce((sum: number, id: string) => sum + next[id], 0);
+  }
+  return next;
+}
+
 /* ─────────────────────────── sub-components ─────────────────────────── */
 
 function OfferForm({
@@ -55,13 +70,27 @@ function OfferForm({
   human: Agent;
 }) {
   const u = calculateUtility(human, values, scenario);
-  const isValid =
-    scenario?.issues.every((is: any) =>
-      !is.derived || (values[is.id] >= is.min && values[is.id] <= is.max),
-    ) ?? true;
+  const isValid = (scenario?.issues.every((issue: any) => {
+    const value = values[issue.id];
+    if (!Number.isFinite(value) || value < issue.min || value > issue.max) return false;
+    const stepCount = (value - issue.min) / issue.step;
+    return Math.abs(stepCount - Math.round(stepCount)) < 1e-8;
+  }) ?? true) &&
+    (!scenario?.constraint ||
+      Math.abs(
+        values[scenario.constraint.derived] +
+          scenario.constraint.of.reduce(
+            (sum: number, id: string) => sum + values[id],
+            0,
+          ) -
+          scenario.constraint.total,
+      ) < 1e-8);
 
   return (
     <div className="offerform">
+      <div className="mini" role="note">
+        Structured offer: sending these values updates the offer on the table.
+      </div>
       {scenario?.issues.map((is: any) =>
         is.derived ? (
           <div key={is.id} className="of">
@@ -81,7 +110,9 @@ function OfferForm({
               max={is.max}
               step={is.step}
               value={values[is.id] || is.min}
-              onChange={(e) => onChange({ ...values, [is.id]: +e.target.value })}
+              onChange={(e) => onChange(
+                changeOfferValue(scenario, values, is.id, Number(e.target.value)),
+              )}
             />
             <div className="u">
               {human.prefs[is.id] && (human.w[is.id] || 0) > 0.001
@@ -420,9 +451,10 @@ export function ArenaScreen() {
     acceptOffer, walkAway, suggestConcession,
     runLoop } = useSimulation();
 
+  const initializationPromiseRef = useRef<ReturnType<typeof initialize> | null>(null);
+
   useEffect(() => {
     let cancelled = false;
-    const controller = new AbortController();
 
     const startSession = async () => {
       try {
@@ -432,15 +464,15 @@ export function ArenaScreen() {
           useConfigStore.getState().setMode('simulation');
         }
 
-        await initialize();
+        initializationPromiseRef.current ??= initialize();
+        await initializationPromiseRef.current;
 
         if (cancelled) return;
 
         const state = useSessionStore.getState().engineState;
 
         if (state?.agents.some((agent) => agent.human)) {
-          // Practice mode: just initialize, wait for user to press Play
-          // The human turn will be triggered when user presses Play
+          await runLoop(true);
           return;
         }
 
@@ -470,7 +502,6 @@ export function ArenaScreen() {
 
     return () => {
       cancelled = true;
-      controller.abort();
     };
 
     // Initialize once whenever the Arena screen is entered.
@@ -482,7 +513,9 @@ export function ArenaScreen() {
   const isSim = !engineState?.agents.some((a) => a.human);
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
-  const myTurn = prac && engineState?.waitingHuman && human != null;
+  const myTurn = Boolean(prac && engineState?.waitingHuman && human);
+  const participantIds = new Set(engineState?.agents.map((agent) => agent.id) ?? []);
+  const publicTranscript = transcript.filter((entry) => participantIds.has(entry.by));
 
   const msgInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
@@ -519,20 +552,72 @@ export function ArenaScreen() {
   /* ── Practice mode: message handlers ── */
   const handleSend = useCallback(async () => {
     if (!draft.trim() && !showOfferForm) return;
-    await sendMessage(draft, showOfferForm ? offerFormValues : undefined);
+    if (!myTurn) {
+      showToast('Wait until it is your turn before sending an action.');
+      return;
+    }
+    const result = await sendMessage(draft, showOfferForm ? offerFormValues : undefined);
+    if (result.err) {
+      showToast(result.err);
+      return;
+    }
+    if ('adjusted' in result && result.adjusted) {
+      showToast('The offer was adjusted to meet the scenario constraints. Review it and send again.');
+      return;
+    }
     setDraft('');
     setShowOfferForm(false);
     setOfferFormValues({});
-  }, [draft, showOfferForm, offerFormValues, sendMessage]);
+    if (useSessionStore.getState().engineState?.status === 'running') {
+      await runLoop(true);
+    }
+  }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop]);
 
   const handleAccept = useCallback(async () => {
-    await acceptOffer(draft || 'I accept these terms.');
+    if (!myTurn) return;
+    const result = await acceptOffer(draft || 'I accept these terms.');
+    if (result.err) {
+      showToast(result.err);
+      return;
+    }
     setDraft('');
-  }, [draft, acceptOffer]);
+    if (useSessionStore.getState().engineState?.status === 'running') {
+      await runLoop(true);
+    }
+  }, [draft, myTurn, acceptOffer, showToast, runLoop]);
 
   const handleWalkAway = useCallback(async () => {
-    await walkAway(draft || 'This is not working for us. We are walking away.');
-  }, [draft, walkAway]);
+    if (!myTurn) return;
+    const result = await walkAway(draft || 'This is not working for us. We are walking away.');
+    if (result.err) {
+      showToast(result.err);
+      return;
+    }
+    setDraft('');
+  }, [draft, myTurn, walkAway, showToast]);
+
+  const handleMakeOffer = useCallback(() => {
+    if (!human || !scenario) return;
+    const configuredOpening = useConfigStore.getState().draft.openingOffer;
+    setOfferFormValues(Object.fromEntries(
+      scenario.issues.map((issue) => [
+        issue.id,
+        !tableOffer && configuredOpening?.[issue.id] !== undefined
+          ? configuredOpening[issue.id]
+          : human.prefs[issue.id]?.ideal ?? issue.min,
+      ]),
+    ));
+    setShowOfferForm(true);
+  }, [human, scenario, tableOffer]);
+
+  const handleCounter = useCallback(() => {
+    if (!human || !scenario) return;
+    const initialOffer = tableOffer?.x ?? Object.fromEntries(
+      scenario.issues.map((issue) => [issue.id, human.prefs[issue.id]?.ideal ?? issue.min]),
+    );
+    setOfferFormValues({ ...initialOffer });
+    setShowOfferForm(true);
+  }, [human, scenario, tableOffer]);
 
   const handleConcede = useCallback(() => {
     const x = suggestConcession();
@@ -766,14 +851,14 @@ export function ArenaScreen() {
                 Public voice, offers, decisions
               </p>
               <div className="transcript" id="transcript">
-                {transcript.length === 0 && (
+                {publicTranscript.length === 0 && (
                   <div className="msg sys">
                     {engineState.status === 'idle'
                       ? 'Ready to negotiate. Press Play to begin.'
                       : 'Waiting for the first move…'}
                   </div>
                 )}
-                {transcript.map((entry, i) => (
+                {publicTranscript.map((entry, i) => (
                   <TranscriptMsg
                     key={i}
                     entry={entry}
@@ -822,6 +907,10 @@ export function ArenaScreen() {
           {/* Composer — shown in Practice mode */}
           {prac && (
             <div id="composer" className="composer">
+              <div className="mini" id="offer-state-note" role="note">
+                Messages are for discussion only and do not change the offer on the table.
+                Use <strong>Make offer</strong> or <strong>Counter</strong> to submit updated terms.
+              </div>
               {showOfferForm && human && (
                 <OfferForm
                   values={offerFormValues}
@@ -841,7 +930,7 @@ export function ArenaScreen() {
                   ref={msgInputRef}
                   className="msg"
                   id="msginput"
-                  placeholder="Type your offer or reply, e.g. I can do ₹10.5L if delivery is 20 days"
+                  placeholder="Write a message to the other parties"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -879,7 +968,7 @@ export function ArenaScreen() {
                 <button
                   className="btn primary"
                   onClick={() => void handleSend()}
-                  disabled={!draft.trim() && !showOfferForm}
+                  disabled={!myTurn || (!draft.trim() && !showOfferForm)}
                 >
                   Send
                 </button>
@@ -888,15 +977,15 @@ export function ArenaScreen() {
               <div className="row" style={{ marginTop: 9, gap: 7 }}>
                 <button
                   className="btn sm"
-                  onClick={() => setShowOfferForm(true)}
+                  onClick={handleMakeOffer}
                   disabled={!myTurn}
                 >
                   Make offer
                 </button>
                 <button
                   className="btn sm"
-                  onClick={() => setShowOfferForm(true)}
-                  disabled={!myTurn}
+                  onClick={handleCounter}
+                  disabled={!myTurn || !tableOffer || tableOffer.by === human?.id}
                 >
                   Counter
                 </button>
@@ -1004,7 +1093,7 @@ export function ArenaScreen() {
                 <div className="metricline" style={{ marginTop: 0 }}>
                   <span>
                     Stalled {engineState.deadlock.stalled} rd
-                    {engineState.deadlock.stalled === 1 ? '' : 's'}, trigger at 3
+                    {engineState.deadlock.stalled === 1 ? '' : 's'}, trigger at {useConfigStore.getState().draft.deadlockN || 3}
                   </span>
                   <strong>{Math.round(deadlockRisk * 100)}%</strong>
                 </div>

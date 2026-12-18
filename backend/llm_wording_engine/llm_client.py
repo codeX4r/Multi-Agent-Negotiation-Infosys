@@ -6,13 +6,50 @@ Standard library only. Keys come from environment variables or a .env file:
 """
 from __future__ import annotations
 
+import contextvars
 import json
+import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
+
+logger = logging.getLogger(__name__)
+
+_CALL_CONTEXT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
+    "llm_call_context", default=None
+)
+_TELEMETRY_LOCK = threading.Lock()
+_GEMINI_CALL_COUNT = 0
+_GEMINI_TOTAL_INPUT_TOKENS = 0
+_GEMINI_TOTAL_OUTPUT_TOKENS = 0
+
+
+def set_call_context(ctx: dict):
+    return _CALL_CONTEXT.set(ctx)
+
+
+def reset_call_context(token) -> None:
+    _CALL_CONTEXT.reset(token)
+
+
+def get_gemini_telemetry() -> dict:
+    with _TELEMETRY_LOCK:
+        return {
+            "calls": _GEMINI_CALL_COUNT,
+            "input_tokens": _GEMINI_TOTAL_INPUT_TOKENS,
+            "output_tokens": _GEMINI_TOTAL_OUTPUT_TOKENS,
+            "total_tokens": _GEMINI_TOTAL_INPUT_TOKENS + _GEMINI_TOTAL_OUTPUT_TOKENS,
+        }
+
+
+def _ts() -> str:
+    return datetime.now().strftime("%H:%M:%S")
+
 
 
 class LLMError(RuntimeError):
@@ -29,6 +66,7 @@ def set_logger(fn) -> None:
 
 
 def _log(msg: str) -> None:
+    logger.warning("[GEMINI RETRY] %s", msg)
     if _LOG:
         _LOG(msg)
 
@@ -91,6 +129,16 @@ def _get(url: str, headers: Optional[dict] = None, timeout: int = 30) -> dict:
         raise LLMError(f"network error: {e}")
 
 
+from dataclasses import dataclass
+
+@dataclass
+class LLMResponse:
+    """Response from an LLM call including the text and token usage."""
+    text: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class LLMClient:
     provider = "base"
 
@@ -98,7 +146,7 @@ class LLMClient:
         self.model = model or ""
         self.temperature = temperature
 
-    def complete(self, system: str, user: str) -> str:  # pragma: no cover - interface
+    def complete(self, system: str, user: str) -> LLMResponse:  # pragma: no cover - interface
         raise NotImplementedError
 
 
@@ -161,6 +209,31 @@ class GeminiClient(LLMClient):
         return None
 
     def complete(self, system, user):
+        global _GEMINI_CALL_COUNT, _GEMINI_TOTAL_INPUT_TOKENS, _GEMINI_TOTAL_OUTPUT_TOKENS
+        with _TELEMETRY_LOCK:
+            _GEMINI_CALL_COUNT += 1
+            call_no = _GEMINI_CALL_COUNT
+
+        ctx = _CALL_CONTEXT.get() or {}
+        ctx_parts = []
+        if ctx.get("scenario"):
+            ctx_parts.append(f"Scenario: {ctx['scenario']}")
+        if ctx.get("round"):
+            ctx_parts.append(f"Round: {ctx['round']}")
+        if ctx.get("agent"):
+            ctx_parts.append(f"Agent: {ctx['agent']}")
+        if ctx.get("attempt"):
+            ctx_parts.append(f"Attempt: {ctx['attempt']}")
+        ctx_str = " | ".join(ctx_parts) if ctx_parts else "Context: direct"
+
+        logger.info(
+            "[GEMINI CALL #%d] Model=%s %s",
+            call_no,
+            self.model,
+            ctx_str,
+        )
+        t0 = time.perf_counter()
+
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
@@ -178,12 +251,54 @@ class GeminiClient(LLMClient):
                 self._no_thinking_cfg = True
                 _log("model rejected the thinking setting, retrying without it")
                 body["generationConfig"].pop("thinkingConfig", None)
-                r = _post(url, body, {"x-goog-api-key": self.key})
+                try:
+                    r = _post(url, body, {"x-goog-api-key": self.key})
+                except LLMError as retry_err:
+                    elapsed = time.perf_counter() - t0
+                    logger.warning(
+                        "[GEMINI ERR #%d] Elapsed=%.2fs Error=%s",
+                        call_no,
+                        elapsed,
+                        retry_err,
+                    )
+                    raise
             else:
+                elapsed = time.perf_counter() - t0
+                logger.warning(
+                    "[GEMINI ERR #%d] Elapsed=%.2fs Error=%s",
+                    call_no,
+                    elapsed,
+                    e,
+                )
                 raise
         try:
             parts = r["candidates"][0]["content"]["parts"]
-            return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+
+            # Extract token usage from Gemini response
+            usage = r.get("usageMetadata", {})
+            input_tokens = usage.get("promptTokenCount", 0)
+            output_tokens = usage.get("candidatesTokenCount", 0)
+            elapsed = time.perf_counter() - t0
+
+            with _TELEMETRY_LOCK:
+                _GEMINI_TOTAL_INPUT_TOKENS += int(input_tokens or 0)
+                _GEMINI_TOTAL_OUTPUT_TOKENS += int(output_tokens or 0)
+                cum_calls = _GEMINI_CALL_COUNT
+                cum_tokens = _GEMINI_TOTAL_INPUT_TOKENS + _GEMINI_TOTAL_OUTPUT_TOKENS
+
+            logger.info(
+                "[GEMINI OK #%d] Elapsed=%.2fs Tokens=in:%s,out:%s,total:%s ServerTotal=%d_calls/%d_tokens",
+                call_no,
+                elapsed,
+                input_tokens,
+                output_tokens,
+                input_tokens + output_tokens,
+                cum_calls,
+                cum_tokens,
+            )
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected Gemini response: {json.dumps(r)[:300]}")
 
@@ -203,7 +318,14 @@ class ClaudeClient(LLMClient):
                    "messages": [{"role": "user", "content": user}]},
                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
         try:
-            return "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+            text = "".join(b.get("text", "") for b in r["content"] if b.get("type") == "text")
+
+            # Extract token usage from Anthropic response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("input_tokens", 0)
+            output_tokens = usage.get("output_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, TypeError):
             raise LLMError(f"unexpected Claude response: {json.dumps(r)[:300]}")
 
@@ -223,7 +345,14 @@ class OpenAIClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {"Authorization": f"Bearer {self.key}"})
         try:
-            return r["choices"][0]["message"]["content"]
+            text = r["choices"][0]["message"]["content"]
+
+            # Extract token usage from OpenAI response
+            usage = r.get("usage", {})
+            input_tokens = usage.get("prompt_tokens", 0)
+            output_tokens = usage.get("completion_tokens", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except (KeyError, IndexError):
             raise LLMError(f"unexpected OpenAI response: {json.dumps(r)[:300]}")
 
@@ -241,7 +370,14 @@ class OllamaClient(LLMClient):
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {}, timeout=180, attempts=2)
         try:
-            return r["message"]["content"]
+            text = r["message"]["content"]
+
+            # Extract token usage from Ollama response
+            # Ollama returns usage in prompt_eval_count and eval_count
+            input_tokens = r.get("prompt_eval_count", 0)
+            output_tokens = r.get("eval_count", 0)
+
+            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
         except KeyError:
             raise LLMError(f"unexpected Ollama response: {json.dumps(r)[:300]}")
 
@@ -250,7 +386,7 @@ class ScriptedClient(LLMClient):
     """Returns pre-written replies in order. Used by the tests; not a model."""
     provider = "scripted"
 
-    def __init__(self, replies: List[str]):
+    def __init__(self, replies: List[Union[str, LLMResponse]]):
         super().__init__("scripted")
         self.replies = list(replies)
         self.calls: List[tuple] = []
@@ -262,7 +398,9 @@ class ScriptedClient(LLMClient):
         r = self.replies.pop(0)
         if isinstance(r, Exception):
             raise r
-        return r
+        if isinstance(r, LLMResponse):
+            return r
+        return LLMResponse(text=r)
 
 
 PROVIDERS = {"gemini": GeminiClient, "claude": ClaudeClient, "openai": OpenAIClient, "ollama": OllamaClient}

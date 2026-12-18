@@ -68,6 +68,7 @@ function buildCustomRoles(issues: Issue[], n: number, names?: string[]): Role[] 
 export const SCENARIOS: Record<string, Scenario> = {
   vendor: {
     id: 'vendor',
+    currency: 'INR',
     name: 'Vendor Pricing',
     icon: '🏭',
     diff: 'Medium',
@@ -76,7 +77,7 @@ export const SCENARIOS: Record<string, Scenario> = {
     blurb: 'Buyer, supplier and finance haggle over a bulk hardware order.',
     climate: 'volatile',
     issues: [
-      { id: 'price', label: 'Price', kind: 'inr', min: 900000, max: 1300000, step: 10000, aliases: ['price', 'cost', 'rate', '₹', 'rs', 'inr', 'lakh', 'quote'] },
+      { id: 'price', label: 'Price', kind: 'inr', min: 900000, max: 1300000, step: 10000, unit: 'INR', aliases: ['price', 'cost', 'rate', '₹', 'rs', 'inr', 'lakh', 'quote'] },
       { id: 'delivery', label: 'Delivery', kind: 'days', min: 10, max: 45, step: 1, aliases: ['delivery', 'deliver', 'ship', 'days'] },
       { id: 'warranty', label: 'Warranty', kind: 'months', min: 6, max: 36, step: 6, aliases: ['warranty', 'guarantee', 'months'] },
       { id: 'payment', label: 'Payment', kind: 'net', min: 0, max: 60, step: 15, aliases: ['payment', 'net', 'pay', 'credit'] }
@@ -187,6 +188,7 @@ export const SCENARIOS: Record<string, Scenario> = {
 
   job: {
     id: 'job',
+    currency: 'INR',
     name: 'Job Offer',
     icon: '💼',
     diff: 'Easy',
@@ -195,8 +197,8 @@ export const SCENARIOS: Record<string, Scenario> = {
     blurb: 'Candidate, recruiter and hiring manager settle salary and perks.',
     climate: 'stable',
     issues: [
-      { id: 'salary', label: 'Base salary', kind: 'lpa', min: 12, max: 24, step: 0.5, aliases: ['salary', 'base', 'ctc', 'lpa', 'pay', 'package'] },
-      { id: 'bonus', label: 'Joining bonus', kind: 'lakh', min: 0, max: 3, step: 0.25, aliases: ['bonus', 'joining bonus', 'sign-on', 'signing'] },
+      { id: 'salary', label: 'Base salary', kind: 'lpa', min: 12, max: 24, step: 0.5, unit: 'INR lakh/year', aliases: ['salary', 'base', 'ctc', 'lpa', 'pay', 'package'] },
+      { id: 'bonus', label: 'Joining bonus', kind: 'lakh', min: 0, max: 3, step: 0.25, unit: 'INR lakh', aliases: ['bonus', 'joining bonus', 'sign-on', 'signing'] },
       { id: 'start', label: 'Joining date', kind: 'weeks', min: 2, max: 12, step: 1, aliases: ['join', 'start', 'joining', 'weeks', 'notice'] },
       { id: 'remote', label: 'Remote days', kind: 'dpw', min: 0, max: 5, step: 1, aliases: ['remote', 'wfh', 'hybrid', 'home'] }
     ],
@@ -299,6 +301,7 @@ export const SCENARIOS: Record<string, Scenario> = {
 
   budget: {
     id: 'budget',
+    currency: 'INR',
     name: 'Project Budget',
     icon: '💰',
     diff: 'Hard',
@@ -308,9 +311,9 @@ export const SCENARIOS: Record<string, Scenario> = {
     climate: 'crisis',
     constraint: { type: 'sum', total: 50, derived: 'ops', of: ['eng', 'mkt'] },
     issues: [
-      { id: 'eng', label: 'Engineering', kind: 'share', min: 8, max: 34, step: 1, aliases: ['engineering', 'eng', 'tech', 'dev'] },
-      { id: 'mkt', label: 'Marketing', kind: 'share', min: 6, max: 30, step: 1, aliases: ['marketing', 'mkt', 'growth', 'ads'] },
-      { id: 'ops', label: 'Operations', kind: 'share', min: 5, max: 28, step: 1, derived: true, aliases: ['operations', 'ops', 'support'] },
+      { id: 'eng', label: 'Engineering', kind: 'share', min: 8, max: 34, step: 1, unit: 'INR lakh', aliases: ['engineering', 'eng', 'tech', 'dev'] },
+      { id: 'mkt', label: 'Marketing', kind: 'share', min: 6, max: 30, step: 1, unit: 'INR lakh', aliases: ['marketing', 'mkt', 'growth', 'ads'] },
+      { id: 'ops', label: 'Operations', kind: 'share', min: 5, max: 28, step: 1, derived: true, unit: 'INR lakh', aliases: ['operations', 'ops', 'support'] },
       { id: 'timeline', label: 'Timeline', kind: 'months', min: 3, max: 9, step: 1, aliases: ['timeline', 'months', 'deadline', 'schedule'] }
     ],
     roles: [
@@ -329,8 +332,8 @@ export const SCENARIOS: Record<string, Scenario> = {
         prefs: {
           eng: { ideal: 28, reserve: 14, w: 0.65 },
           timeline: { ideal: 9, reserve: 4, w: 0.35 },
-          mkt: { ideal: 8, reserve: 30, w: 0 },
-          ops: { ideal: 8, reserve: 28, w: 0 }
+          mkt: { ideal: 14, reserve: 30, w: 0 },
+          ops: { ideal: 8, reserve: 6, w: 0 }
         },
         mindReveal: true,
         revealBatna: false
@@ -351,7 +354,7 @@ export const SCENARIOS: Record<string, Scenario> = {
           mkt: { ideal: 22, reserve: 10, w: 0.7 },
           timeline: { ideal: 4, reserve: 9, w: 0.3 },
           eng: { ideal: 10, reserve: 30, w: 0 },
-          ops: { ideal: 8, reserve: 28, w: 0 }
+          ops: { ideal: 18, reserve: 10, w: 0 }
         },
         mindReveal: true,
         revealBatna: false
@@ -372,7 +375,7 @@ export const SCENARIOS: Record<string, Scenario> = {
           ops: { ideal: 18, reserve: 8, w: 0.6 },
           timeline: { ideal: 7, reserve: 3, w: 0.4 },
           eng: { ideal: 10, reserve: 30, w: 0 },
-          mkt: { ideal: 8, reserve: 30, w: 0 }
+          mkt: { ideal: 22, reserve: 12, w: 0 }
         },
         mindReveal: true,
         revealBatna: false

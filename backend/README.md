@@ -12,10 +12,10 @@ backend/
 │   │   ├── errors.py              # Standardized exception handlers
 │   │   └── routes/
 │   │       ├── health.py          # GET /health
-│   │       └── negotiation.py     # POST /negotiate/run
+│   │       └── negotiation.py     # POST /negotiate/run, /negotiate/step
 │   ├── schemas/                   # API request/response contracts (Pydantic)
 │   │   ├── common.py              # ErrorDetail, ErrorResponse
-│   │   └── negotiation.py         # RunRequest, NegotiationResponse
+│   │   └── negotiation.py         # RunRequest, StepRequest/Response, NegotiationResponse
 │   ├── models/                    # Internal domain models (Pydantic)
 │   │   ├── negotiation.py         # NegotiationConfig, Party, Issue, Constraints
 │   │   ├── agent.py               # AgentProfile, Terms, Decision, Context
@@ -49,6 +49,7 @@ API docs available at: http://localhost:8000/docs
 |--------|------|-------------|
 | GET | `/health` | Health check |
 | POST | `/negotiate/run` | Run negotiation simulation |
+| POST | `/negotiate/step` | Run one configured negotiation turn |
 | GET | `/demo` | Serves demo UI |
 
 ### Negotiation Request
