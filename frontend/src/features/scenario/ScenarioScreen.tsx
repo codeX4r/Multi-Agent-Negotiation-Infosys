@@ -96,7 +96,7 @@ export function ScenarioScreen() {
       </div>
 
       <p className="sub">
-        Every template ships with ready-made roles, goals, constraints and an environment.
+        Every template includes public participants, issues and an environment.
         Pick one and go, or tune it on the next screen.
       </p>
 
@@ -121,7 +121,8 @@ export function ScenarioScreen() {
 
           <div className="grid g2" style={{ marginTop: 10 }}>
             <div>
-              <div className="lbl" style={{ marginBottom: 6 }}>Parties, roles, goals</div>
+              <div className="lbl" style={{ marginBottom: 6 }}>Participants</div>
+              <p className="mini">{selectedScenario.blurb}</p>
               <div className="grid" style={{ gap: 8 }}>
                 {selectedScenario.roles.map((r: any, i: number) => (
                   <div key={r.id} className="rolechip">
@@ -130,13 +131,6 @@ export function ScenarioScreen() {
                     </div>
                     <div>
                       <b>{r.name}</b> <span className="mini">· {r.title}</span>
-                      <div className="mini">{r.goal}</div>
-                      <div className="statline">
-                        <span className="pill">{r.personality} ({r.skill})</span>
-                        {r.constraints.slice(0, 2).map((c: string, idx: number) => (
-                          <span key={idx} className="pill">{c}</span>
-                        ))}
-                      </div>
                     </div>
                   </div>
                 ))}
@@ -150,10 +144,10 @@ export function ScenarioScreen() {
                   <tr><th>Issue</th><th>Range</th><th>Step</th></tr>
                 </thead>
                 <tbody>
-                  {selectedScenario.issues.map((is: any) => (
+                  {selectedScenario.issues.map((is) => (
                     <tr key={is.id}>
                       <td>
-                        {is.label}{is.derived ? ' <span className="mini">(remainder)</span>' : ''}
+                        {is.label}{is.derived && <span className="mini"> (remainder)</span>}
                       </td>
                       <td>{is.min} – {is.max}</td>
                       <td>{is.derived ? '—' : is.step}</td>
