@@ -1,27 +1,23 @@
 'use client';
 
-import { ArrowLeft, ArrowRight, AlertCircle, CheckCircle, Shield, Target, Key } from 'lucide-react';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { getScenario, fmtVal } from '@/engine/scenarios';
-import { PERSONALITIES, SKILLS, CLIMATES, BACKDROPS, AUTONOMY, ORCH_ROLES, ORCH_ROLE_LABELS, SEAT_COLORS } from '@/engine/types';
-import { buildBackendVendorConfig } from '@/lib/backendAdapter';
+import { fmtVal } from '@/engine/scenarios';
+import { CLIMATES, BACKDROPS } from '@/engine/types';
 
 export function BriefingScreen() {
-  const { setScreen, go } = useUIStore();
+  const { go } = useUIStore();
   const { draft, buildEngineConfig, getResolvedScenario } = useConfigStore();
 
   const scenario = draft.scenarioId ? getResolvedScenario(draft.scenarioId) : null;
   const prac = draft.mode === 'practice';
 
   // Build config for display
-  const engineConfig = buildEngineConfig(scenario as any);
+  const engineConfig = buildEngineConfig();
   const agents = engineConfig?.agents || [];
-  const backendVendorConfig = engineConfig?.scenario === 'vendor'
-    ? buildBackendVendorConfig(engineConfig)
-    : null;
   const me = prac ? agents.find(a => a.human) : null;
   const cl = CLIMATES[draft.climate];
 
@@ -111,15 +107,11 @@ export function BriefingScreen() {
             <>
               <span className="pill info">OBSERVER</span>
               <h3 style={{ marginTop: 12 }}>Parties at the table</h3>
-              {agents.map((a, i) => (
+              {agents.map((a) => (
                 <div key={a.id} className="rolechip" style={{ margin: '8px 0' }}>
                   <div className="dot" style={{ background: a.color }}>{a.name[0]}</div>
                   <div style={{ flex: 1 }}>
-                    <b>{a.name}</b> <span className="mini">· {a.title}, {PERSONALITIES[a.personality as keyof typeof PERSONALITIES].icon} {PERSONALITIES[a.personality as keyof typeof PERSONALITIES].label}, {SKILLS[a.skill as keyof typeof SKILLS]}</span>
-                    <div className="mini">{a.goal}</div>
-                    <div className="mini">
-                      BATNA {a.revealBatna ? '· ' + a.batnaText : 'sealed'}, {a.mindReveal ? 'Mind Reveal allowed' : 'Mind Reveal blocked'}
-                    </div>
+                    <b>{a.name}</b> <span className="mini">· {a.title}</span>
                   </div>
                 </div>
               ))}
@@ -136,47 +128,28 @@ export function BriefingScreen() {
               ['Environment', BACKDROPS[draft.backdrop].name],
               ['Climate', cl.label],
               ['Rounds limit', draft.rounds],
-              ['Events', ['Off', 'Low', 'Medium', 'High'][draft.eventFreq]],
-              ['Seats', agents.length],
-              ['Orchestrator', `${AUTONOMY[draft.autonomy].label} (${draft.autonomy}/3)`],
-              ['Duties', draft.roles.map(r => ORCH_ROLE_LABELS[r as keyof typeof ORCH_ROLE_LABELS]).join(', ') || 'none'],
             ].map(([k, v]) => (
               <div key={k} className="metricline">
                 <span>{k}</span><strong>{v}</strong>
               </div>
             ))}
+            <div className="metricline">
+              <span>Objective</span><strong>{scenario.blurb}</strong>
+            </div>
+            <div className="metricline">
+              <span>Participants</span>
+            </div>
+            <div className="statline" id="brief-participants">
+              {agents.map((a) => (
+                <span key={a.id} className="pill">
+                  {a.human && prac ? 'You · ' : ''}{a.name} · {a.title}
+                </span>
+              ))}
+            </div>
           </div>
 
-          <details style={{ marginTop: 12 }}>
-            <summary className="mini" style={{ cursor: 'pointer' }}>▸ Config JSON handed to the Orchestrator</summary>
-            <pre className="jsonbox" id="brief-json" style={{ marginTop: 8 }}>
-{JSON.stringify({
-  scenario: engineConfig.scenario,
-  mode: engineConfig.mode,
-  rounds: engineConfig.rounds,
-  ...(backendVendorConfig ? { backend_vendor_config: backendVendorConfig } : {}),
-  climate: engineConfig.climate,
-  event_freq: engineConfig.eventFreq,
-  deadlock_n: engineConfig.deadlockN,
-  orchestrator: engineConfig.orchestrator,
-  agents: engineConfig.agents.map((a: any) => ({
-    id: a.id,
-    seat: a.seat,
-    human: a.human,
-    persona: a.persona,
-    goals: [a.goal],
-    constraints: a.constraints,
-    batna: +a.batnaU.toFixed(2),
-    personality: a.personality,
-    skill: a.skill,
-    weights: Object.fromEntries(Object.entries(a.prefs).map(([k, p]: any) => [k, +p.w.toFixed(2)]))
-  }))
-}, null, 2)}
-            </pre>
-          </details>
-
           <div className="note">
-            Private briefings are isolated in the engine: the Arena only reads each agent's public voice and metrics.
+            Other participants&apos; objectives and targets stay private. In Practice, only your own briefing is shown to you.
           </div>
         </Card>
       </div>
