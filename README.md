@@ -37,6 +37,45 @@ The platform provides an engaging environment for studying negotiation
 dynamics and practicing negotiation skills against intelligent AI
 agents.
 
+## Deploy to Vercel
+
+Deploy the frontend and API as **two Vercel projects** from this repository.
+This keeps Next.js and FastAPI on their supported framework runtimes.
+
+### 1. Deploy the API
+
+- Import the repository as a Vercel project and set **Root Directory** to
+  `backend`.
+- Let Vercel detect the Python/FastAPI framework. The app entry point is
+  `app/main.py`, and dependencies are in `requirements.txt`.
+- Add these environment variables in the Vercel project settings:
+  - `MONGODB_URI`: a production MongoDB Atlas connection string.
+  - `MONGODB_DB_NAME`: the database name (for example,
+    `negotiation_arena`).
+  - `CORS_ORIGINS`: the frontend's exact origin, such as
+    `https://your-frontend.vercel.app` (comma-separated if there is more than
+    one).
+  - The provider key for the configured LLM, such as `GEMINI_API_KEY`.
+- Deploy and verify `https://<api-domain>/api/v1/health` returns a healthy
+  status. Configure MongoDB Atlas network access to permit connections from
+  your deployment environment.
+
+### 2. Deploy the frontend
+
+- Create a second Vercel project from the same repository with **Root
+  Directory** set to `frontend`. Vercel detects Next.js and uses the existing
+  `npm run build` script.
+- Set `NEXT_PUBLIC_API_URL` to the API's origin, for example
+  `https://your-api.vercel.app` (do not append `/api/v1`).
+- Deploy and open the frontend URL. If you change this public variable, trigger
+  a new frontend deployment because Next.js embeds it at build time.
+- For preview deployments, add each frontend preview origin to the API's
+  `CORS_ORIGINS` setting if you need browser requests from those previews.
+
+Keep database credentials and LLM keys only in the backend Vercel project's
+environment variables. Do not use `NEXT_PUBLIC_` for secrets. Local environment
+files are ignored by Git; use the `.env.example` files as templates.
+
 ## Outcomes
 
 1.  Develop a multi-agent simulation where autonomous LLM-powered agents

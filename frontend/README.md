@@ -100,10 +100,12 @@ npm install
 Create a `.env.local` file in the frontend directory.
 
 ```env
-NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1
+NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
-Use the appropriate backend URL for your environment.
+Set this to the backend origin only (without `/api/v1`). For Vercel, configure
+it in the frontend project's environment variables using the deployed backend
+origin, then redeploy the frontend.
 
 Never put private API keys, database credentials or LLM provider secrets in frontend environment variables.
 

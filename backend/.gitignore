@@ -16,6 +16,7 @@ venv/
 env/
 ENV/
 .python-version
+!.python-version
 
 # ==============================
 # Environment Variables / Secrets

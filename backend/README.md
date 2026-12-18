@@ -133,8 +133,16 @@ python -m scripts.test_brain
 |----------|---------|-------------|
 | `OLLAMA_HOST` | http://localhost:11434 | Ollama LLM endpoint |
 | `GEMINI_API_KEY` | — | Google Gemini API key |
+| `MONGODB_URI` | mongodb://localhost:27017 | MongoDB connection string |
+| `MONGODB_DB_NAME` | negotiation_arena | MongoDB database name |
+| `CORS_ORIGINS` | localhost origins | Comma-separated allowed frontend origins |
 
 The LLM wording engine (`llm_wording_engine/`) is optional and used for generating natural-language messages. If no LLM is configured, it falls back to template-based messages.
+
+For Vercel deployment, set the project root to `backend` and configure the
+production database, frontend origin, and LLM credentials as project
+environment variables. See the repository README's
+[Vercel deployment instructions](../README.md#deploy-to-vercel).
 
 ## Extending
 
