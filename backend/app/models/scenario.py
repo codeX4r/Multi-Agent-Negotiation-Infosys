@@ -8,11 +8,20 @@ class TranscriptEntry(BaseModel):
     round: int
     speaker: str
     speaker_id: str
-    decision: Literal["open", "counter", "accept", "reject"]
+    decision: Literal["open", "counter", "accept", "reject", "message"]
     utility: float
     message: str
     offer: Optional[dict] = None
     reasoning: str
+    kind: Literal[
+        "system",
+        "turn_assignment",
+        "round",
+        "deadlock",
+        "mediator_analysis",
+        "mediator_recommendation",
+    ] | None = None
+    deadlock_status: Optional[dict[str, Any]] = None
 
 
 class PartyInfo(BaseModel):

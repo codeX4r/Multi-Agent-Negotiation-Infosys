@@ -48,7 +48,8 @@ CURRENCY: {currency}
 CURRENCY FORMATTING RULES:
 - All monetary values in the Vendor Pricing, Job Offer, and Budget Allocation scenarios are in INR.
 - Use the ₹ symbol for monetary values and never use $, €, £, ¥, or another currency symbol.
-- Preserve the supplied numeric values and their stated units; do not convert or rescale them.
+- Interpret natural-language amounts using the canonical unit of the relevant issue. For Vendor Pricing, "9.3 lakh" means ₹930,000 for price; for Budget Allocation, where issue values are already in lakhs, it means 9.3.
+- Normalize amounts only for internal comparisons and proposed_terms. Preserve a speaker's wording when quoting them, and never change the current offer because of a chat message.
 - Include ₹ in monetary amounts mentioned in your message.
 
 CURRENT NEGOTIATION STATE:
@@ -61,6 +62,11 @@ CURRENT NEGOTIATION STATE:
 The current offer on the table is authoritative and supersedes every earlier offer in the history.
 Never respond to, accept, or describe an earlier offer as though it were current.
 When proposing structured terms, make your message accurately describe those exact terms.
+A proposal is not an acceptance: every required party, including the proposer, must explicitly accept the exact current offer before the negotiation is a deal.
+Use "accept" only for the exact current offer shown above. If you want different terms, use "counter" with those terms instead; never describe a counteroffer as acceptance.
+A chat message is not a structured offer and does not change the current offer. However, chat may state a real budget, limit, willingness, objection, or condition; interpret it and explicitly address it rather than dismissing it as ordinary small talk.
+If a speaker states a numeric budget or limit, acknowledge that exact amount (or its correct canonical equivalent) in your response. If it is outside your acceptable range, say you cannot meet it and explain why without revealing private limits. Do not claim to accept it unless the decision and terms actually accept it.
+Do not call a chat message an offer, counteroffer, or revised terms unless it was submitted as a structured open/counter offer.
 
 DECISION REQUIRED: Choose ONE action:
 - "open": Make the opening offer (only if no current offer)
@@ -73,7 +79,7 @@ RESPOND WITH VALID JSON ONLY matching this schema:
 {{
   "action": "{action_options}",
   "reasoning_summary": "Brief strategic explanation (max 500 chars)",
-  "message": "Natural language message to other parties (max 1000 chars)",
+  "message": "Non-empty natural language message to other parties (max 1000 chars)",
   "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null,
   "concessions": [{{"issue": "...", "previous_value": ..., "new_value": ..., "reason": "..."}}],
   "confidence": 0.0-1.0
@@ -81,6 +87,7 @@ RESPOND WITH VALID JSON ONLY matching this schema:
 
 CONSTRAINTS:
 - proposed_terms MUST contain valid values within issue ranges
+- message MUST contain a non-empty user-facing response; never return an empty or whitespace-only message
 - accept MUST NOT include proposed_terms
 - reject MUST NOT include proposed_terms
 - counter MUST include valid proposed_terms
@@ -127,7 +134,11 @@ def _format_history(history: List[Dict[str, Any]], max_entries: int = 8) -> str:
         offer = entry.get("offer")
         round_num = entry.get("round", "?")
 
-        if decision in ("open", "counter") and offer:
+        if decision == "message":
+            lines.append(
+                f"[Round {round_num}] {speaker} (chat message; non-binding, no structured offer): {message}"
+            )
+        elif decision in ("open", "counter") and offer:
             lines.append(f"[Round {round_num}] {speaker} ({decision}): {message} | Offer: {offer}")
         else:
             lines.append(f"[Round {round_num}] {speaker} ({decision}): {message}")
@@ -320,13 +331,24 @@ class LLMAgent:
 
         # History
         history_summary = _format_history(context.conversation_history)
+        recent_chat_messages = [
+            {
+                "round": entry.get("round"),
+                "speaker": entry.get("speaker"),
+                "message": entry.get("message", ""),
+            }
+            for entry in context.conversation_history
+            if entry.get("decision") == "message"
+        ][-4:]
+        recent_chat_summary = json.dumps(recent_chat_messages, ensure_ascii=False) if recent_chat_messages else "[]"
         message_action_rule = ""
         action_options = "open|counter|accept|reject"
         if self.allow_message_action:
             message_action_rule = (
-                '- "message": Answer an ordinary question or greeting using the conversation history. '
+                '- "message": Respond conversationally to the message and address any stated budget, limit, or condition. '
                 "Do not accept, reject, or change the current offer; proposed_terms must be null.\n"
-                '- A transcript entry marked "(message)" is discussion only, never acceptance or rejection.'
+                '- A transcript entry marked "(message)" is non-binding chat, not a structured offer, acceptance, or rejection; '
+                "its meaning is still relevant context."
             )
             action_options += "|message"
 
@@ -370,6 +392,9 @@ class LLMAgent:
 
 Recent history:
 {history_summary}
+
+Recent chat messages (verbatim; non-binding and not structured offers):
+{recent_chat_summary}
 
 Make your decision now. Return ONLY the JSON object."""
 

@@ -4,6 +4,10 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from app.schemas.negotiation import (
     AnalyzeRequest,
+    DeadlockCheckRequest,
+    DeadlockCheckResponse,
+    MediationRequest,
+    MediationResponse,
     RunRequest,
     StepRequest,
     StepResponse,
@@ -14,7 +18,14 @@ from app.schemas.negotiation import (
 from app.services.negotiation_service import run_negotiation
 from app.engine.orchestrator import (
     LLMProviderUnavailableError,
+    _party_to_profile,
     run_negotiation_step,
+)
+from app.engine.deadlock import DeadlockDetector
+from app.engine.llm_mediator import (
+    MediationProposalError,
+    MediatorProviderUnavailableError,
+    generate_mediation,
 )
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
@@ -69,6 +80,71 @@ async def negotiate_step(req: StepRequest):
         )
     except LLMProviderUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/mediate", response_model=MediationResponse)
+async def mediate_negotiation(req: MediationRequest):
+    """Generate an LLM-backed mediation analysis and validated recommendation."""
+    try:
+        return generate_mediation(req)
+    except MediatorProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MediationProposalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/deadlock-check", response_model=DeadlockCheckResponse)
+async def check_deadlock(req: DeadlockCheckRequest):
+    """Evaluate one completed Practice-mode round with shared detector logic."""
+    party_ids = {party.id for party in req.config.parties}
+    if req.table_by is not None and req.table_by not in party_ids:
+        raise HTTPException(status_code=422, detail="table_by must identify a configured participant")
+    if any(party_id not in party_ids for party_id in [*req.accepts, *req.last_accepts]):
+        raise HTTPException(status_code=422, detail="acceptance state contains an unknown participant")
+
+    table = Terms(**req.table) if req.table is not None else None
+    previous_table = Terms(**req.previous_table) if req.previous_table is not None else None
+    profiles = [
+        _party_to_profile(party, req.config.issues)
+        for party in req.config.parties
+    ]
+    waiting_profiles = [
+        profile for profile in profiles
+        if profile.id != req.table_by
+    ]
+    margin = DeadlockDetector.compute_margin(
+        waiting_profiles,
+        table,
+        req.config.issues,
+    )
+    detector = DeadlockDetector(
+        threshold=req.config.deadlock_after_stalled_rounds,
+        autonomy=req.config.orchestrator_autonomy,
+        stalled_rounds=req.stalled_rounds,
+        last_progress_score=req.last_progress_score,
+        last_offer_key=DeadlockDetector.offer_key(previous_table),
+        last_accepts=req.last_accepts,
+    )
+    detector.record_progress_round(
+        round_no=req.current_round,
+        max_rounds=req.config.rounds_limit,
+        offer_key=DeadlockDetector.offer_key(table),
+        quality=DeadlockDetector.compute_quality(
+            profiles,
+            table,
+            req.config.issues,
+        ),
+        accepted_ids=req.accepts,
+        margin=margin,
+        repeated_offer=req.repeated_offer,
+    )
+    return DeadlockCheckResponse(
+        stalled_rounds=detector.stalled_rounds,
+        risk=detector.risk,
+        progress_score=detector.last_progress_score,
+        detected=detector.should_trigger(),
+        threshold=detector.threshold,
+    )
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):

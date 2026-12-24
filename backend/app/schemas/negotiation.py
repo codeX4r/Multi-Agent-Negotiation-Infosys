@@ -1,7 +1,7 @@
 """API request/response schemas for negotiation endpoints."""
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
 from app.models import NegotiationConfig, SCENARIO_ISSUES
 
@@ -42,11 +42,67 @@ class StepRequest(BaseModel):
         return self
 
 
+class MediationRequest(BaseModel):
+    """Full negotiation context supplied for an LLM-generated mediation."""
+    scenario: Literal["vendor", "job", "budget"]
+    config: NegotiationConfig
+    current_round: int = Field(ge=0)
+    table: dict[str, Any] | None
+    transcript_so_far: list[dict[str, Any]]
+
+    @model_validator(mode="after")
+    def validate_config_scenario(self):
+        issue_ids = {issue.id for issue in self.config.issues}
+        if issue_ids != SCENARIO_ISSUES[self.scenario]:
+            raise ValueError(f"config issues do not match the {self.scenario} scenario")
+        if self.current_round > self.config.rounds_limit:
+            raise ValueError("current_round must be within the configured round limit")
+        return self
+
+
+class DeadlockCheckRequest(BaseModel):
+    """Practice-mode round state evaluated by the shared backend detector."""
+    scenario: Literal["vendor", "job", "budget"]
+    config: NegotiationConfig
+    current_round: int = Field(ge=1)
+    table: dict[str, Any] | None
+    table_by: str | None = None
+    previous_table: dict[str, Any] | None = None
+    stalled_rounds: int = Field(ge=0)
+    last_progress_score: FiniteFloat | None = None
+    accepts: list[str] = Field(default_factory=list)
+    last_accepts: list[str] = Field(default_factory=list)
+    repeated_offer: bool = False
+
+    @model_validator(mode="after")
+    def validate_config_scenario(self):
+        issue_ids = {issue.id for issue in self.config.issues}
+        if issue_ids != SCENARIO_ISSUES[self.scenario]:
+            raise ValueError(f"config issues do not match the {self.scenario} scenario")
+        return self
+
+
+class DeadlockCheckResponse(BaseModel):
+    stalled_rounds: int
+    risk: float
+    progress_score: FiniteFloat | None
+    detected: bool
+    threshold: int
+
+
 class TokenUsage(BaseModel):
     """Token usage for an LLM call."""
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+
+
+class MediationResponse(BaseModel):
+    """LLM mediator analysis and a validated recommendation."""
+    analysis: str = Field(min_length=1, max_length=4000)
+    reasoning: str = Field(min_length=1, max_length=4000)
+    terms: dict[str, Any]
+    token_usage: TokenUsage | None = None
 
 
 class StepResponse(BaseModel):
@@ -116,6 +172,10 @@ __all__ = [
     "RunRequest",
     "StepRequest",
     "StepResponse",
+    "MediationRequest",
+    "MediationResponse",
+    "DeadlockCheckRequest",
+    "DeadlockCheckResponse",
     "AnalyzeRequest",
     "NegotiationResponse",
     "Personality",

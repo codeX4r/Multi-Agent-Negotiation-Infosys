@@ -133,6 +133,7 @@ def test_llm_prompt_provides_inr_units_for_all_monetary_scenarios():
     [
         "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
         "Hello, thanks for sharing the offer.",
+        "The price is too high for me. I can accept a budget of 9.3 lakh.",
     ],
 )
 def test_step_agent_answers_questions_and_greetings_without_deciding(human_message):
@@ -172,8 +173,13 @@ def test_step_agent_answers_questions_and_greetings_without_deciding(human_messa
     assert decision.action == "message"
     assert decision.proposed_terms is None
     system_prompt, user_prompt = mock_provider.complete.call_args.args
+    assert human_message in system_prompt
     assert human_message in user_prompt
-    assert "A transcript entry marked \"(message)\" is discussion only" in system_prompt
+    assert '(chat message; non-binding, no structured offer)' in system_prompt
+    assert 'A transcript entry marked "(message)" is non-binding chat' in system_prompt
+    if "9.3 lakh" in human_message:
+        assert 'For Vendor Pricing, "9.3 lakh" means ₹930,000 for price' in system_prompt
+        assert "explicitly address it rather than dismissing it as ordinary small talk" in system_prompt
 
 
 def test_full_negotiation_agent_does_not_accept_message_action():
@@ -273,6 +279,41 @@ def test_llm_agent_generates_accept():
     assert decision.action == "accept"
     assert decision.proposed_terms is None
     assert decision.confidence == 0.85
+
+
+def test_llm_agent_retries_when_message_is_blank():
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.side_effect = [
+        '''{
+            "action": "accept",
+            "reasoning_summary": "The offer is acceptable",
+            "message": "   ",
+            "proposed_terms": null,
+            "concessions": [],
+            "confidence": 0.85
+        }''',
+        '''{
+            "action": "accept",
+            "reasoning_summary": "The offer is acceptable",
+            "message": "I accept the current offer.",
+            "proposed_terms": null,
+            "concessions": [],
+            "confidence": 0.85
+        }''',
+    ]
+
+    agent = LLMAgent(make_vendor_config(), mock_provider, max_retries=2)
+    context = make_context(
+        scenario="vendor",
+        round_number=2,
+        current_offer=Terms(price=1100000, delivery_days=25, warranty_months=18, payment_days=30),
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "accept"
+    assert decision.message == "I accept the current offer."
+    assert mock_provider.complete.call_count == 2
 
 
 def test_llm_agent_generates_reject():

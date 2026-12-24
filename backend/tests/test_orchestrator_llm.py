@@ -66,6 +66,8 @@ def test_orchestrator_runs_llm_negotiation():
             '{"action": "counter", "reasoning_summary": "Too high", "message": "We can do 10L", "proposed_terms": {"price": 1000000, "delivery_days": 20, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             # Vendor accepts
             '{"action": "accept", "reasoning_summary": "Within range", "message": "Deal", "proposed_terms": null, "concessions": [], "confidence": 0.8}',
+            # Buyer explicitly accepts the Vendor's counteroffer.
+            '{"action": "accept", "reasoning_summary": "The counteroffer works", "message": "I accept these terms.", "proposed_terms": null, "concessions": [], "confidence": 0.8}',
         ]
         mock_create.return_value = mock_provider
 
@@ -74,8 +76,9 @@ def test_orchestrator_runs_llm_negotiation():
         assert result["outcome"] in ["deal", "breakdown", "deadlock"]
         assert "transcript" in result
         assert len(result["transcript"]) >= 2
-        # First entry should be open
-        assert result["transcript"][0]["decision"] == "open"
+        assert result["transcript"][0]["kind"] == "system"
+        opening = next(entry for entry in result["transcript"] if entry["decision"] == "open")
+        assert opening["speaker_id"] == config.opener_id
         # Should have proper structure
         assert "final_terms" in result
         assert "satisfaction" in result
@@ -202,6 +205,7 @@ def test_orchestrator_three_party_job():
             '{"action": "counter", "reasoning_summary": "Need earlier start", "message": "Can we do 18 LPA and 3 weeks?", "proposed_terms": {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}, "concessions": [], "confidence": 0.8}',
             '{"action": "accept", "reasoning_summary": "Matches band and start date", "message": "That works for us.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
             '{"action": "accept", "reasoning_summary": "Within band", "message": "Agreed.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
+            '{"action": "accept", "reasoning_summary": "The package works.", "message": "I accept these terms.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
         ]
         mock_create.return_value = mock_provider
 
@@ -355,35 +359,37 @@ def test_budget_step_uses_normalized_human_offer_and_history():
 
 
 @pytest.mark.parametrize(
-    ("scenario", "old_offer", "latest_offer", "expected_prompt_terms"),
+    ("scenario", "old_offer", "latest_offer", "human_message", "expected_prompt_terms"),
     [
         (
             "vendor",
-            {"price": 1180000, "delivery_days": 30, "warranty_months": 12, "payment_days": 30},
-            {"price": 1210000, "delivery_days": 25, "warranty_months": 18, "payment_days": 15},
-            ("price=₹1,210,000", "delivery=25", "warranty=18", "payment=15"),
+            {"price": 1250000, "delivery_days": 40, "warranty_months": 6, "payment_days": 0},
+            {"price": 930000, "delivery_days": 20, "warranty_months": 24, "payment_days": 30},
+            "I can accept for 9.5 lakh; my budget is 9.3 to 9.8 lakh.",
+            ("price=₹930,000", "delivery=20", "warranty=24", "payment=30"),
         ),
         (
             "job",
             {"salary": 16, "bonus": 1, "start": 5, "remote": 3},
             {"salary": 15.5, "bonus": 1.25, "start": 4, "remote": 2},
+            "Please respond to this latest package and clarify the start date.",
             ("salary=₹15.5 LPA", "bonus=₹1.25 lakh", "start=4", "remote=2"),
         ),
         (
             "budget",
             {"eng": 25, "mkt": 15, "ops": 10, "timeline": 6},
             {"eng": 26, "mkt": 14, "ops": 10, "timeline": 7},
+            "Please respond to my updated allocation package.",
             ("eng=₹26 lakh", "mkt=₹14 lakh", "ops=₹10 lakh", "timeline=7"),
         ),
     ],
 )
 def test_all_step_agents_receive_latest_offer_and_human_message(
-    scenario, old_offer, latest_offer, expected_prompt_terms
+    scenario, old_offer, latest_offer, human_message, expected_prompt_terms
 ):
     config = build_frontend_config(scenario, "collaborative", "collaborative", 8)
     opener = next(party for party in config.parties if party.id == config.opener_id)
     human_author = next(party for party in config.parties if party.id != config.opener_id)
-    human_message = "Please respond to this latest package and clarify the delivery timing."
     transcript = [
         {
             "round": 2,
@@ -565,7 +571,10 @@ def test_negotiate_run_uses_the_configured_scenario_default_opening_offer(scenar
             config=config,
         )
 
-    opening = result["transcript"][0]
+    opening = next(
+        entry for entry in result["transcript"]
+        if entry.get("speaker_id") == config.opener_id and entry["decision"] == "open"
+    )
     expected_offer = opener.target.copy()
     if scenario == "vendor":
         expected_offer = {
@@ -611,9 +620,11 @@ def test_negotiate_run_uses_custom_opening_offer_for_each_scenario(scenario, cus
             config=config,
         )
 
-    assert result["transcript"][0]["speaker_id"] == config.opener_id
-    assert result["transcript"][0]["decision"] == "open"
-    assert result["transcript"][0]["offer"] == custom_offer
+    opening = next(
+        entry for entry in result["transcript"]
+        if entry.get("speaker_id") == config.opener_id and entry["decision"] == "open"
+    )
+    assert opening["offer"] == custom_offer
     assert mock_provider.complete.call_count == 1
 
 
@@ -647,12 +658,16 @@ def test_negotiate_run_returns_inr_formatted_llm_messages():
 
     assert response.status_code == 200
     transcript = response.json()["transcript"]
-    assert transcript[0]["offer"]["price"] == 1050000
-    assert "My offer: ₹10,50,000" in transcript[0]["message"]
+    opening = next(entry for entry in transcript if entry.get("decision") == "open")
+    assert opening["offer"]["price"] == 1050000
+    assert "My offer: ₹10,50,000" in opening["message"]
+    assignments = [entry for entry in transcript if entry.get("kind") == "turn_assignment"]
+    assert assignments
+    assert "assigned the Round" in assignments[0]["message"]
     messages = [entry["message"] for entry in transcript]
     assert "Agreed at ₹10,50,000." in messages
     assert all(not any(symbol in message for symbol in "$€£¥") for message in messages)
-    assert mock_provider.complete.call_count == 1
+    assert mock_provider.complete.call_count == 2
 
 
 def make_job_step_request(config, table, transcript, acting_party_id):
@@ -705,6 +720,76 @@ def test_negotiate_step_rejects_stale_job_table_before_calling_llm():
         "details": None,
     }
     mock_create.assert_not_called()
+
+
+def test_agent_prompt_receives_mediator_analysis_and_recommendation_context():
+    config = build_frontend_config("vendor", "aggressive", "collaborative", 12)
+    recommendation = {
+        "price": 1100000,
+        "delivery_days": 30,
+        "warranty_months": 18,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 1,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "decision": "open",
+            "message": "Opening offer.",
+            "offer": {
+                "price": 1250000,
+                "delivery_days": 40,
+                "warranty_months": 6,
+                "payment_days": 0,
+            },
+        },
+        {
+            "round": 4,
+            "speaker": "Mediator",
+            "speaker_id": "orchestrator",
+            "decision": "message",
+            "message": "Price and delivery are the remaining disagreements.",
+            "offer": None,
+            "kind": "mediator_analysis",
+        },
+        {
+            "round": 4,
+            "speaker": "Mediator",
+            "speaker_id": "orchestrator",
+            "decision": "counter",
+            "message": "Mediator recommendation: ₹11,00,000 and 30-day delivery.",
+            "offer": recommendation,
+            "kind": "mediator_recommendation",
+        },
+    ]
+    rejection = (
+        '{"action": "reject", "reasoning_summary": "Not feasible.", '
+        '"message": "I cannot accept this recommendation.", "proposed_terms": null, '
+        '"concessions": [], "confidence": 0.8}'
+    )
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = Mock()
+        mock_provider.complete.return_value = rejection
+        mock_create.return_value = mock_provider
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/v1/negotiate/step",
+                json={
+                    "scenario": "vendor",
+                    "config": config.model_dump(),
+                    "current_round": 4,
+                    "table": recommendation,
+                    "transcript_so_far": transcript,
+                    "acting_party_id": "vendor",
+                },
+            )
+
+    assert response.status_code == 200
+    prompt = "\n".join(str(arg) for arg in mock_provider.complete.call_args.args)
+    assert "remaining disagreements" in prompt
+    assert "Mediator recommendation" in prompt
+    assert "1100000" in prompt
 
 
 def test_candidate_and_recruiter_receive_the_same_latest_job_offer():
@@ -776,6 +861,7 @@ def test_negotiate_step_answers_questions_and_greetings_without_deciding():
     human_messages = [
         "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
         "Hello, thanks for sharing the offer.",
+        "I can only accept a salary budget of 9.3 Lakh per year.",
     ]
     message_response = (
         '{"action": "message", "reasoning_summary": "Respond to the discussion.", '
@@ -795,7 +881,7 @@ def test_negotiate_step_answers_questions_and_greetings_without_deciding():
 
     with patch("app.engine.llm_provider.create_provider") as mock_create:
         mock_provider = Mock()
-        mock_provider.complete.side_effect = [message_response, message_response]
+        mock_provider.complete.side_effect = [message_response] * len(human_messages)
         mock_create.return_value = mock_provider
 
         with TestClient(app) as client:
@@ -829,7 +915,7 @@ def test_negotiate_step_answers_questions_and_greetings_without_deciding():
 
     for call, human_message in zip(mock_provider.complete.call_args_list, human_messages):
         assert human_message in call.args[1]
-        assert 'A transcript entry marked "(message)" is discussion only' in call.args[0]
+        assert 'A transcript entry marked "(message)" is non-binding chat' in call.args[0]
 
 
 def test_negotiate_step_preserves_explicit_accept_and_reject_decisions():
@@ -881,6 +967,73 @@ def test_negotiate_step_preserves_explicit_accept_and_reject_decisions():
     assert recruiter_response.status_code == 200
     assert recruiter_response.json()["decision"] == "reject"
     assert recruiter_response.json()["deal_reached"] is False
+
+
+def test_negotiate_step_requires_explicit_acceptance_from_proposer():
+    config = build_frontend_config("job", "collaborative", "collaborative", 12)
+    latest_offer = {"salary": 18.5, "bonus": 1.5, "start": 5, "remote": 3}
+    transcript = [
+        {
+            "round": 4,
+            "speaker": "Hiring Mgr",
+            "speaker_id": "manager",
+            "decision": "counter",
+            "message": "Latest package.",
+            "offer": latest_offer,
+        },
+        {
+            "round": 5,
+            "speaker": "Recruiter",
+            "speaker_id": "recruiter",
+            "decision": "accept",
+            "message": "I accept the current package.",
+            "offer": None,
+        },
+    ]
+    accepted = (
+        '{"action": "accept", "reasoning_summary": "The package works.", '
+        '"message": "I accept these terms.", "proposed_terms": null, '
+        '"concessions": [], "confidence": 0.9}'
+    )
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = Mock()
+        mock_provider.complete.side_effect = [accepted, accepted]
+        mock_create.return_value = mock_provider
+
+        with TestClient(app) as client:
+            candidate_response = client.post(
+                "/api/v1/negotiate/step",
+                json=make_job_step_request(
+                    config, latest_offer, transcript, "candidate"
+                ),
+            )
+            manager_response = client.post(
+                "/api/v1/negotiate/step",
+                json=make_job_step_request(
+                    config,
+                    latest_offer,
+                    [
+                        *transcript,
+                        {
+                            "round": 5,
+                            "speaker": "Candidate",
+                            "speaker_id": "candidate",
+                            "decision": "accept",
+                            "message": "I accept the current package.",
+                            "offer": None,
+                        },
+                    ],
+                    "manager",
+                ),
+            )
+
+    assert candidate_response.status_code == 200
+    assert candidate_response.json()["decision"] == "accept"
+    assert candidate_response.json()["deal_reached"] is False
+    assert manager_response.status_code == 200
+    assert manager_response.json()["decision"] == "accept"
+    assert manager_response.json()["deal_reached"] is True
 
 
 if __name__ == "__main__":

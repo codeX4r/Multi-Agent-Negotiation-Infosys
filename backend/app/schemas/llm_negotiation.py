@@ -4,7 +4,7 @@ Defines the structured input/output contracts for LLM-driven negotiation agents.
 """
 
 from typing import Literal, Optional, List
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from app.models import Terms
 
 
@@ -20,10 +20,17 @@ class LLMAgentDecision(BaseModel):
     """Structured decision output from an LLM negotiation agent."""
     action: Literal["open", "counter", "accept", "reject", "message"]
     reasoning_summary: str = Field(..., max_length=500)
-    message: str = Field(..., max_length=1000)
+    message: str = Field(..., min_length=1, max_length=1000)
     proposed_terms: Optional[Terms] = None
     concessions: List[Concession] = Field(default_factory=list)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @field_validator("message")
+    @classmethod
+    def message_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank")
+        return value
 
     @model_validator(mode="after")
     def validate_action_terms(self) -> "LLMAgentDecision":

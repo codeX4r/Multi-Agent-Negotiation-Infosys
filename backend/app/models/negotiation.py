@@ -62,6 +62,9 @@ class NegotiationParty(BaseModel):
     target: dict[str, FiniteFloat]
     walk_away: dict[str, FiniteFloat]
     weights: dict[str, FiniteFloat] = Field(default_factory=dict)
+    goal: str = ""
+    constraints: list[str] = Field(default_factory=list)
+    batna_text: str = ""
 
     @model_validator(mode="after")
     def validate_personality_format(self):

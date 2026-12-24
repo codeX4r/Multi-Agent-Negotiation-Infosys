@@ -24,6 +24,17 @@ def test_llm_agent_decision_validates_action():
         LLMAgentDecision(action="invalid", reasoning_summary="test", message="test", proposed_terms=terms)
 
 
+@pytest.mark.parametrize("message", ["", "   "])
+def test_llm_agent_decision_rejects_blank_messages(message):
+    with pytest.raises(ValueError):
+        LLMAgentDecision(
+            action="accept",
+            reasoning_summary="test",
+            message=message,
+            proposed_terms=None,
+        )
+
+
 def test_accept_decision_no_proposed_terms():
     """Test that accept action cannot have proposed_terms."""
     d = LLMAgentDecision(
