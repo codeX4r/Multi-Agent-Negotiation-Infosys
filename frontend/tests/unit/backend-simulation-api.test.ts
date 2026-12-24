@@ -61,7 +61,7 @@ describe("backend simulation API", () => {
       Buyer: "collaborative",
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost:8000/api/v1/negotiate/run",
+      "http://127.0.0.1:8000/api/v1/negotiate/run",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({

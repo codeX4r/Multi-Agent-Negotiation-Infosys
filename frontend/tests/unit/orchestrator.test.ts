@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NegotiationEngine } from '@/engine/orchestrator';
 import { getScenario } from '@/engine/scenarios';
+import { applyConstraint, utility } from '@/engine/utility';
 import type {
   EngineConfig,
   Agent,
@@ -23,6 +24,7 @@ describe('Orchestrator', () => {
     onHumanTurn: ReturnType<typeof vi.fn>;
     onModal: ReturnType<typeof vi.fn>;
     onEnd: ReturnType<typeof vi.fn>;
+    mediatorTurn: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(async () => {
@@ -59,7 +61,12 @@ describe('Orchestrator', () => {
       onUpdate: vi.fn(),
       onHumanTurn: vi.fn(),
       onModal: vi.fn().mockResolvedValue('extend'),
-      onEnd: vi.fn()
+      onEnd: vi.fn(),
+      mediatorTurn: vi.fn().mockResolvedValue({
+        terms: { price: 1100000, delivery: 30, warranty: 18, payment: 30 },
+        analysis: 'The parties disagree on price and warranty.',
+        reasoning: 'This package is feasible within their reservation values.',
+      }),
     };
 
     engine.init(config, hooks);
@@ -147,6 +154,8 @@ describe('Orchestrator', () => {
       await engine.step();
 
       expect(state.turnCount).toBe(initialTurn + 1);
+      expect(state.turnIdx).toBe(1);
+      expect(state.transcript.some((entry: TranscriptEntry) => entry.text.includes('assigned to'))).toBe(false);
     });
 
     it('calls onThinking for AI agents', async () => {
@@ -315,14 +324,126 @@ describe('Orchestrator', () => {
   describe('Deadlock Detection', () => {
     it('detects stalled negotiation', async () => {
       const state = (engine as any).state;
-      state.deadlock.stalled = 3; // deadlockN = 3
-      state.deadlock.risk = 0.7;
       state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 };
-      state.deadlock.lastM = -0.5; // Set last margin to trigger stall
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      state.deadlock.stalled = 0;
 
-      // Manually check
-      const result = (engine as any).checkDeadlock();
-      expect(result).toBe(true);
+      expect((engine as any).checkDeadlock()).toBe(false);
+      expect(state.deadlock.stalled).toBe(1);
+      expect((engine as any).checkDeadlock()).toBe(false);
+      expect(state.deadlock.stalled).toBe(2);
+      expect((engine as any).checkDeadlock()).toBe(true);
+      expect(state.deadlock.stalled).toBe(3);
+    });
+
+    it('does not trigger before the configured threshold even when risk is high', () => {
+      const state = (engine as any).state;
+      state.round = state.maxRounds;
+      state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 };
+      state.deadlock.stalled = 0;
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      (engine as any).margin = vi.fn().mockReturnValue(-1);
+
+      expect((engine as any).checkDeadlock()).toBe(false);
+      expect(state.deadlock.stalled).toBe(1);
+      expect(state.deadlock.risk).toBeGreaterThanOrEqual(0.7);
+    });
+
+    it('does not reset stalled rounds for a distinct offer that does not materially improve participant utility', () => {
+      const state = (engine as any).state;
+      const previousOffer = { price: 1100000, delivery: 25, warranty: 12, payment: 30 };
+      state.table = { by: 'buyer', x: { ...previousOffer, delivery: 26 }, round: 2, turn: 2 };
+      state.deadlock.lastOfferKey = JSON.stringify(previousOffer);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality({
+        by: 'buyer',
+        x: previousOffer,
+        round: 1,
+        turn: 1,
+      });
+      state.deadlock.stalled = 2;
+
+      expect((engine as any).checkDeadlock()).toBe(true);
+      expect(state.deadlock.stalled).toBe(3);
+    });
+
+    it('resets stalled rounds when a changed offer materially improves the least-satisfied participant', () => {
+      const state = (engine as any).state;
+      const previousOffer = { price: 1200000, delivery: 30, warranty: 12, payment: 30 };
+      const improvedOffer = { price: 1100000, delivery: 25, warranty: 12, payment: 30 };
+      state.table = { by: 'buyer', x: improvedOffer, round: 2, turn: 2 };
+      state.deadlock.lastOfferKey = JSON.stringify(previousOffer);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality({
+        by: 'buyer',
+        x: previousOffer,
+        round: 1,
+        turn: 1,
+      });
+      state.deadlock.stalled = 2;
+
+      expect((engine as any).checkDeadlock()).toBe(false);
+      expect(state.deadlock.stalled).toBe(0);
+      expect(state.deadlock.lastProgressScore).toBe((engine as any).offerQuality(state.table));
+    });
+
+    it('does not reset stalled rounds for margin changes without a new offer', () => {
+      const state = (engine as any).state;
+      state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 2, turn: 2 };
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      state.deadlock.stalled = 2;
+      (engine as any).margin = vi.fn().mockReturnValue(0.5);
+
+      expect((engine as any).checkDeadlock()).toBe(true);
+      expect(state.deadlock.stalled).toBe(3);
+    });
+
+    it('resets stalled rounds when a participant newly accepts the current offer', () => {
+      const state = (engine as any).state;
+      state.table = { by: 'vendor', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 2, turn: 2 };
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      state.deadlock.lastAccepts = [];
+      state.deadlock.stalled = 2;
+      state.accepts = ['buyer'];
+
+      expect((engine as any).checkDeadlock()).toBe(false);
+      expect(state.deadlock.stalled).toBe(0);
+    });
+
+    it('declares a visible breakdown if the stall threshold is reached in silent-clock mode', async () => {
+      const state = (engine as any).state;
+      config.orchestrator.autonomy = 0;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 },
+        round: 1,
+        turn: 1,
+      };
+      state.offers = [{ ...state.table, x: { ...state.table.x } }];
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      state.deadlock.lastAccepts = [];
+      state.deadlock.stalled = 2;
+      state.deadlock.lastM = (engine as any).margin();
+
+      expect((engine as any).checkDeadlock()).toBe(true);
+      await (engine as any).resolveDeadlock();
+
+      expect(state.status).toBe('breakdown');
+      expect(state.transcript.at(-1).kind).toBe('breakdown');
+      expect(state.endReason).toContain('Deadlock threshold reached');
+    });
+
+    it('declares a visible breakdown when automatic mediation is unavailable', async () => {
+      const state = (engine as any).state;
+      config.orchestrator.roles = config.orchestrator.roles.filter((role) => role !== 'mediator');
+
+      await (engine as any).resolveDeadlock();
+
+      expect(state.status).toBe('breakdown');
+      expect(state.endReason).toContain('mediator role is not enabled');
     });
 
     it('detects repeating offers', async () => {
@@ -331,7 +452,6 @@ describe('Orchestrator', () => {
       const offer = { by: 'vendor', x: { price: 1100000, delivery: 20, warranty: 12, payment: 30 }, round: 1, turn: 1 };
       state.offers = [offer, offer, offer]; // Same offer 3 times
       state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 };
-      state.deadlock.lastM = -0.5;
       state.deadlock.stalled = 2;
 
       const result = (engine as any).checkDeadlock();
@@ -393,21 +513,327 @@ describe('Orchestrator', () => {
   });
 
   describe('Mediation', () => {
-    it('creates split-the-difference proposal', async () => {
+    const seedOffers = (state: SimulationState) => {
+      state.offers = [
+        { by: 'buyer', x: { price: 1000000, delivery: 20, warranty: 12, payment: 30 }, round: 1, turn: 1 },
+        { by: 'vendor', x: { price: 1200000, delivery: 30, warranty: 6, payment: 0 }, round: 1, turn: 2 },
+        { by: 'finance', x: { price: 1100000, delivery: 25, warranty: 24, payment: 45 }, round: 1, turn: 3 },
+      ];
+    };
+
+    it.each([2, 3])('automatically mediates at autonomy %s when configured', async (autonomy) => {
+      const state = (engine as any).state as SimulationState;
+      config.orchestrator.autonomy = autonomy as 2 | 3;
+      seedOffers(state);
+
+      await (engine as any).resolveDeadlock();
+
+      expect(state.mediations).toHaveLength(1);
+      expect(state.mediations?.[0].status).toBe('proposed');
+      expect(state.deadlock.detections?.[0]).toMatchObject({
+        resolution: 'mediated',
+        mediationId: state.mediations?.[0].id,
+      });
+      expect(state.transcript.some((entry: TranscriptEntry) => entry.kind === 'mediator_analysis')).toBe(true);
+      expect(state.transcript.some((entry: TranscriptEntry) => entry.kind === 'mediator_recommendation')).toBe(true);
+      expect(hooks.onModal).not.toHaveBeenCalled();
+    });
+
+    it('preserves the transcript and ends explicitly when automatic mediation fails', async () => {
+      const state = (engine as any).state as SimulationState;
+      config.orchestrator.autonomy = 2;
+      seedOffers(state);
+      hooks.mediatorTurn.mockRejectedValueOnce(
+        new Error('FastAPI mediation endpoint http://127.0.0.1:8000/api/v1/negotiate/mediate could not be reached'),
+      );
+      const originalTranscript = [...state.transcript];
+
+      await (engine as any).resolveDeadlock();
+
+      expect(state.status).toBe('breakdown');
+      expect(state.endReason).toContain('Mediation failed: FastAPI mediation endpoint');
+      expect(state.transcript.slice(0, originalTranscript.length)).toEqual(originalTranscript);
+      expect(state.transcript.at(-1)).toMatchObject({
+        kind: 'breakdown',
+        text: expect.stringContaining('Mediation failed'),
+      });
+      expect(state.deadlock.detections?.[0].resolution).toBe('breakdown');
+      expect(state.mediations ?? []).toHaveLength(0);
+    });
+
+    it.each([2, 3])('mediates at the configured stall threshold before the round limit at autonomy %s', async (autonomy) => {
+      const state = (engine as any).state as SimulationState;
+      config.orchestrator.autonomy = autonomy as 2 | 3;
+      seedOffers(state);
+      state.round = 2;
+      state.table = { ...state.offers.at(-1)!, x: { ...state.offers.at(-1)!.x } };
+      state.deadlock.stalled = config.deadlockN - 1;
+      state.deadlock.lastOfferKey = JSON.stringify(state.table.x);
+      state.deadlock.lastProgressScore = (engine as any).offerQuality(state.table);
+      state.deadlock.lastAccepts = [];
+
+      await (engine as any).roundStart();
+
+      expect(state.deadlock.detections?.[0]).toMatchObject({
+        round: 2,
+        stalledRounds: config.deadlockN,
+        resolution: 'mediated',
+      });
+      expect(state.mediations).toHaveLength(1);
+      expect(hooks.onModal).not.toHaveBeenCalled();
+    });
+
+    it('uses the referee choice at autonomy 1 before mediating', async () => {
+      const state = (engine as any).state as SimulationState;
+      config.orchestrator.autonomy = 1;
+      hooks.onModal.mockResolvedValue('mediate');
+      seedOffers(state);
+
+      await (engine as any).resolveDeadlock();
+
+      expect(hooks.onModal).toHaveBeenCalledWith('deadlock', expect.any(Object));
+      expect(state.mediations?.[0].status).toBe('proposed');
+      expect(state.deadlock.detections?.[0].resolution).toBe('mediated');
+    });
+
+    it('records accepted mediation only after every participant accepts the same offer', async () => {
+      const state = (engine as any).state as SimulationState;
+      seedOffers(state);
+      await (engine as any).resolveDeadlock();
+
+      for (const agent of state.agents) {
+        const entry: TranscriptEntry = {
+          turn: state.turnCount + 1,
+          round: state.round,
+          by: agent.id,
+          name: agent.name,
+          kind: 'accept',
+          decision: 'accept',
+          text: 'I accept the mediator proposal.',
+        };
+        (engine as any).commit(agent, 'accept', null, entry, 'neutral');
+        if (state.accepts.length < state.agents.length) {
+          expect(state.status).toBe('running');
+        }
+      }
+
+      expect(state.status).toBe('deal');
+      expect(state.mediations?.[0]).toMatchObject({
+        status: 'accepted',
+        acceptedBy: expect.arrayContaining(state.agents.map((agent) => agent.id)),
+        rejectedBy: [],
+      });
+      expect(state.mediations?.[0].acceptedBy).toHaveLength(state.agents.length);
+      expect(state.transcript.find((entry) =>
+        entry.kind === 'mediator_recommendation' &&
+        entry.mediationId === state.mediations?.[0].id,
+      )?.mediationStatus)
+        .toBe('accepted');
+    });
+
+    it('records distinct LLM analysis and recommendation events before party turns', async () => {
+      const state = (engine as any).state as SimulationState;
+      seedOffers(state);
+
+      await (engine as any).resolveDeadlock();
+
+      expect(state.transcript.slice(-2).map((entry) => entry.kind)).toEqual([
+        'mediator_analysis',
+        'mediator_recommendation',
+      ]);
+      expect(state.transcript.at(-2)?.text).toContain('disagree on price');
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'orchestrator',
+        mediationStatus: 'proposed',
+        rationale: 'This package is feasible within their reservation values.',
+      });
+      expect(state.table?.x).toEqual(state.mediations?.[0].terms);
+    });
+
+    it('records a counteroffer as rejecting mediation and keeps the negotiation open', async () => {
+      const state = (engine as any).state as SimulationState;
+      seedOffers(state);
+      await (engine as any).resolveDeadlock();
+      const vendor = state.agents.find((agent) => agent.id === 'vendor')!;
+      const counter = { price: 1150000, delivery: 25, warranty: 12, payment: 30 };
+      const entry: TranscriptEntry = {
+        turn: state.turnCount + 1,
+        round: state.round,
+        by: vendor.id,
+        name: vendor.name,
+        kind: 'offer',
+        decision: 'counter',
+        text: 'Here is my counteroffer.',
+        x: counter,
+      };
+
+      (engine as any).commit(vendor, 'counter', counter, entry, 'firm');
+
+      expect(state.status).toBe('running');
+      expect(state.table).toMatchObject({ by: vendor.id, x: counter });
+      expect(state.accepts).toEqual([]);
+      expect(state.mediations?.[0]).toMatchObject({
+        status: 'rejected',
+        rejectedBy: [vendor.id],
+      });
+    });
+
+    it('requires every party to re-accept after a mediator-offer rejection', async () => {
+      const state = (engine as any).state as SimulationState;
+      seedOffers(state);
+      await (engine as any).resolveDeadlock();
+      const vendor = state.agents.find((agent) => agent.id === 'vendor')!;
+      const vendorReject: TranscriptEntry = {
+        turn: state.turnCount + 1,
+        round: state.round,
+        by: vendor.id,
+        name: vendor.name,
+        kind: 'message',
+        decision: 'reject',
+        text: 'I cannot accept these mediated terms.',
+      };
+      (engine as any).commit(vendor, 'reject', null, vendorReject, 'firm');
+      expect(state.status).toBe('running');
+      expect(state.accepts).toEqual([]);
+
+      for (const agent of state.agents.filter((party) => party.id !== vendor.id)) {
+        const accept: TranscriptEntry = {
+          turn: state.turnCount + 1,
+          round: state.round,
+          by: agent.id,
+          name: agent.name,
+          kind: 'accept',
+          decision: 'accept',
+          text: 'I accept the current recommendation.',
+        };
+        (engine as any).commit(agent, 'accept', null, accept, 'neutral');
+      }
+      expect(state.status).toBe('running');
+
+      const vendorAccept: TranscriptEntry = {
+        turn: state.turnCount + 1,
+        round: state.round,
+        by: vendor.id,
+        name: vendor.name,
+        kind: 'accept',
+        decision: 'accept',
+        text: 'I accept the exact current recommendation.',
+      };
+      (engine as any).commit(vendor, 'accept', null, vendorAccept, 'neutral');
+
+      expect(state.status).toBe('deal');
+      expect(state.mediations?.[0]).toMatchObject({
+        status: 'accepted',
+        acceptedBy: expect.arrayContaining(state.agents.map((agent) => agent.id)),
+        rejectedBy: [],
+      });
+      expect(state.mediations?.[0].acceptedBy).toHaveLength(state.agents.length);
+    });
+
+    it('marks mediation unresolved when negotiation ends before all participants respond', async () => {
+      const state = (engine as any).state as SimulationState;
+      seedOffers(state);
+      await (engine as any).resolveDeadlock();
+      const buyer = state.agents.find((agent) => agent.id === 'buyer')!;
+      const entry: TranscriptEntry = {
+        turn: state.turnCount + 1,
+        round: state.round,
+        by: buyer.id,
+        name: buyer.name,
+        kind: 'accept',
+        decision: 'accept',
+        text: 'I accept the mediator proposal.',
+      };
+      (engine as any).commit(buyer, 'accept', null, entry, 'neutral');
+
+      (engine as any).end('breakdown', 'Round limit reached without agreement');
+
+      expect(state.mediations?.[0]).toMatchObject({
+        status: 'unresolved',
+        acceptedBy: [buyer.id],
+        rejectedBy: [],
+      });
+      expect(state.backendOutcome).toBe('deadlock');
+    });
+
+    it('does not silently continue when no offers are available to mediate', async () => {
       const state = (engine as any).state;
-      // Add offers from all agents with values that will snap correctly
+      state.offers = [];
+
+      await (engine as any).resolveDeadlock();
+
+      expect(state.status).toBe('breakdown');
+      expect(state.transcript.some((entry: TranscriptEntry) =>
+        entry.kind === 'mediator' && entry.text.includes('no participant offers are available'),
+      )).toBe(true);
+      expect(state.transcript.at(-1).kind).toBe('breakdown');
+    });
+
+    it('generates a feasible compromise using participant preferences and offer history', async () => {
+      const state = (engine as any).state;
       state.offers = [
         { by: 'buyer', x: { price: 1000000, delivery: 20, warranty: 12, payment: 30 }, round: 1, turn: 1 },
         { by: 'vendor', x: { price: 1200000, delivery: 30, warranty: 6, payment: 0 }, round: 1, turn: 2 },
         { by: 'finance', x: { price: 1100000, delivery: 25, warranty: 24, payment: 45 }, round: 1, turn: 3 }
       ];
 
-      (engine as any).mediate();
+      (engine as any).mediateLocally();
 
       expect(state.table).not.toBeNull();
       expect(state.table!.by).toBe('orchestrator');
-      // Price is the average (1000000 + 1200000 + 1100000) / 3 = 1100000
-      expect(Math.round(state.table!.x.price)).toBe(1100000);
+      expect(applyConstraint({ ...state.table!.x }, config.scenarioDef)).toBe(true);
+      for (const agent of state.agents) {
+        expect(Number.isFinite(utility(agent, state.table!.x, config.scenarioDef))).toBe(true);
+      }
+      expect(config.scenarioDef.issues.every((issue) =>
+        state.offers.some((offer: { x: Record<string, number> }) => offer.x[issue.id] === state.table!.x[issue.id]) ||
+        state.agents.some((agent) => {
+          const preference = agent.prefs[issue.id];
+          return preference && (
+            preference.ideal === state.table!.x[issue.id] ||
+            preference.reserve === state.table!.x[issue.id]
+          );
+        }),
+      )).toBe(true);
+    });
+
+    it('uses explicit human chat terms as mediation context without recording them as offers', () => {
+      const state = (engine as any).state;
+      state.offers = [
+        { by: 'buyer', x: { price: 1000000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 },
+        { by: 'vendor', x: { price: 1200000, delivery: 30, warranty: 6, payment: 0 }, round: 1, turn: 2 },
+        { by: 'finance', x: { price: 1100000, delivery: 25, warranty: 24, payment: 45 }, round: 1, turn: 3 },
+      ];
+      state.table = { ...state.offers.at(-1), x: { ...state.offers.at(-1).x } };
+      (engine as any).mediateLocally();
+      const baselineTerms = { ...state.table.x };
+
+      state.table = { ...state.offers.at(-1), x: { ...state.offers.at(-1).x } };
+      state.offers = state.offers.filter((offer: { by: string }) => offer.by !== 'orchestrator');
+      state.mediations = [];
+      state.transcript.push({
+        turn: state.turnCount + 1,
+        round: state.round,
+        by: 'buyer',
+        name: 'Buyer',
+        kind: 'message',
+        human: true,
+        text: 'My budget is 9.3 - 9.8 lakh; delivery within 20 days and warranty for 24 months.',
+      });
+      const offersBeforeMessage = state.offers.length;
+
+      (engine as any).mediateLocally();
+
+      expect(state.table.x.price).toBeLessThan(baselineTerms.price);
+      expect(state.table.x.delivery).toBeLessThanOrEqual(20);
+      expect(state.table.x.warranty).toBeGreaterThanOrEqual(24);
+      expect(state.offers).toHaveLength(offersBeforeMessage + 1);
+      expect(state.offers.at(-1).by).toBe('orchestrator');
+      expect(state.transcript.at(-2)).toMatchObject({
+        by: 'buyer',
+        kind: 'message',
+        human: true,
+      });
     });
 
     it('records mediator message', async () => {
@@ -419,7 +845,7 @@ describe('Orchestrator', () => {
       ];
 
       const initialLength = state.transcript.length;
-      (engine as any).mediate();
+      (engine as any).mediateLocally();
 
       const mediatorMsg = state.transcript.find((t: any) => t.kind === 'mediator');
       expect(mediatorMsg).toBeDefined();
@@ -434,48 +860,121 @@ describe('Orchestrator', () => {
       state.status = 'running';
     });
 
-    it('detects deal when all accept', async () => {
+    it('requires explicit acceptance from the proposal author before declaring a deal', async () => {
       const state = (engine as any).state;
       state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 };
-      state.accepts = ['vendor', 'finance'];
+      state.accepts = ['finance'];
+      engine.hooks.agentTurn = vi.fn(async () => ({
+        decision: 'accept' as const,
+        offer: null,
+        message: 'I accept the current terms.',
+        reasoning: 'The current terms work.',
+      }));
 
-      // Simulate vendor accepting
-      const vendor = state.agents.find((a: Agent) => a.id === 'vendor');
-      vendor!.batnaU = 0.05; // Very low batna so they accept
+      await engine.step();
 
-      await engine.step(); // vendor's turn
+      expect(state.accepts).toEqual(['finance', 'vendor']);
+      expect(state.status).toBe('running');
+      expect(hooks.onEnd).not.toHaveBeenCalledWith('deal');
 
-      // Deal is reached when all parties except proposer have accepted
-      if (state.status === 'deal') {
-        expect(hooks.onEnd).toHaveBeenCalledWith('deal');
-      } else {
-        // Status may still be running if finance hasn't had their turn
-        expect(['running', 'deal']).toContain(state.status);
-      }
+      const buyer = state.agents.find((agent: Agent) => agent.id === 'buyer')!;
+      buyer.human = true;
+      state.waitingHuman = true;
+      const messageResult = engine.humanAct({
+        type: 'message',
+        text: 'I would agree to different price and delivery terms.',
+      });
+
+      expect(messageResult.ok).toBe(true);
+      expect(state.accepts).toEqual(['finance', 'vendor']);
+      expect(state.status).toBe('running');
+
+      state.waitingHuman = true;
+      const acceptResult = engine.humanAct({
+        type: 'accept',
+        text: 'I accept the current terms.',
+      });
+
+      expect(acceptResult.ok).toBe(true);
+      expect(state.accepts).toEqual(['finance', 'vendor', 'buyer']);
+      expect(state.status).toBe('deal');
+      expect(hooks.onEnd).toHaveBeenCalledWith('deal');
     });
 
-    it('ends with breakdown at round limit when choosing to end', async () => {
+    it('does not accept ₹11.1 lakh when the buyer says they accept for ₹10.9 lakh', () => {
+      const state = engine.state!;
+      const buyer = state.agents.find((agent: Agent) => agent.id === 'buyer')!;
+      buyer.human = true;
+      state.waitingHuman = true;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1110000, delivery: 30, warranty: 18, payment: 30 },
+        round: 2,
+        turn: 8,
+      };
+      state.accepts = ['vendor', 'finance'];
+      const text = 'I would like to accept for 10.9 Lakh';
+
+      const messageResult = engine.humanAct({ type: 'message', text });
+
+      expect(messageResult.ok).toBe(true);
+      expect(state.transcript.at(-1)).toMatchObject({
+        by: 'buyer',
+        decision: 'message',
+        text,
+      });
+      expect(state.accepts).toEqual(['vendor', 'finance']);
+      expect(state.status).toBe('running');
+
+      state.waitingHuman = true;
+      const mismatchedAcceptResult = engine.humanAct({ type: 'accept', text });
+
+      expect(mismatchedAcceptResult.err).toContain('No acceptance was recorded');
+      expect(state.accepts).toEqual(['vendor', 'finance']);
+      expect(state.status).toBe('running');
+
+      state.waitingHuman = true;
+      const exactAcceptResult = engine.humanAct({
+        type: 'accept',
+        text: 'I accept these terms.',
+      });
+
+      expect(exactAcceptResult.ok).toBe(true);
+      expect(state.accepts).toEqual(['vendor', 'finance', 'buyer']);
+      expect(state.status).toBe('deal');
+    });
+
+    it.each([0, 1, 2, 3])('ends cleanly at the round limit without requesting mediation at autonomy %s', async (autonomy) => {
       const state = (engine as any).state;
       state.round = 13; // Past maxRounds of 12
       state.pressure = 0.5;
       state.deadlock.extended = false;
-      hooks.onModal.mockResolvedValueOnce('end'); // Choose to end
+      config.orchestrator.autonomy = autonomy as 0 | 1 | 2 | 3;
+      state.offers = [
+        { by: 'buyer', x: { price: 1000000, delivery: 20, warranty: 12, payment: 30 }, round: 1, turn: 1 },
+        { by: 'vendor', x: { price: 1200000, delivery: 30, warranty: 6, payment: 0 }, round: 1, turn: 2 },
+      ];
 
       await (engine as any).roundStart();
 
       expect(state.status).toBe('breakdown');
+      expect(state.endReason).toBe('Round limit reached without agreement');
+      expect(state.mediations).toEqual([]);
+      expect(hooks.onModal).not.toHaveBeenCalled();
     });
 
-    it('extends rounds when autonomy allows', async () => {
+    it('extends rounds only when a configured deadlock-resolution step chooses extension', async () => {
       const state = (engine as any).state;
-      state.round = 13;
+      state.deadlock.ladder = 2;
+      state.deadlock.stalled = config.deadlockN;
       state.deadlock.extended = false;
-      hooks.onModal.mockResolvedValueOnce('extend');
+      config.orchestrator.autonomy = 3;
 
-      await (engine as any).roundStart();
+      await (engine as any).resolveDeadlock();
 
       expect(state.maxRounds).toBe(14);
       expect(state.deadlock.extended).toBe(true);
+      expect(state.deadlock.detections?.[0].resolution).toBe('extended');
     });
   });
 
@@ -561,6 +1060,10 @@ describe('Orchestrator', () => {
       {
         description: 'greetings',
         text: 'Hello, thanks for sharing the offer.',
+      },
+      {
+        description: 'natural-language amount messages',
+        text: 'I can accept for 9.5 lakh.',
       },
     ])('keeps $description discussion-only and preserves the current offer', ({ text }) => {
       const state = engine.state!;

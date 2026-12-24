@@ -1,5 +1,10 @@
 import { test, expect } from '@playwright/test';
-import type { BackendStepRequest, BackendTerms } from '@/lib/backendAdapter';
+import type {
+  BackendDeadlockCheckRequest,
+  BackendScenario,
+  BackendStepRequest,
+  BackendTerms,
+} from '@/lib/backendAdapter';
 
 type OfferField = {
   label: string;
@@ -51,18 +56,49 @@ async function installPracticeBackendMocks(
   requests: BackendStepRequest[],
   options: {
     discussionOnly?: boolean;
+    forceDeadlock?: boolean;
     responseOffers?: (BackendTerms | null)[];
+    mediatorResponseDelayMs?: number;
   } = {},
 ) {
+  let firstMediatorResponseDelayed = false;
   await page.route('**/api/v1/sessions?limit=50', async (route) => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
   });
   await page.route('**/api/v1/negotiate/run', async (route) => {
     await route.fulfill({ status: 500, body: 'Practice must use /negotiate/step.' });
   });
+  await page.route('**/api/v1/negotiate/deadlock-check', async (route) => {
+    const request = route.request().postDataJSON() as BackendDeadlockCheckRequest;
+    const stalledRounds = options.forceDeadlock
+      ? request.stalled_rounds + 1
+      : request.stalled_rounds;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        stalled_rounds: stalledRounds,
+        risk: Math.min(0.97, 0.08 + stalledRounds * 0.18),
+        progress_score: request.last_progress_score ?? 0.5,
+        detected: Boolean(options.forceDeadlock) &&
+          stalledRounds >= request.config.deadlock_after_stalled_rounds,
+        threshold: request.config.deadlock_after_stalled_rounds,
+      }),
+    });
+  });
   await page.route('**/api/v1/negotiate/step', async (route) => {
     const request = route.request().postDataJSON() as BackendStepRequest;
     requests.push(request);
+    if (
+      options.mediatorResponseDelayMs &&
+      !firstMediatorResponseDelayed &&
+      request.transcript_so_far.some((entry) =>
+        entry.speaker_id === 'orchestrator' && entry.kind === 'mediator_recommendation',
+      )
+    ) {
+      firstMediatorResponseDelayed = true;
+      await new Promise((resolve) => setTimeout(resolve, options.mediatorResponseDelayMs));
+    }
     const party = request.config.parties.find(
       (candidate) => candidate.id === request.acting_party_id,
     );
@@ -112,6 +148,27 @@ async function installPracticeBackendMocks(
       }),
     });
   });
+  await page.route('**/api/v1/negotiate/mediate', async (route) => {
+    const request = route.request().postDataJSON() as { scenario: BackendScenario };
+    if (options.mediatorResponseDelayMs) {
+      await new Promise((resolve) => setTimeout(resolve, options.mediatorResponseDelayMs));
+    }
+    const terms = request.scenario === 'vendor'
+      ? { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 }
+      : request.scenario === 'job'
+        ? { salary: 18, bonus: 1.5, start: 5, remote: 3 }
+        : { eng: 20, mkt: 15, ops: 15, timeline: 6 };
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        analysis: 'The participants disagree on price and delivery flexibility.',
+        reasoning: 'The recommendation balances the stated goals and constraints.',
+        terms,
+        token_usage: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+      }),
+    });
+  });
 }
 
 test('Practice questions and greetings remain discussion-only and preserve the table offer', async ({ page }) => {
@@ -140,6 +197,7 @@ test('Practice questions and greetings remain discussion-only and preserve the t
   for (const text of [
     "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
     'Hello, thanks for sharing the offer.',
+    'I can accept for 9.5 lakh.',
   ]) {
     await page.locator('#msginput').fill(text);
     await expect(sendButton).toBeEnabled({ timeout: 20000 });
@@ -174,11 +232,100 @@ test('Practice questions and greetings remain discussion-only and preserve the t
   }
 });
 
+for (const scenario of [
+  { id: 'vendor', title: 'Vendor Pricing' },
+  { id: 'job', title: 'Job Offer' },
+  { id: 'budget', title: 'Project Budget' },
+]) {
+  test(`Practice ${scenario.title} shows mediator intervention inline when deadlock is detected`, async ({ page }) => {
+    const stepRequests: BackendStepRequest[] = [];
+    await installPracticeBackendMocks(page, stepRequests, {
+      forceDeadlock: true,
+      mediatorResponseDelayMs: 1000,
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Start new negotiation' }).click();
+    await page.locator('.modecard:has(h3:has-text("Practice, You play"))').click();
+    await page.locator(`.scard:has(h3:has-text("${scenario.title}"))`).click();
+    await page.getByRole('button', { name: 'Next: Table setup' }).click();
+    await page.getByRole('button', { name: 'Next: Briefing' }).click();
+    await page.getByRole('button', { name: 'Enter Arena' }).click();
+
+    const makeOffer = page.getByRole('button', { name: 'Make offer' });
+    await expect.poll(async () =>
+      stepRequests.length > 0 || await makeOffer.isEnabled(),
+    ).toBe(true);
+    if (stepRequests.length === 0) {
+      await makeOffer.click();
+      await page.getByRole('button', { name: 'Send offer' }).click();
+    }
+    await expect.poll(() => stepRequests.length).toBeGreaterThan(0);
+    const deadlockCard = page.locator('#transcript .msg.deadlock');
+    const analysisCard = page.locator('#transcript .msg.mediator-analysis');
+    const mediatorCard = page.locator('#transcript .msg.mediator-recommendation');
+    const messageInput = page.locator('#msginput');
+    const sendButton = page.getByRole('button', { name: 'Send', exact: true });
+
+    for (let turn = 0; turn < 10 && await mediatorCard.count() === 0; turn++) {
+      const requestCount = stepRequests.length;
+      await messageInput.fill('I am still reviewing the current terms.');
+      await expect(sendButton).toBeEnabled({ timeout: 20000 });
+      await sendButton.click();
+      await expect.poll(() => stepRequests.length, { timeout: 20000 })
+        .toBeGreaterThan(requestCount);
+      const mediatorRequest = stepRequests.find((request) =>
+        request.transcript_so_far.some(
+          (entry) => entry.speaker_id === 'orchestrator' && entry.offer,
+        ),
+      );
+      if (mediatorRequest) {
+        await expect(analysisCard).toBeVisible({ timeout: 1000 });
+        await expect(mediatorCard).toBeVisible({ timeout: 1000 });
+        await expect.poll(() => page.locator('#leftside').evaluate((panel) => {
+          const card = panel.querySelector('.msg.mediator-recommendation');
+          if (!card) return false;
+          const panelRect = panel.getBoundingClientRect();
+          const cardRect = card.getBoundingClientRect();
+          return cardRect.top >= panelRect.top && cardRect.bottom <= panelRect.bottom;
+        })).toBe(true);
+        break;
+      }
+    }
+
+    await expect(mediatorCard).toHaveCount(1, { timeout: 20000 });
+    await expect(deadlockCard).toContainText('DEADLOCK DETECTED');
+    await expect(analysisCard).toContainText('MEDIATOR ANALYSIS');
+    await expect(mediatorCard).toBeVisible();
+    await expect(page.locator('#transcript')).toContainText(/Round 1 \/ \d+/);
+    await expect(mediatorCard).toContainText('MEDIATOR RECOMMENDATION');
+    await expect(deadlockCard).toContainText('Deadlock monitor: 3 stalled round(s) / 3 threshold');
+    await expect(mediatorCard).toContainText('Deadlock monitor: 0 stalled round(s) / 3 threshold');
+    await expect(mediatorCard).toContainText('mediation rejected');
+    await expect(mediatorCard).toContainText('balances the stated goals and constraints');
+    await expect(mediatorCard).toHaveCSS('border-color', 'rgb(213, 168, 64)');
+  });
+}
+
 test('Budget Practice waits for the human Eng opener and sends normalized terms to the AI', async ({ page }) => {
   const stepRequests: BackendStepRequest[] = [];
   const responseMessages: string[] = [];
   await page.route('**/api/v1/sessions?limit=50', async (route) => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+  });
+  await page.route('**/api/v1/negotiate/deadlock-check', async (route) => {
+    const request = route.request().postDataJSON() as BackendDeadlockCheckRequest;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        stalled_rounds: request.stalled_rounds,
+        risk: 0.08,
+        progress_score: request.last_progress_score ?? 0.5,
+        detected: false,
+        threshold: request.config.deadlock_after_stalled_rounds,
+      }),
+    });
   });
   await page.route('**/api/v1/negotiate/step', async (route) => {
     const request = route.request().postDataJSON() as BackendStepRequest;
@@ -247,8 +394,8 @@ test('Budget Practice waits for the human Eng opener and sends normalized terms 
   for (const message of responseMessages) {
     await expect(page.locator('#transcript .msg').filter({ hasText: message })).toHaveCount(1);
   }
-  await expect(page.locator('#transcript')).not.toContainText('Orchestrator');
-  await expect(page.locator('#transcript')).not.toContainText('Round 1 / 9');
+  await expect(page.locator('#transcript')).toContainText('Orchestrator');
+  await expect(page.locator('#transcript')).toContainText(/Round 1 \/ \d+/);
   await expect(page.getByRole('button', { name: 'Make offer' })).toBeEnabled();
 });
 
@@ -273,9 +420,8 @@ for (const scenario of [
 
     await expect(page.getByRole('button', { name: 'Make offer' })).toBeEnabled();
     expect(requests).toHaveLength(0);
-    await expect(page.locator('#transcript')).toContainText('Waiting for the first move');
-    await expect(page.locator('#transcript')).not.toContainText('Session opened.');
-    await expect(page.locator('#transcript')).not.toContainText('Orchestrator');
+    await expect(page.locator('#transcript')).toContainText('Session opened.');
+    await expect(page.locator('#transcript')).toContainText('Orchestrator');
 
     await page.getByRole('button', { name: 'Make offer' }).click();
     await page.getByRole('button', { name: 'Send offer' }).click();
@@ -293,6 +439,7 @@ for (const scenario of [
     )?.message;
     if (!openingMessage) throw new Error('The explicit human opening offer was not sent.');
     await expect(page.locator('#transcript .msg').filter({ hasText: openingMessage })).toHaveCount(1);
+    await expect(page.locator('#transcript')).toContainText(/Round 1 \/ \d+/);
     for (const request of requests) {
       const party = request.config.parties.find(
         (candidate) => candidate.id === request.acting_party_id,
@@ -302,7 +449,7 @@ for (const scenario of [
         hasText: `Mock ${party.role} response.`,
       })).toHaveCount(1);
     }
-    await expect(page.locator('#transcript')).not.toContainText('Orchestrator');
+    await expect(page.locator('#transcript')).toContainText('Orchestrator');
   });
 }
 
@@ -313,6 +460,20 @@ test('Practice actions call the backend step endpoint and update the live transc
 
   await page.route('**/api/v1/sessions?limit=50', async (route) => {
     await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+  });
+  await page.route('**/api/v1/negotiate/deadlock-check', async (route) => {
+    const request = route.request().postDataJSON() as BackendDeadlockCheckRequest;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        stalled_rounds: request.stalled_rounds,
+        risk: 0.08,
+        progress_score: request.last_progress_score ?? 0.5,
+        detected: false,
+        threshold: request.config.deadlock_after_stalled_rounds,
+      }),
+    });
   });
   await page.route('**/api/v1/negotiate/run', async (route) => {
     fullRunRequests.push(route.request().url());
@@ -383,8 +544,9 @@ test('Practice actions call the backend step endpoint and update the live transc
   expect(stepRequests[0].transcript_so_far).toEqual(
     [],
   );
-  await expect(page.locator('#transcript')).not.toContainText('Session opened.');
-  await expect(page.locator('#transcript')).not.toContainText('Round 1 / 12');
+  await expect(page.locator('#transcript')).toContainText('Session opened.');
+  await expect(page.locator('#transcript')).toContainText('Round 1 / 12');
+  await expect(page.locator('#transcript')).toContainText('Orchestrator');
 
   const humanMessage = 'Can you improve the delivery terms?';
   await page.locator('#msginput').fill(humanMessage);

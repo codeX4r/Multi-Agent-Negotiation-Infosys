@@ -30,6 +30,8 @@ import {
   getBackendWording,
   BackendUnavailableError,
   runBackendNegotiationStep,
+  runBackendMediation,
+  checkBackendDeadlock,
   analyzeBackendNegotiation,
   toBackendIssueValues,
   toEngineIssueValues,
@@ -48,6 +50,22 @@ import { clamp, r2 } from "@/engine/types";
 
 
 let activeSim: Simulation | null = null;
+
+function parseOfferKey(value: string | null | undefined): Record<string, number> | null {
+  if (!value) return null;
+  const parsed: unknown = JSON.parse(value);
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    Object.values(parsed).some(
+      (term) => typeof term !== 'number' || !Number.isFinite(term),
+    )
+  ) {
+    throw new Error('The saved deadlock offer state is invalid.');
+  }
+  return parsed as Record<string, number>;
+}
 
 export function useSimulation() {
   const simRef = useRef<Simulation | null>(activeSim);
@@ -241,6 +259,7 @@ export function useSimulation() {
             const currentSim = simRef.current || activeSim;
             const state = currentSim?.getState();
             if (state) {
+              session.setTranscript([...state.transcript]);
               session.setEngineState(state);
               // Compute and set derived metrics
               const scenario = getScenario(state.scenario);
@@ -266,10 +285,16 @@ export function useSimulation() {
             ? async (agent, state) => {
               const participantIds = new Set(state.agents.map((candidate) => candidate.id));
               const transcript = state.transcript
-                .filter((entry) => participantIds.has(entry.by) || (entry.by === 'orchestrator' && Boolean(entry.x)))
+                .filter((entry) =>
+                  participantIds.has(entry.by) ||
+                  (entry.by === 'orchestrator' &&
+                    (Boolean(entry.x) || entry.kind === 'mediator_analysis')),
+                )
                 .map((entry) => ({
                 round: entry.round,
-                speaker: entry.name,
+                speaker: entry.kind === 'mediator_analysis' || entry.kind === 'mediator_recommendation'
+                  ? 'Mediator'
+                  : entry.name,
                 speaker_id: entry.by,
                 decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : (entry.x ? 'counter' : 'message')),
                 message: entry.text,
@@ -307,11 +332,89 @@ export function useSimulation() {
               };
             }
             : undefined,
+          deadlockCheck: useBackendAgentTurns && backendScenario && backendConfig
+            ? async (state) => {
+              const previousTerms = parseOfferKey(state.deadlock.lastOfferKey);
+              const repeatedOffer = state.offers.length >= 3 &&
+                JSON.stringify(state.offers.at(-1)!.x) ===
+                JSON.stringify(state.offers.at(-3)!.x);
+              const response = await checkBackendDeadlock({
+                scenario: backendScenario,
+                config: backendConfig,
+                current_round: state.round,
+                table: state.table
+                  ? toBackendIssueValues(state.table.x, backendScenario)
+                  : null,
+                table_by: state.table?.by ?? null,
+                previous_table: previousTerms
+                  ? toBackendIssueValues(previousTerms, backendScenario)
+                  : null,
+                stalled_rounds: state.deadlock.stalled,
+                last_progress_score: state.deadlock.lastProgressScore ?? null,
+                accepts: [...state.accepts],
+                last_accepts: [...(state.deadlock.lastAccepts ?? [])],
+                repeated_offer: repeatedOffer,
+              });
+              return {
+                stalledRounds: response.stalled_rounds,
+                risk: response.risk,
+                progressScore: response.progress_score,
+                detected: response.detected,
+              };
+            }
+            : undefined,
+          mediatorTurn: useBackendAgentTurns && backendScenario && backendConfig
+            ? async (state) => {
+              const transcript = state.transcript.map((entry) => ({
+                round: entry.round,
+                speaker: entry.name,
+                speaker_id: entry.by,
+                decision: entry.decision ??
+                  (entry.kind === 'walk'
+                    ? 'walk'
+                    : entry.x
+                      ? 'counter'
+                      : 'message'),
+                message: entry.text,
+                offer: entry.x
+                  ? toBackendIssueValues(entry.x, backendScenario)
+                  : null,
+                kind: entry.kind,
+              }));
+              const effectiveConfig = state.maxRounds > backendConfig.rounds_limit
+                ? { ...backendConfig, rounds_limit: state.maxRounds }
+                : backendConfig;
+              const response = await runBackendMediation({
+                scenario: backendScenario,
+                config: effectiveConfig,
+                current_round: state.round,
+                table: state.table
+                  ? toBackendIssueValues(state.table.x, backendScenario)
+                  : null,
+                transcript_so_far: transcript,
+              });
+              if (response.token_usage) {
+                const prev = useSessionStore.getState().tokenUsage ?? { input: 0, output: 0 };
+                useSessionStore.getState().setTokenUsage({
+                  input: prev.input + (response.token_usage.input_tokens ?? 0),
+                  output: prev.output + (response.token_usage.output_tokens ?? 0),
+                });
+              }
+              return {
+                terms: toEngineIssueValues(response.terms, backendScenario),
+                analysis: response.analysis,
+                reasoning: response.reasoning,
+                tokenUsage: {
+                  input: response.token_usage?.input_tokens ?? 0,
+                  output: response.token_usage?.output_tokens ?? 0,
+                },
+              };
+            }
+            : undefined,
           onModal: async (type, data) => {
             if (type === "deadlock") {
               const sessionState = useSessionStore.getState();
               const modalData: DeadlockModalData = {
-                reason: data?.reason === "limit" ? "limit" : "stall",
                 canExtend: Boolean(data?.canExtend),
                 stalled: typeof data?.stalled === "number" ? data.stalled : sessionState.deadlockStalled,
                 deadlockThreshold: typeof data?.deadlockN === "number" ? data.deadlockN : (configDraft.deadlockN || 3),
@@ -744,6 +847,20 @@ export function useSimulation() {
           // Intermediate state — recompute accepts and emo progressively
           const slice = update.transcript.slice(0, i + 1);
           const progressiveState = getProgressiveStateFromTranscript(slice, participants);
+          const currentDeadlockStatus = [...slice]
+            .reverse()
+            .find((entry) => entry.deadlockStatus)?.deadlockStatus;
+          const visibleDetections = (update.state.deadlock.detections ?? []).filter(
+            (detection) => slice.some(
+              (entry) => entry.kind === 'deadlock' && entry.round === detection.round,
+            ),
+          );
+          const deadlock = {
+            ...update.state.deadlock,
+            stalled: currentDeadlockStatus?.stalledRounds ?? 0,
+            risk: currentDeadlockStatus?.risk ?? 0.08,
+            detections: visibleDetections,
+          };
 
           // Build emo per agent from their last seen utility (backend returns uSelf per turn)
           const emo: Record<string, { v: number; a: number; hist: number[]; ahist: number[] }> = {};
@@ -767,6 +884,7 @@ export function useSimulation() {
             turnCount: i + 1,
             table: progressiveState.table,
             accepts: progressiveState.accepts,
+            deadlock,
             emo,
           };
           sessionStore.setEngineState(currentState);

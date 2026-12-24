@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { Scale } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -24,7 +25,7 @@ import {
   getEmotionFace, getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
-import type { Agent, TranscriptEntry, Offer, SimulationState } from '@/engine/types';
+import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -515,7 +516,35 @@ export function ArenaScreen() {
   const human = engineState?.agents.find((a) => a.human) || null;
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
   const participantIds = new Set(engineState?.agents.map((agent) => agent.id) ?? []);
-  const publicTranscript = transcript.filter((entry) => participantIds.has(entry.by));
+  const publicTranscript = transcript.filter(
+    (entry) =>
+      entry.kind !== 'turn_assignment' &&
+      (
+        entry.by === 'orchestrator' ||
+        participantIds.has(entry.by) ||
+        entry.kind === 'mediator' ||
+        entry.kind === 'mediator_analysis' ||
+        entry.kind === 'mediator_recommendation' ||
+        entry.kind === 'deadlock'
+      ),
+  );
+  const interventionCount = publicTranscript.filter(
+    (entry) =>
+      entry.kind === 'mediator' ||
+      entry.kind === 'mediator_analysis' ||
+      entry.kind === 'mediator_recommendation' ||
+      entry.kind === 'deadlock',
+  ).length;
+  const transcriptPanelRef = useRef<HTMLElement | null>(null);
+  const previousInterventionCountRef = useRef(0);
+
+  useEffect(() => {
+    if (interventionCount > previousInterventionCountRef.current) {
+      const panel = transcriptPanelRef.current;
+      panel?.scrollTo({ top: panel.scrollHeight, behavior: 'smooth' });
+    }
+    previousInterventionCountRef.current = interventionCount;
+  }, [interventionCount]);
 
   const msgInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
@@ -836,6 +865,7 @@ export function ArenaScreen() {
         <aside
           className={`card side${leftCollapsed ? ' collapsed' : ''}`}
           id="leftside"
+          ref={transcriptPanelRef}
         >
           <button
             className="colbtn"
@@ -863,6 +893,7 @@ export function ArenaScreen() {
                     key={i}
                     entry={entry}
                     agents={engineState.agents}
+                    scenario={scenario}
                     showReasoning={isSim && mindReveal}
                   />
                 ))}
@@ -1097,6 +1128,11 @@ export function ArenaScreen() {
                   </span>
                   <strong>{Math.round(deadlockRisk * 100)}%</strong>
                 </div>
+                {engineState.deadlock.detections?.at(-1) && (
+                  <div className="metricnote">
+                    Last detected in round {engineState.deadlock.detections.at(-1)!.round}: {engineState.deadlock.detections.at(-1)!.stalledRounds} stalled rounds, {Math.round(engineState.deadlock.detections.at(-1)!.risk * 100)}% risk
+                  </div>
+                )}
                 <div className="bar risk">
                   <span style={{ width: `${deadlockRisk * 100}%` }}></span>
                 </div>
@@ -1152,15 +1188,21 @@ export function ArenaScreen() {
 function TranscriptMsg({
   entry,
   agents,
+  scenario,
   showReasoning,
 }: {
   entry: TranscriptEntry;
   agents: Agent[];
+  scenario: Scenario | null;
   showReasoning: boolean;
 }) {
   const agent = agents.find((item) => item.id === entry.by);
   const isMe = Boolean(agent?.human);
   const isOrchestrator = entry.by === 'orchestrator';
+  const isMediatorAnalysis = entry.kind === 'mediator_analysis';
+  const isMediatorRecommendation = entry.kind === 'mediator_recommendation';
+  const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
+  const isDeadlock = entry.kind === 'deadlock';
   const isEvent = entry.kind === 'event';
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
@@ -1170,6 +1212,12 @@ function TranscriptMsg({
 
   let className = 'msg';
   if (isMe) className += ' me';
+  else if (isMediator) {
+    className += ' mediator';
+    if (isMediatorAnalysis) className += ' mediator-analysis';
+    if (isMediatorRecommendation) className += ' mediator-recommendation';
+  }
+  else if (isDeadlock) className += ' deadlock';
   else if (isRound) className += ' round';
   else if (isEvent) className += ' ev';
   else if (isDeal) className += ' deal';
@@ -1178,16 +1226,59 @@ function TranscriptMsg({
 
   return (
     <div className={className}>
+      {(isMediator || isDeadlock) && (
+        <div className={`mediator-label${isDeadlock ? ' deadlock-label' : ''}`}>
+          <Scale size={14} aria-hidden="true" />
+          <span>
+            {isDeadlock
+              ? 'DEADLOCK DETECTED'
+              : isMediatorAnalysis
+                ? 'MEDIATOR ANALYSIS'
+                : isMediatorRecommendation
+                  ? 'MEDIATOR RECOMMENDATION'
+                  : 'MEDIATOR INTERVENTION'}
+          </span>
+        </div>
+      )}
       <div className="msghead">
-        <strong style={{ color: agent?.color || '#9aa9c2' }}>
-          {agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
+        <strong style={{ color: isMediator ? '#ffd779' : agent?.color || '#9aa9c2' }}>
+          {isMediator ? 'Mediator' : agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
         </strong>
         {entry.tone && <span className={`chipx stc ${entry.tone}`}>{entry.tone}</span>}
         {entry.decision && entry.decision !== 'message' && (
           <span className={`chipx dec ${entry.decision}`}>{entry.decision}</span>
         )}
+        {isMediatorRecommendation && entry.mediationStatus && (
+          <span className={`chipx dec ${entry.mediationStatus}`}>
+            {entry.mediationStatus === 'proposed'
+              ? 'awaiting responses'
+              : `mediation ${entry.mediationStatus}`}
+          </span>
+        )}
       </div>
-      <div className="msgbody">{entry.text}</div>
+      <div className="msgbody">
+        {entry.text.trim() || <span className="msgempty">No response text was provided.</span>}
+      </div>
+      {isMediatorRecommendation && entry.x && scenario && (
+        <p className="msgreason">
+          <strong>Proposed terms:</strong>{' '}
+          {scenario.issues
+            .map((issue) => `${issue.label}: ${fmtVal(issue, entry.x![issue.id])}`)
+            .join(' · ')}
+        </p>
+      )}
+      {isMediatorRecommendation && entry.rationale?.trim() && (
+        <p className="msgreason">
+          <strong>Why the mediator proposed this:</strong> {entry.rationale.trim()}
+        </p>
+      )}
+      {entry.deadlockStatus && (
+        <p className="msgreason">
+          Deadlock monitor: {entry.deadlockStatus.stalledRounds} stalled round(s) /{' '}
+          {entry.deadlockStatus.threshold} threshold ·{' '}
+          {Math.round(entry.deadlockStatus.risk * 100)}% risk
+        </p>
+      )}
       {showRationale && (
         <p className="msgreason">
           <strong>Why they chose this:</strong> {rationale}

@@ -14,6 +14,8 @@ import type {
   Event,
   EventRecord,
   DeadlockState,
+  DeadlockDetection,
+  MediationRecord,
   UtilityHistory,
   OrchestratorRole,
   AutonomyLevel,
@@ -22,7 +24,7 @@ import type {
 import { clamp, clone, r2 } from './types';
 import { fmtVal } from './scenarios';
 
-import { utility, target, progress, limit, applyConstraint, idealOffer, similarity, generateOffer, rangeOf } from './utility';
+import { utility, target, progress, limit, applyConstraint, idealOffer, similarity, generateOffer, rangeOf, snap } from './utility';
 import { updateEmotions, updateTrust, phrase, emotionLabel } from './agent';
 import { PERSONALITIES, CLIMATES, AUTONOMY, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS } from './types';
 import type { AgentThought } from './types';
@@ -117,10 +119,14 @@ export class NegotiationEngine {
         stalled: 0,
         risk: 0.2,
         ladder: 0,
-        lastM: null,
+        lastOfferKey: null,
+        lastProgressScore: null,
+        lastAccepts: [],
         extended: false,
-        riskHist: [0.2]
+        riskHist: [0.2],
+        detections: []
       },
+      mediations: [],
       transcript: [],
       uHist: [],
       status: 'running', // Match prototype: start running immediately
@@ -174,6 +180,11 @@ export class NegotiationEngine {
         uSelf: r2(utility(opener, openingTerms, this.scenario)),
       });
     }
+    this.state.deadlock.lastOfferKey = this.state.table
+      ? JSON.stringify(this.state.table.x)
+      : null;
+    this.state.deadlock.lastProgressScore = this.offerQuality(this.state.table);
+    this.state.deadlock.lastAccepts = [];
     this.recordUtility();
     this.snapshot();
   }
@@ -207,6 +218,7 @@ export class NegotiationEngine {
       }
 
       const agent = S.agents[S.order[S.turnIdx]];
+      this.hooks.onUpdate?.();
 
       if (agent.human) {
         S.waitingHuman = true;
@@ -263,47 +275,21 @@ export class NegotiationEngine {
       0, 1
     );
 
-    // Check round limit
+    // The round limit ends the negotiation; mediation is only triggered by a
+    // configured deadlock detection, never by the limit itself.
     if (S.round > this.effectiveLimit()) {
-      if (auto >= 1 && !S.deadlock.extended) {
-        const choice = auto === 3
-          ? 'extend'
-          : await this.ask('deadlock', {
-            reason: 'limit',
-            canExtend: true,
-            stalled: S.deadlock.stalled,
-            risk: S.deadlock.risk,
-            round: this.effectiveLimit(),
-            maxRounds: this.effectiveLimit(),
-            deadlockN: config.deadlockN,
-          });
-
-        if (choice === 'extend') {
-          S.maxRounds += 2;
-          S.deadlock.extended = true;
-          this.sys('Round limit reached. Extended by 2 rounds (one time only).');
-        } else if (choice === 'mediate') {
-          S.maxRounds = S.round;
-          this.mediate();
-        } else {
-          return this.end('breakdown', 'Declared breakdown at the round limit');
-        }
-      } else {
-        return this.end('breakdown', 'Round limit reached without agreement');
-      }
+      return this.end('breakdown', 'Round limit reached without agreement');
     }
 
-    // Timekeeper announcement
-    if (config.orchestrator.roles.includes('timekeeper') && auto >= 1) {
-      S.transcript.push({
-        turn: S.turnCount,
-        round: S.round,
-        kind: 'round',
-        text: `Round ${S.round} / ${S.maxRounds}`,
-        by: 'orchestrator',
-        name: 'Moderator'
-      });
-    }
+    S.transcript.push({
+      turn: S.turnCount,
+      round: S.round,
+      kind: 'round',
+      text: `Round ${S.round} / ${S.maxRounds}`,
+      by: 'orchestrator',
+      name: 'Moderator'
+    });
+    this.hooks.onUpdate?.();
 
     // Events and deadlock check (after round 1)
     if (S.round >= 2) {
@@ -313,7 +299,13 @@ export class NegotiationEngine {
       }
       if (S.status !== 'running') return;
 
-      if (this.checkDeadlock()) {
+      const deadlockResult = this.hooks.deadlockCheck
+        ? await this.hooks.deadlockCheck(S)
+        : null;
+      const deadlockReached = deadlockResult
+        ? this.applyDeadlockRoundResult(deadlockResult)
+        : this.checkDeadlock();
+      if (deadlockReached) {
         await this.resolveDeadlock();
       }
     }
@@ -413,16 +405,38 @@ export class NegotiationEngine {
   private checkDeadlock(): boolean {
     const S = this.state!;
     const D = S.deadlock;
+    if (!S.table) return false;
     const m = this.margin();
 
     const offs = S.offers;
     const rep = offs.length >= 3 &&
       JSON.stringify(offs[offs.length - 1].x) === JSON.stringify(offs[offs.length - 3].x);
-
-    const imp = D.lastM == null ? 1 : m - D.lastM;
-    D.lastM = m;
-
-    D.stalled = (imp < 0.015 || rep) ? D.stalled + 1 : 0;
+    const offerKey = S.table ? JSON.stringify(S.table.x) : null;
+    const offerChanged = offerKey !== D.lastOfferKey;
+    const accepted = [...S.accepts].sort();
+    const acceptanceAdvanced = accepted.some((id) => !D.lastAccepts?.includes(id));
+    const currentQuality = this.offerQuality(S.table);
+    const hadProgressBaseline = D.lastProgressScore != null;
+    if (!hadProgressBaseline && currentQuality != null) {
+      D.lastProgressScore = currentQuality;
+    }
+    const meaningfulOfferProgress =
+      hadProgressBaseline &&
+      offerChanged &&
+      !rep &&
+      currentQuality != null &&
+      D.lastProgressScore != null &&
+      currentQuality - D.lastProgressScore >= 0.02;
+    const madeProgress =
+      (!hadProgressBaseline && currentQuality != null) ||
+      meaningfulOfferProgress ||
+      acceptanceAdvanced;
+    D.lastOfferKey = offerKey;
+    D.lastAccepts = accepted;
+    D.stalled = madeProgress ? 0 : D.stalled + 1;
+    if (madeProgress && currentQuality != null) {
+      D.lastProgressScore = currentQuality;
+    }
 
     const prog = progress(S);
     D.risk = clamp(
@@ -431,8 +445,30 @@ export class NegotiationEngine {
     );
     D.riskHist.push(r2(D.risk));
 
-    return this.config!.orchestrator.autonomy >= 1 &&
-      (D.stalled >= this.config!.deadlockN || D.risk >= 0.7);
+    return D.stalled >= this.config!.deadlockN;
+  }
+
+  private applyDeadlockRoundResult(
+    result: { stalledRounds: number; risk: number; progressScore: number | null; detected: boolean },
+  ): boolean {
+    const deadlock = this.state!.deadlock;
+    deadlock.stalled = result.stalledRounds;
+    deadlock.risk = result.risk;
+    deadlock.lastProgressScore = result.progressScore;
+    deadlock.lastOfferKey = this.state!.table
+      ? JSON.stringify(this.state!.table.x)
+      : null;
+    deadlock.lastAccepts = [...this.state!.accepts].sort();
+    deadlock.riskHist.push(r2(result.risk));
+    return result.detected;
+  }
+
+  private offerQuality(offer: Offer | null): number | null {
+    if (!offer) return null;
+    const qualities = this.state!.agents.map((agent) =>
+      utility(agent, offer.x, this.scenario!),
+    );
+    return qualities.length ? Math.min(...qualities) : null;
   }
 
   private async resolveDeadlock(): Promise<void> {
@@ -440,12 +476,61 @@ export class NegotiationEngine {
     const D = S.deadlock;
     const config = this.config!;
     const auto = config.orchestrator.autonomy;
+    const detection: DeadlockDetection = {
+      round: S.round,
+      stalledRounds: D.stalled,
+      threshold: config.deadlockN,
+      risk: D.risk,
+      resolution: 'pending',
+    };
+    (D.detections ??= []).push(detection);
+    this.sys(
+      `Deadlock detected after ${D.stalled} consecutive stalled rounds (threshold ${config.deadlockN}).`,
+      'deadlock',
+      {
+        deadlockStatus: {
+          stalledRounds: D.stalled,
+          risk: D.risk,
+          threshold: config.deadlockN,
+        },
+      },
+    );
+    this.hooks.onUpdate?.();
+
+    if (auto === 0) {
+      D.stalled = 0;
+      this.declareDeadlock(
+        detection,
+        'Deadlock threshold reached with the orchestrator in silent-clock mode',
+      );
+      return;
+    }
 
     // Ladder 1: Mediator
-    if (auto >= 2 && D.ladder === 0 && config.orchestrator.roles.includes('mediator')) {
+    if (auto >= 2 && D.ladder === 0) {
       D.ladder = 1;
       D.stalled = 0;
-      this.mediate();
+      if (!config.orchestrator.roles.includes('mediator')) {
+        this.declareDeadlock(detection, 'Deadlock reached; the mediator role is not enabled');
+        return;
+      }
+      let mediation: MediationRecord | null;
+      try {
+        mediation = await this.mediate();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'Unknown mediation service error';
+        this.declareDeadlock(detection, `Mediation failed: ${detail}`);
+        return;
+      }
+      if (!mediation) {
+        this.declareDeadlock(
+          detection,
+          'Deadlock reached; the mediator could not form a feasible proposal',
+        );
+      } else {
+        detection.resolution = 'mediated';
+        detection.mediationId = mediation.id;
+      }
       return;
     }
 
@@ -453,6 +538,7 @@ export class NegotiationEngine {
     if (auto >= 2 && D.ladder <= 1 && config.orchestrator.roles.includes('injector')) {
       D.ladder = 2;
       D.stalled = 0;
+      detection.resolution = 'event';
       await this.drawEvent();
       return;
     }
@@ -476,37 +562,379 @@ export class NegotiationEngine {
     D.stalled = 0;
 
     if (choice === 'mediate') {
-      this.mediate();
+      let mediation: MediationRecord | null;
+      try {
+        mediation = await this.mediate();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : 'Unknown mediation service error';
+        this.declareDeadlock(detection, `Mediation failed: ${detail}`);
+        return;
+      }
+      if (!mediation) {
+        this.declareDeadlock(
+          detection,
+          'Deadlock reached; the mediator could not form a feasible proposal',
+        );
+      } else {
+        detection.resolution = 'mediated';
+        detection.mediationId = mediation.id;
+      }
     } else if (choice === 'extend') {
+      detection.resolution = 'extended';
       S.maxRounds += 2;
       D.extended = true;
       this.sys('Orchestrator: talks extended by 2 rounds (one time).');
     } else {
-      this.end('breakdown', 'Breakdown declared after a stalled negotiation');
+      this.declareDeadlock(detection, 'Breakdown declared after a stalled negotiation');
     }
   }
 
-  private mediate(): void {
-    const S = this.state!;
-    const latest = S.agents
-      .map(a => S.offers.filter(f => f.by === a.id).slice(-1)[0])
-      .filter(Boolean);
+  private declareDeadlock(detection: DeadlockDetection, reason: string): void {
+    detection.resolution = 'breakdown';
+    this.state!.backendOutcome = 'deadlock';
+    this.end('breakdown', reason);
+  }
 
-    if (!latest.length) return;
+  private async mediate(): Promise<MediationRecord | null> {
+    const S = this.state!;
+    if (!S.offers.some((offer) => S.agents.some((party) => party.id === offer.by))) {
+      this.sys('Mediator intervention: no participant offers are available to analyze.', 'mediator');
+      this.hooks.onUpdate?.();
+      return null;
+    }
+
+    if (this.hooks.mediatorTurn) {
+      const mediation = await this.hooks.mediatorTurn(S);
+      const x = clone(mediation.terms);
+
+      for (const previous of S.mediations ?? []) {
+        if (previous.status === 'proposed') {
+          previous.status = 'unresolved';
+          this.updateMediationTranscript(previous);
+        }
+      }
+
+      const record: MediationRecord = {
+        id: (S.mediations?.length ?? 0) + 1,
+        round: S.round,
+        terms: clone(x),
+        analysis: mediation.analysis,
+        reasoning: mediation.reasoning,
+        status: 'proposed',
+        acceptedBy: [],
+        rejectedBy: [],
+      };
+      (S.mediations ??= []).push(record);
+      this.sys(mediation.analysis, 'mediator_analysis', {
+        mediationId: record.id,
+        deadlockStatus: {
+          stalledRounds: S.deadlock.stalled,
+          risk: S.deadlock.risk,
+          threshold: this.config!.deadlockN,
+        },
+      });
+
+      S.table = { x, by: 'orchestrator', round: S.round, turn: S.turnCount };
+      S.accepts = [];
+      S.offers.push({ by: 'orchestrator', x: clone(x), round: S.round, turn: S.turnCount });
+      this.sys(
+        `Mediator recommendation: ${this.formatTerms(x)}.`,
+        'mediator_recommendation',
+        {
+          x: clone(x),
+          mediationId: record.id,
+          mediationStatus: record.status,
+          rationale: mediation.reasoning,
+          deadlockStatus: {
+            stalledRounds: S.deadlock.stalled,
+            risk: S.deadlock.risk,
+            threshold: this.config!.deadlockN,
+          },
+        },
+      );
+      this.recordUtility();
+      this.hooks.onUpdate?.();
+      return record;
+    }
+
+    return this.mediateLocally();
+  }
+
+  private mediateLocally(): MediationRecord | null {
+    const S = this.state!;
+    const partyIds = new Set(S.agents.map(agent => agent.id));
+    const history = S.offers.filter(offer => partyIds.has(offer.by));
+
+    if (!history.length) {
+      this.sys('Mediator intervention: no offers are available to form a compromise.', 'mediator');
+      this.hooks.onUpdate?.();
+      return null;
+    }
+
+    const scenario = this.scenario!;
+    const latestByParty = new Map(
+      S.agents.map(agent => [
+        agent.id,
+        history.filter(offer => offer.by === agent.id).slice(-1)[0],
+      ]),
+    );
+    const conversationalBounds = new Map<string, {
+      direction: 'floor' | 'ceiling';
+      value: number;
+      count: number;
+    }>();
+    for (const entry of S.transcript.filter(item => item.human && item.kind === 'message')) {
+      const text = entry.text.toLowerCase();
+      const human = S.agents.find(agent => agent.id === entry.by);
+      if (!human) continue;
+
+      const issueMentions = scenario.issues.flatMap(issue => {
+        const terms = [issue.id, issue.label, ...(issue.aliases ?? [])]
+          .filter(term => term.length >= 4 || term.includes('₹'));
+        if (issue.id === 'price' && scenario.id === 'vendor' &&
+            /\b(?:budget|afford|expensive|cost)\b/.test(text)) {
+          terms.push('budget', 'afford', 'expensive', 'cost');
+        }
+        return terms.flatMap(term => {
+          const index = text.indexOf(term.toLowerCase());
+          return index < 0 ? [] : [{ issue, index }];
+        });
+      });
+      const numberMatches = [...text.matchAll(/(\d[\d,]*(?:\.\d+)?)(?:\s*(lakhs?|lacs?|l))?/gi)];
+      const hasLakhUnit = /\b(?:lakhs?|lacs?)\b/i.test(text);
+
+      for (const match of numberMatches) {
+        const valueIndex = match.index ?? 0;
+        const nearestMention = issueMentions
+          .map(mention => ({ ...mention, distance: Math.abs(mention.index - valueIndex) }))
+          .filter(mention => mention.distance <= 48)
+          .sort((a, b) => a.distance - b.distance)[0];
+        if (!nearestMention) continue;
+
+        const issue = nearestMention.issue;
+        const preference = human.prefs[issue.id];
+        if (!preference || preference.ideal === preference.reserve) continue;
+        const direction = preference.ideal > preference.reserve ? 'floor' : 'ceiling';
+        let value = Number(match[1].replace(/,/g, ''));
+        if (issue.kind === 'inr' && (match[2] || hasLakhUnit)) value *= 100000;
+        if (value < issue.min || value > issue.max) continue;
+
+        const previous = conversationalBounds.get(issue.id);
+        const strictest = previous
+          ? direction === 'floor'
+            ? Math.max(previous.value, value)
+            : Math.min(previous.value, value)
+          : value;
+        conversationalBounds.set(issue.id, {
+          direction,
+          value: strictest,
+          count: (previous?.count ?? 0) + 1,
+        });
+      }
+    }
+
+    const candidateValues = new Map<string, number[]>();
+    for (const issue of scenario.issues) {
+      const values = new Set<number>();
+      const addCandidate = (value: number | undefined) => {
+        if (value == null || !Number.isFinite(value)) return;
+        values.add(snap(issue, value));
+      };
+
+      addCandidate(issue.min);
+      addCandidate(issue.max);
+      if (S.table) addCandidate(S.table.x[issue.id]);
+      addCandidate(conversationalBounds.get(issue.id)?.value);
+      for (const offer of history) addCandidate(offer.x[issue.id]);
+      for (const agent of S.agents) {
+        const preference = agent.prefs[issue.id];
+        if (!preference) continue;
+        addCandidate(preference.ideal);
+        addCandidate(preference.reserve);
+        addCandidate(
+          preference.reserve + (preference.ideal - preference.reserve) * target(agent, S),
+        );
+      }
+      candidateValues.set(issue.id, [...values]);
+    }
 
     const x: Record<string, number> = {};
-    this.scenario!.issues.forEach(is => {
-      x[is.id] = latest.reduce((s, f) => s + f!.x[is.id], 0) / latest.length;
-    });
+    for (const issue of scenario.issues) {
+      if (issue.derived) continue;
+      const partyValues = S.agents.map(agent => {
+        const offer = latestByParty.get(agent.id);
+        const preference = agent.prefs[issue.id];
+        return offer?.x[issue.id] ??
+          (preference ? (preference.ideal + preference.reserve) / 2 : (issue.min + issue.max) / 2);
+      });
+      x[issue.id] = partyValues.reduce((sum, value) => sum + value, 0) / partyValues.length;
+    }
 
-    if (!applyConstraint(x, this.scenario!)) return;
+    if (!applyConstraint(x, scenario)) {
+      this.sys('Mediator intervention: the available offers do not produce a feasible compromise.', 'mediator');
+      this.hooks.onUpdate?.();
+      return null;
+    }
+
+    const score = (terms: Record<string, number>): number => {
+      const candidate = clone(terms);
+      if (!applyConstraint(candidate, scenario)) return Number.NEGATIVE_INFINITY;
+
+      const surpluses = S.agents.map(agent =>
+        utility(agent, candidate, scenario) - agent.batnaU,
+      );
+      const leastSurplus = Math.min(...surpluses);
+      const averageSurplus = surpluses.reduce((sum, value) => sum + value, 0) / surpluses.length;
+      const reserveViolations = S.agents.reduce((total, agent) =>
+        total + scenario.issues.reduce((issueTotal, issue) => {
+          const preference = agent.prefs[issue.id];
+          if (!preference || issue.derived) return issueTotal;
+          const lower = Math.min(preference.ideal, preference.reserve);
+          const upper = Math.max(preference.ideal, preference.reserve);
+          const outside = Math.max(lower - candidate[issue.id], 0) +
+            Math.max(candidate[issue.id] - upper, 0);
+          return issueTotal + (outside / rangeOf(issue)) * (agent.w[issue.id] || 0);
+        }, 0),
+      0);
+      const historyDistance = S.agents.reduce((total, agent) => {
+        const offer = latestByParty.get(agent.id);
+        if (!offer) return total;
+        return total + scenario.issues.reduce((distance, issue) =>
+          distance + Math.abs(candidate[issue.id] - offer.x[issue.id]) / rangeOf(issue),
+        0);
+      }, 0) / Math.max(1, S.agents.length * scenario.issues.length);
+      const conversationalViolation = scenario.issues.reduce((total, issue) => {
+        const bound = conversationalBounds.get(issue.id);
+        if (!bound) return total;
+        const violation = bound.direction === 'floor'
+          ? Math.max(bound.value - candidate[issue.id], 0)
+          : Math.max(candidate[issue.id] - bound.value, 0);
+        return total +
+          (violation / rangeOf(issue)) * Math.min(2, bound.count);
+      }, 0);
+
+      return leastSurplus * 3 + averageSurplus -
+        reserveViolations * 0.25 - historyDistance * 0.05 -
+        conversationalViolation * 1.5;
+    };
+
+    for (let pass = 0; pass < 3; pass++) {
+      for (const issue of scenario.issues) {
+        if (issue.derived) continue;
+        let bestTerms = clone(x);
+        let bestScore = score(bestTerms);
+        for (const value of candidateValues.get(issue.id) ?? []) {
+          const candidate = { ...x, [issue.id]: value };
+          const candidateScore = score(candidate);
+          if (candidateScore > bestScore) {
+            bestTerms = candidate;
+            bestScore = candidateScore;
+          }
+        }
+        Object.assign(x, bestTerms);
+        if (!applyConstraint(x, scenario)) {
+          this.sys('Mediator intervention: the available offers do not produce a feasible compromise.', 'mediator');
+          this.hooks.onUpdate?.();
+          return null;
+        }
+      }
+    }
 
     S.table = { x, by: 'orchestrator', round: S.round, turn: S.turnCount };
     S.accepts = [];
     S.offers.push({ by: 'orchestrator', x: clone(x), round: S.round, turn: S.turnCount });
-    this.sys(`Mediator: here is a split-the-difference proposal. ${this.formatTerms(x)}.`, 'mediator', { x: clone(x) });
+    const record: MediationRecord = {
+      id: (S.mediations?.length ?? 0) + 1,
+      round: S.round,
+      terms: clone(x),
+      analysis: 'A locally generated compromise based on participant preferences and offers.',
+      reasoning: 'The available offers and reservation constraints informed these terms.',
+      status: 'proposed',
+      acceptedBy: [],
+      rejectedBy: [],
+    };
+    for (const previous of S.mediations ?? []) {
+      if (previous.status === 'proposed') {
+        previous.status = 'unresolved';
+        this.updateMediationTranscript(previous);
+      }
+    }
+    (S.mediations ??= []).push(record);
+    this.sys(
+      `Mediator: balancing each party's priorities and reservation constraints against the current terms and offer history, I propose ${this.formatTerms(x)}.`,
+      'mediator',
+      {
+        x: clone(x),
+        mediationId: record.id,
+        mediationStatus: record.status,
+        deadlockStatus: {
+          stalledRounds: S.deadlock.stalled,
+          risk: S.deadlock.risk,
+          threshold: this.config!.deadlockN,
+        },
+      },
+    );
     this.recordUtility();
     this.hooks.onUpdate?.();
+    return record;
+  }
+
+  private currentMediation(): MediationRecord | null {
+    const S = this.state!;
+    const record = S.mediations?.[S.mediations.length - 1];
+    if (
+      !record ||
+      !['proposed', 'rejected'].includes(record.status) ||
+      S.table?.by !== 'orchestrator' ||
+      !Object.keys(record.terms).every((issue) => record.terms[issue] === S.table!.x[issue])
+    ) {
+      return null;
+    }
+    return record;
+  }
+
+  private mediatorOfferIsCurrent(): boolean {
+    const S = this.state!;
+    const record = S.mediations?.[S.mediations.length - 1];
+    return Boolean(
+      record &&
+      S.table?.by === 'orchestrator' &&
+      Object.keys(record.terms).every((issue) => record.terms[issue] === S.table!.x[issue]),
+    );
+  }
+
+  private updateMediationTranscript(record: MediationRecord): void {
+    const proposal = this.state!.transcript.find(
+      (entry) =>
+        (entry.kind === 'mediator' || entry.kind === 'mediator_recommendation') &&
+        entry.mediationId === record.id,
+    );
+    if (proposal) proposal.mediationStatus = record.status;
+  }
+
+  private recordMediationResponse(
+    agentId: string,
+    decision: 'accept' | 'counter' | 'reject' | 'walk' | 'message' | 'open',
+  ): void {
+    const S = this.state!;
+    const record = this.currentMediation();
+    if (!record) return;
+
+    if (decision === 'accept') {
+      record.rejectedBy = record.rejectedBy.filter((id) => id !== agentId);
+      if (!record.acceptedBy.includes(agentId)) record.acceptedBy.push(agentId);
+      record.status = record.acceptedBy.length === S.agents.length
+        ? 'accepted'
+        : record.rejectedBy.length
+          ? 'rejected'
+          : 'proposed';
+    } else if (decision === 'counter' || decision === 'reject' || decision === 'walk') {
+      S.accepts = [];
+      record.acceptedBy = [];
+      if (!record.rejectedBy.includes(agentId)) record.rejectedBy.push(agentId);
+      record.status = 'rejected';
+    }
+    this.updateMediationTranscript(record);
   }
 
   // ---------------------------------------------------------------------------
@@ -530,6 +958,7 @@ export class NegotiationEngine {
 
     if (backendTurn) {
       if (backendTurn.decision === 'walk') {
+        this.recordMediationResponse(agent.id, 'walk');
         const feel = emotionLabel(S.emo[agent.id] || { v: 0, a: 0 });
         const lastSpk = table && table.by !== agent.id ? table.by : null;
         const trustIn = lastSpk && S.trust[agent.id]?.[lastSpk] != null
@@ -636,7 +1065,7 @@ export class NegotiationEngine {
       kind: decision === 'accept'
         ? 'accept'
         : decision === 'reject'
-          ? 'breakdown'
+          ? this.mediatorOfferIsCurrent() ? 'message' : 'breakdown'
           : decision === 'message'
             ? 'message'
             : 'offer',
@@ -660,6 +1089,8 @@ export class NegotiationEngine {
     tone: 'warm' | 'firm' | 'wary' | 'pushy' | 'neutral'
   ): void {
     const S = this.state!;
+    const mediatorOfferIsCurrent = this.mediatorOfferIsCurrent();
+    this.recordMediationResponse(agent.id, decision);
     const prevByA = S.offers.filter(f => f.by === agent.id).slice(-1)[0];
 
     if (decision === 'accept') {
@@ -672,6 +1103,7 @@ export class NegotiationEngine {
         S.trust[agent.id][by] = clamp(S.trust[agent.id][by] + 0.03, 0.02, 0.98);
       }
     } else if (x) {
+      const isOpeningOffer = !S.table;
       S.agents.forEach(o => {
         if (o.id === agent.id) return;
         const ref = prevByA ? prevByA.x : (S.table && S.table.x);
@@ -683,6 +1115,10 @@ export class NegotiationEngine {
       S.table = { x: clone(x), by: agent.id, round: S.round, turn: S.turnCount + 1 };
       S.accepts = [];
       S.offers.push({ by: agent.id, x: clone(x), round: S.round, turn: S.turnCount + 1 });
+      if (isOpeningOffer) {
+        S.deadlock.lastOfferKey = JSON.stringify(S.table.x);
+        S.deadlock.lastProgressScore = this.offerQuality(S.table);
+      }
     }
 
     // Tone-based trust update
@@ -712,8 +1148,7 @@ export class NegotiationEngine {
 
     // Check for deal
     if (S.table) {
-      const need = S.agents.filter(o => o.id !== S.table!.by).map(o => o.id);
-      if (need.every(id => S.accepts.includes(id))) {
+      if (S.agents.every(party => S.accepts.includes(party.id))) {
         this.snapshot();
         this.end('deal', 'All parties accepted');
         return;
@@ -722,7 +1157,7 @@ export class NegotiationEngine {
 
     this.snapshot();
     this.hooks.onTurn?.(entry);
-    if (decision === 'reject') {
+    if (decision === 'reject' && !mediatorOfferIsCurrent) {
       this.end('breakdown', `${agent.name} rejected the offer`);
     }
   }
@@ -744,6 +1179,7 @@ export class NegotiationEngine {
 
     if (act.type === 'walk') {
       S.waitingHuman = false;
+      this.recordMediationResponse(human.id, 'walk');
       S.transcript.push({
         turn: S.turnCount + 1,
         round: S.round,
@@ -763,8 +1199,16 @@ export class NegotiationEngine {
     let x: Record<string, number> | null = null;
 
     if (act.type === 'accept') {
-      if (!S.table || S.table.by === human.id) {
-        return { err: 'There is no offer from another party to accept.' };
+      if (!S.table) {
+        return { err: 'There is no offer to accept.' };
+      }
+      if (
+        act.text &&
+        /[\d₹]|\b(?:rs\.?|inr|lakhs?|lacs?|price|cost|delivery|deliver|warranty|guarantee|payment|net|days?|months?|weeks?)\b/i.test(act.text)
+      ) {
+        return {
+          err: 'This text specifies offer terms, so it cannot confirm the current offer. Clear the text to accept the current terms, or send it as chat or a structured counteroffer. No acceptance was recorded.',
+        };
       }
     }
 
@@ -948,8 +1392,19 @@ export class NegotiationEngine {
   private end(status: SessionStatus, reason: string): void {
     const S = this.state!;
     if (S.status !== 'running') return;
+    for (const mediation of S.mediations ?? []) {
+      if (mediation.status === 'proposed') {
+        mediation.status = 'unresolved';
+        this.updateMediationTranscript(mediation);
+      }
+    }
     S.status = status;
     S.endReason = reason;
+    if (status === 'deal') {
+      S.backendOutcome = 'deal';
+    } else if (S.backendOutcome !== 'deadlock') {
+      S.backendOutcome = /deadlock|stalled|round limit/i.test(reason) ? 'deadlock' : 'breakdown';
+    }
     this.sys(status === 'deal' ? `Deal reached. ${this.formatTerms(S.table!.x)}.` : `Session ended: ${reason}.`, status === 'deal' ? 'deal' : 'breakdown');
     this.snapshot();
     this.hooks.onEnd?.(status);

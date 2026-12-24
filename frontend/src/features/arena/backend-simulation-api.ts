@@ -38,6 +38,8 @@ export interface BackendTranscriptEntry<Terms = BackendTerms> {
   speaker: string;
   speaker_id?: string;
   decision: string;
+  kind?: 'system' | 'turn_assignment' | 'round' | 'deadlock' | 'mediator_analysis' | 'mediator_recommendation';
+  deadlock_status?: { stalled_rounds: number; risk: number; threshold: number };
   utility: number;
   message: string;
   offer: Terms | null;
@@ -70,6 +72,20 @@ export interface ParetoReport {
 export interface BackendAnalytics {
   zopa: ZopaReport;
   pareto: ParetoReport | null;
+  deadlock?: {
+    detected: boolean;
+    threshold: number;
+    stalled_rounds: number;
+    stalled_rounds_peak: number;
+    final_risk: number;
+    risk_history: number[];
+    interventions: Array<{
+      round: number;
+      action: 'mediate' | 'declare_deadlock';
+      stalled_rounds: number;
+      risk?: number;
+    }>;
+  };
 }
 
 export interface TokenUsage {
