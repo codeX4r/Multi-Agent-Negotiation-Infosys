@@ -6,3 +6,4 @@ export * from './exportTypes';
 export * from './exportJson';
 export * from './exportCsv';
 export * from './exportPdf';
+export * from './savedSessionExport';
