@@ -5,7 +5,7 @@ import type { BackendAnalytics, IssueZopa, ParetoReport } from '@/features/arena
 const API_URL =
   process.env.NEXT_PUBLIC_API_URL ||
   process.env.NEXT_PUBLIC_API_BASE_URL ||
-  'http://localhost:8000';
+  'http://127.0.0.1:8000';
 
 /**
  * Compute ZOPA and Pareto efficiency analytics matching backend/app/engine/analytics.py.
@@ -210,7 +210,20 @@ export async function persistPracticeSession(
       offer: entry.x ?? null,
       reasoning: entry.rationale ?? '',
     })),
-    analytics,
+    analytics: {
+      ...(analytics ?? {}),
+      practice_deadlock: {
+        detected: (engineState.deadlock.detections?.length ?? 0) > 0,
+        stalled_rounds_peak: Math.max(
+          engineState.deadlock.stalled,
+          ...(engineState.deadlock.detections ?? []).map((entry) => entry.stalledRounds),
+        ),
+        final_risk: engineState.deadlock.risk,
+        risk_history: engineState.deadlock.riskHist,
+        detections: engineState.deadlock.detections ?? [],
+      },
+      mediations: engineState.mediations ?? [],
+    },
     parties: engineState.agents.map((agent) => ({
       id: agent.id,
       role: agent.name,

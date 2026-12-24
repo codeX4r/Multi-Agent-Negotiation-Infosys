@@ -2220,6 +2220,25 @@
     justify-self: end;
   }
 
+  .backend-turn.orchestrator-event {
+    max-width: 90%;
+    border-color: #536987;
+    background: #182637;
+    justify-self: center;
+  }
+
+  .backend-round-separator {
+    justify-self: center;
+    padding: 5px 14px;
+    border: 1px solid #536987;
+    border-radius: 999px;
+    color: #bdd0e8;
+    background: #142235;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+
   .backend-turn.opener .metricline strong {
     color: #9bdcff;
   }
@@ -2296,6 +2315,55 @@
     font-style: normal;
   }
 
+  .msg.mediator {
+    align-self: center;
+    width: 100%;
+    max-width: 100%;
+    border: 1px solid #d5a840;
+    background: linear-gradient(135deg, #382d16, #222b3d);
+    box-shadow: 0 0 0 1px #d5a84033, 0 8px 24px #0005;
+    color: #fff0c2;
+    font-style: normal;
+  }
+
+  .msg.deadlock {
+    align-self: center;
+    width: 100%;
+    max-width: 100%;
+    border: 1px solid #d87878;
+    background: linear-gradient(135deg, #3a2024, #242b3d);
+    box-shadow: 0 0 0 1px #d8787833, 0 8px 24px #0005;
+    color: #ffe0df;
+    font-style: normal;
+  }
+
+  .mediator-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 8px;
+    color: #ffd779;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.1em;
+  }
+
+  .deadlock-label {
+    color: #ffaaa7;
+  }
+
+  .metricnote {
+    margin-top: 5px;
+    color: var(--color-muted);
+    font-size: 10px;
+    line-height: 1.4;
+  }
+
+  .msg.mediator .msgbody {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
   .msg.deal {
     border-color: var(--color-green);
     background: #143528;
@@ -2308,6 +2376,11 @@
     background: #3a1a20;
     color: #ffd5d8;
     font-style: normal;
+  }
+
+  .msgempty {
+    color: #ffcf78;
+    font-style: italic;
   }
 
   .msg.round {

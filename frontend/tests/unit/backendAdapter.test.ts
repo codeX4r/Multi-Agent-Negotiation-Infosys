@@ -10,6 +10,7 @@ import {
   getProgressiveStateFromTranscript,
   mapBackendVendorTerms,
   runBackendNegotiation,
+  runBackendMediation,
   runBackendNegotiationStep,
   runBackendScenarioNegotiation,
   toBackendIssueValues,
@@ -568,7 +569,7 @@ describe('backend adapter', () => {
     expect(update.tableOffer?.x).not.toHaveProperty('payment');
   });
 
-  it('keeps internal transcript events out of participant identity mapping', async () => {
+  it('filters unclassified coordinator internals from the public transcript', async () => {
     const responseWithInternalEvent = {
       ...response,
       transcript: [
@@ -593,11 +594,73 @@ describe('backend adapter', () => {
     const backendResult = await runBackendNegotiation(vendor, buyer, 8);
     const update = adaptBackendResult(backendResult, baseState, [buyer, vendor]);
 
-    expect(update.transcript.at(-1)).toMatchObject({
-      by: 'orchestrator',
-      name: 'Orchestrator',
-      decision: 'message',
-      text: 'Internal round status.',
+    expect(update.transcript.some((entry) => entry.text === 'Internal round status.')).toBe(false);
+  });
+
+  it('maps typed coordinator events and their live deadlock status', () => {
+    const responseWithCoordinatorEvents = {
+      ...response,
+      transcript: [
+        {
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          utility: 0,
+          message: 'Negotiation started.',
+          offer: null,
+          reasoning: '',
+          kind: 'system' as const,
+        },
+        {
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          utility: 0,
+          message: 'Orchestrator assigned the Round 1 turn to Vendor.',
+          offer: null,
+          reasoning: '',
+          kind: 'turn_assignment' as const,
+        },
+        {
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          utility: 0,
+          message: 'Round 1 / 10',
+          offer: null,
+          reasoning: '',
+          kind: 'round' as const,
+          deadlock_status: { stalled_rounds: 0, risk: 0.08, threshold: 3 },
+        },
+        {
+          round: 3,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          utility: 0,
+          message: 'Deadlock detected.',
+          offer: null,
+          reasoning: '',
+          kind: 'deadlock' as const,
+          deadlock_status: { stalled_rounds: 3, risk: 0.71, threshold: 3 },
+        },
+      ],
+    } satisfies Parameters<typeof adaptBackendResult>[0];
+
+    const update = adaptBackendResult(responseWithCoordinatorEvents, baseState, [vendor, buyer]);
+    expect(update.transcript.map(({ kind, text }) => [kind, text])).toEqual([
+      ['system', 'Negotiation started.'],
+      ['turn_assignment', 'Orchestrator assigned the Round 1 turn to Vendor.'],
+      ['round', 'Round 1 / 10'],
+      ['deadlock', 'Deadlock detected.'],
+    ]);
+    expect(update.transcript.at(-1)?.deadlockStatus).toEqual({
+      stalledRounds: 3,
+      risk: 0.71,
+      threshold: 3,
     });
   });
 
@@ -610,7 +673,7 @@ describe('backend adapter', () => {
     await runBackendNegotiation(vendor, buyer, 8);
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:8000/api/v1/negotiate/run',
+      'http://127.0.0.1:8000/api/v1/negotiate/run',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({
@@ -621,6 +684,24 @@ describe('backend adapter', () => {
         }),
       }),
     );
+  });
+
+  it('accepts explicit nulls for optional transcript metadata from FastAPI', async () => {
+    const responseWithNullMetadata = {
+      ...response,
+      transcript: response.transcript.map((entry) => ({
+        ...entry,
+        kind: null,
+        deadlock_status: null,
+      })),
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(responseWithNullMetadata), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runBackendNegotiation(vendor, buyer, 8))
+      .resolves.toEqual(responseWithNullMetadata);
   });
 
   it('posts and validates one configured Practice turn at the step endpoint', async () => {
@@ -637,6 +718,7 @@ describe('backend adapter', () => {
       roles: [],
       autonomy: 2,
     });
+
     const config = buildBackendScenarioConfig(engineConfig);
     const request = {
       scenario: 'vendor' as const,
@@ -686,7 +768,7 @@ describe('backend adapter', () => {
 
     await expect(runBackendNegotiationStep(request)).resolves.toEqual(stepResponse);
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://localhost:8000/api/v1/negotiate/step',
+      'http://127.0.0.1:8000/api/v1/negotiate/step',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify(request),
@@ -703,6 +785,61 @@ describe('backend adapter', () => {
       new Response(JSON.stringify(discussionResponse), { status: 200 }),
     );
     await expect(runBackendNegotiationStep(request)).resolves.toEqual(discussionResponse);
+  });
+
+  it('posts the complete negotiation context to the LLM mediation endpoint', async () => {
+    const config = buildBackendScenarioConfig(buildEngineConfig({
+      scenarioId: 'vendor',
+      mode: 'practice',
+      seats: ['vendor', 'buyer', 'finance'],
+      human: 0,
+      climate: 'volatile',
+      eventFreq: 2,
+      rounds: 8,
+      deadlockN: 2,
+      backdrop: 'tradefloor',
+      roles: [],
+      autonomy: 2,
+    }));
+    const request = {
+      scenario: 'vendor' as const,
+      config,
+      current_round: 4,
+      table: { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 },
+      transcript_so_far: [{
+        round: 3,
+        speaker: 'Mediator',
+        speaker_id: 'orchestrator',
+        decision: 'message' as const,
+        message: 'Price and delivery are the remaining disagreements.',
+        offer: null,
+        kind: 'mediator_analysis',
+      }],
+    };
+    const mediationResponse = {
+      analysis: 'The parties disagree on price.',
+      reasoning: 'These terms are feasible for both sides.',
+      terms: { price: 1100000, delivery_days: 28, warranty_months: 24, payment_days: 30 },
+      token_usage: { input_tokens: 40, output_tokens: 20, total_tokens: 60 },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(mediationResponse), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(runBackendMediation(request)).resolves.toEqual(mediationResponse);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/v1/negotiate/mediate',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+    );
+
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await expect(runBackendMediation(request)).rejects.toThrow(
+      'FastAPI mediation endpoint http://127.0.0.1:8000/api/v1/negotiate/mediate could not be reached (Failed to fetch)',
+    );
   });
 
   it('includes the chosen Vendor config in the backend request', async () => {

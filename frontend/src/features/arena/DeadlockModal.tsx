@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/Button';
 export type DeadlockAction = 'extend' | 'mediate' | 'end';
 
 export interface DeadlockModalData {
-  reason: 'limit' | 'stall';
   canExtend: boolean;
   stalled?: number;
   deadlockThreshold?: number;
@@ -20,7 +19,6 @@ export interface DeadlockModalProps {
 }
 
 export function DeadlockModal({ data, onChoice }: DeadlockModalProps) {
-  const isLimit = data.reason === 'limit';
   const riskPct = Math.round(Math.max(0, Math.min(1, data.risk ?? 0)) * 100);
   const threshold = data.deadlockThreshold ?? 3;
   const stalled = data.stalled ?? 0;
@@ -36,32 +34,26 @@ export function DeadlockModal({ data, onChoice }: DeadlockModalProps) {
             textTransform: 'uppercase',
             padding: '4px 10px',
             borderRadius: 999,
-            background: isLimit ? 'rgba(239, 68, 68, 0.16)' : 'rgba(245, 158, 11, 0.16)',
-            color: isLimit ? 'var(--red, #ef4444)' : 'var(--amber, #f59e0b)',
-            border: `1px solid ${isLimit ? 'rgba(239, 68, 68, 0.35)' : 'rgba(245, 158, 11, 0.35)'}`,
+            background: 'rgba(245, 158, 11, 0.16)',
+            color: 'var(--amber, #f59e0b)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
           }}
         >
-          {isLimit ? 'Round Limit Reached' : 'Deadlock Detected'}
+          Deadlock Detected
         </span>
         {typeof data.maxRounds === 'number' && (
           <span className="mini" style={{ color: 'var(--muted, #94a3b8)' }}>
-            {isLimit
-              ? `${data.maxRounds} / ${data.maxRounds} rounds`
-              : `Round ${Math.min(data.round ?? data.maxRounds, data.maxRounds)} / ${data.maxRounds}`}
+            Round {Math.min(data.round ?? data.maxRounds, data.maxRounds)} / {data.maxRounds}
           </span>
         )}
       </div>
 
       <div>
         <h3 style={{ margin: '0 0 6px', fontSize: 19 }}>
-          {isLimit
-            ? 'Maximum rounds reached without a deal'
-            : 'Negotiation has stalled'}
+          Negotiation has stalled
         </h3>
         <p className="mini" style={{ margin: 0, lineHeight: 1.5, fontSize: 13 }}>
-          {isLimit
-            ? `All ${data.maxRounds ?? 'configured'} rounds are complete. Choose whether to grant a one-time extension, ask the moderator to propose a compromise, or end the session.`
-            : `Talks have stalled for ${stalled} consecutive round${stalled === 1 ? '' : 's'} (trigger threshold: ${threshold}). Pick how the orchestrator should proceed.`}
+          Talks have stalled for {stalled} consecutive round{stalled === 1 ? '' : 's'} (trigger threshold: {threshold}). Pick how the orchestrator should proceed.
         </p>
       </div>
 
