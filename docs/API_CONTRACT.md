@@ -54,6 +54,7 @@
 | `GET` | `/health` | Health check endpoint |
 | `POST` | `/negotiate/run` | Execute a negotiation simulation |
 | `POST` | `/negotiate/step` | Execute one configured party turn |
+| `POST` | `/negotiate/mediate` | Analyze the full negotiation and generate a validated mediator recommendation |
 
 ---
 
@@ -119,6 +120,9 @@ Execute a multi-agent negotiation simulation.
 | `target` | `Record<string, number>` | **Yes** | — | Ideal values for all issues |
 | `walk_away` | `Record<string, number>` | **Yes** | — | Reservation values for all issues |
 | `weights` | `Record<string, number>` | No | `{}` | Relative importance per issue |
+| `goal` | `string` | No | `""` | Participant's stated negotiation goal |
+| `constraints` | `string[]` | No | `[]` | Participant's stated constraints |
+| `batna_text` | `string` | No | `""` | Participant's stated BATNA description |
 
 ##### IssueConfig
 
@@ -396,6 +400,100 @@ or counting as acceptance. This action is available only on `/negotiate/step`;
 }
 ```
 
+### 3.3 POST `/negotiate/mediate`
+
+Generate a mediator analysis and recommendation from the participant goals,
+weighted preferences, reservation values, BATNA descriptions, stated
+constraints, current offer, and complete transcript. The recommendation is not
+accepted automatically. Terms must satisfy the configured issue bounds,
+steps, shared scenario constraint, and every party's reservation values.
+
+#### Request
+
+The request uses the configured scenario and full `NegotiationConfig` from
+`/negotiate/step`, plus the current round, table offer, and complete
+`transcript_so_far`.
+
+```json
+{
+  "scenario": "vendor",
+  "config": { "...": "full NegotiationConfig" },
+  "current_round": 4,
+  "table": {
+    "price": 1100000,
+    "delivery_days": 30,
+    "warranty_months": 18,
+    "payment_days": 30
+  },
+  "transcript_so_far": []
+}
+```
+
+#### Response
+
+```json
+{
+  "analysis": "The buyer prioritizes price while the vendor needs margin.",
+  "reasoning": "These terms balance their priorities and remain within reservation values.",
+  "terms": {
+    "price": 1100000,
+    "delivery_days": 28,
+    "warranty_months": 24,
+    "payment_days": 30
+  },
+  "token_usage": {
+    "input_tokens": 500,
+    "output_tokens": 120,
+    "total_tokens": 620
+  }
+}
+```
+
+The frontend records analysis and recommendation as separate transcript
+events. Once the recommendation becomes the current table offer, every
+required participant must explicitly accept those exact terms to finalize.
+Infeasible LLM output is retried and rejected; the endpoint does not silently
+snap or substitute terms.
+If no LLM provider is configured, it returns HTTP 503; if three attempts do
+not produce valid feasible terms, it returns HTTP 502.
+
+### 3.4 POST `/negotiate/deadlock-check`
+
+Evaluate one completed Practice-mode round using the same backend deadlock
+detector used by `/negotiate/run`. The frontend supplies the current and prior
+round state; the endpoint returns the updated stall count, risk, progress
+baseline, and whether the configured threshold has been reached. It does not
+trigger mediation merely because the maximum round count was reached.
+
+```json
+{
+  "scenario": "vendor",
+  "config": { "...": "full NegotiationConfig" },
+  "current_round": 3,
+  "table": {
+    "price": 1100000,
+    "delivery_days": 30,
+    "warranty_months": 18,
+    "payment_days": 30
+  },
+  "table_by": "vendor",
+  "previous_table": {
+    "price": 1100000,
+    "delivery_days": 30,
+    "warranty_months": 18,
+    "payment_days": 30
+  },
+  "stalled_rounds": 1,
+  "last_progress_score": 0.62,
+  "accepts": [],
+  "last_accepts": [],
+  "repeated_offer": false
+}
+```
+
+The response contains `stalled_rounds`, `risk` (0–1), `progress_score`
+(`number | null`), `detected`, and the configured `threshold`.
+
 ## 4. Response Contract
 
 ### 4.1 Successful Response (200)
@@ -488,6 +586,13 @@ or counting as acceptance. This action is available only on `/negotiate/step`;
 | `message` | `string` | User-facing message |
 | `offer` | `Record<string, number> \| null` | Offer terms (serialized term field names, e.g., `delivery_days`, `warranty_months`, `payment_days`) |
 | `reasoning` | `string` | Concise decision explanation |
+| `kind` | `string \| null` | Optional transcript event type. Orchestrator events use `system`, `turn_assignment`, `round`, or `deadlock`; mediator events use `mediator_analysis` and `mediator_recommendation`. `turn_assignment` is retained for internal turn tracking and omitted from the public transcript UI. |
+| `deadlock_status` | `object \| null` | Optional `stalled_rounds`, `risk`, and `threshold` snapshot attached to round, detection, and mediation events. |
+
+Coordinator entries identify themselves with `speaker_id: "orchestrator"` and
+are not negotiation participants. Explicit `round` entries delimit the
+orchestrator's round sequence; the frontend displays them as round separators
+instead of inferring rounds from the number of transcript messages.
 
 ### 4.3 Outcome Values
 

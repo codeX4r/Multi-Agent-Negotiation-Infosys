@@ -9,7 +9,7 @@ from app.engine.analytics import analyze_zopa, pareto_efficiency
 from app.engine.deadlock import DeadlockDetector
 import logging
 import time
-from llm_wording_engine.llm_client import get_gemini_telemetry
+from llm_wording_engine.llm_client import LLMError, get_gemini_telemetry
 from typing import Optional
 
 from app.engine.llm_agent import LLMAgent
@@ -160,6 +160,7 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
     last_offer_by_party = {p.id: None for p in config.parties}
     approvals = set()  # Parties who accepted the CURRENT offer
     transcript = []
+    participant_ids = {party.id for party in config.parties}
     seen_offers = set()
     detector = DeadlockDetector(
         threshold=config.deadlock_after_stalled_rounds,
@@ -169,6 +170,37 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
     counter_index = 0
     outcome = "deadlock"
     outcome_reason = f"No agreement was reached within {config.rounds_limit} rounds."
+    transcript.extend([
+        {
+            "round": 1,
+            "speaker": "Orchestrator",
+            "speaker_id": "orchestrator",
+            "decision": "message",
+            "utility": 0.0,
+            "message": "Negotiation started. The orchestrator will coordinate participant turns and monitor progress.",
+            "offer": None,
+            "reasoning": "",
+            "kind": "system",
+            "deal_reached": False,
+        },
+        {
+            "round": 1,
+            "speaker": "Orchestrator",
+            "speaker_id": "orchestrator",
+            "decision": "message",
+            "utility": 0.0,
+            "message": f"Round 1 / {config.rounds_limit}",
+            "offer": None,
+            "reasoning": "",
+            "kind": "round",
+            "deadlock_status": {
+                "stalled_rounds": detector.stalled_rounds,
+                "risk": detector.risk,
+                "threshold": detector.threshold,
+            },
+            "deal_reached": False,
+        },
+    ])
 
     # Opening round (round 0) - opener makes opening offer
     opener_id = config.opener_id
@@ -185,12 +217,11 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
 
     last_offer_by_party[opener_id] = on_table
     last_proposer_id = opener_id
-    approvals = {opener_id}  # Opener implicitly accepts their own offer
+    approvals = set()
     counter_index += 1
 
     offer_key = tuple(sorted(on_table.model_dump(exclude_none=True).items()))
     seen_offers.add(offer_key)
-
     transcript.append({
         "round": 0,
         "speaker": opener_role,
@@ -207,8 +238,25 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
     current_turn_idx = 1  # Start with second party
 
     for round_no in range(1, config.rounds_limit + 1):
-        round_had_new_offer = False
         ended = False
+        if round_no > 1:
+            transcript.append({
+                "round": round_no,
+                "speaker": "Orchestrator",
+                "speaker_id": "orchestrator",
+                "decision": "message",
+                "utility": 0.0,
+                "message": f"Round {round_no} / {config.rounds_limit}",
+                "offer": None,
+                "reasoning": "",
+                "kind": "round",
+                "deadlock_status": {
+                    "stalled_rounds": detector.stalled_rounds,
+                    "risk": detector.risk,
+                    "threshold": detector.threshold,
+                },
+                "deal_reached": False,
+            })
 
         # Each party gets one turn per round (skipping those who accepted current offer)
         for _ in config.parties:
@@ -221,6 +269,18 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
 
             speaker_profile = agent_profiles[speaker_id]
             speaker_role = next(p.role for p in config.parties if p.id == speaker_id)
+            transcript.append({
+                "round": round_no,
+                "speaker": "Orchestrator",
+                "speaker_id": "orchestrator",
+                "decision": "message",
+                "utility": 0.0,
+                "message": f"Orchestrator assigned the Round {round_no} turn to {speaker_role}.",
+                "offer": None,
+                "reasoning": "",
+                "kind": "turn_assignment",
+                "deal_reached": False,
+            })
 
             # Build context for this agent
             context = NegotiationContext(
@@ -229,7 +289,12 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                 max_rounds=config.rounds_limit,
                 current_offer=on_table,
                 previous_offer=last_offer_by_party[speaker_id],
-                conversation_history=transcript.copy(),
+                conversation_history=[
+                    entry
+                    for entry in transcript
+                    if entry.get("speaker_id") in participant_ids
+                    or entry.get("kind") in ("mediator_analysis", "mediator_recommendation")
+                ],
             )
 
             if use_llm:
@@ -331,15 +396,13 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                 next_offer = proposed_terms
                 last_offer_by_party[speaker_id] = next_offer
 
-                # New counteroffer: reset approvals (only countering party "accepts" their own offer)
-                approvals = {speaker_id}
+                # A proposal does not count as explicit acceptance of its own terms.
+                approvals = set()
                 on_table = next_offer
                 last_proposer_id = speaker_id
                 counter_index += 1
 
                 offer_key = tuple(sorted(next_offer.model_dump(exclude_none=True).items()))
-                if offer_key not in seen_offers:
-                    round_had_new_offer = True
                 seen_offers.add(offer_key)
 
                 transcript.append({
@@ -368,38 +431,171 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
             agent_profiles[p.id] for p in config.parties if p.id != last_proposer_id
         ]
         margin = detector.compute_margin(waiting_agents, on_table, issues)
-        detector.record_round(round_no, config.rounds_limit, round_had_new_offer, margin)
+        offers_in_order = [
+            tuple(sorted(entry["offer"].items()))
+            for entry in transcript
+            if entry.get("speaker_id") in participant_ids
+            and entry.get("decision") in ("open", "counter")
+            and entry.get("offer") is not None
+        ]
+        repeated_offer = (
+            len(offers_in_order) >= 3
+            and offers_in_order[-1] == offers_in_order[-3]
+        )
+        detector.record_progress_round(
+            round_no=round_no,
+            max_rounds=config.rounds_limit,
+            offer_key=detector.offer_key(on_table),
+            quality=detector.compute_quality(
+                list(agent_profiles.values()),
+                on_table,
+                issues,
+            ),
+            accepted_ids=sorted(approvals),
+            margin=margin,
+            repeated_offer=repeated_offer,
+        )
 
         if detector.should_trigger():
+            transcript.append({
+                "round": round_no,
+                "speaker": "Orchestrator",
+                "speaker_id": "orchestrator",
+                "decision": "message",
+                "utility": 0.0,
+                "message": (
+                    f"Deadlock detected after {detector.stalled_rounds} consecutive stalled "
+                    f"rounds (threshold {detector.threshold})."
+                ),
+                "offer": None,
+                "reasoning": "",
+                "kind": "deadlock",
+                "deadlock_status": {
+                    "stalled_rounds": detector.stalled_rounds,
+                    "risk": detector.risk,
+                    "threshold": detector.threshold,
+                },
+                "deal_reached": False,
+            })
             last_offers = [o for o in last_offer_by_party.values() if o is not None]
-            res_action, compromise, res_reason = detector.resolve(
-                round_no, last_offers, issues, config.constraint, seen_offers
-            )
-            if res_action == "mediate" and compromise is not None:
+            if detector.begin_mediation(round_no):
+                from app.engine.llm_mediator import (
+                    MediationProposalError,
+                    MediatorProviderUnavailableError,
+                    generate_mediation,
+                )
+                from app.schemas.negotiation import MediationRequest
+
+                try:
+                    mediation = generate_mediation(MediationRequest(
+                        scenario=scenario,
+                        config=config,
+                        current_round=round_no,
+                        table=on_table.model_dump(exclude_none=True) if on_table else None,
+                        transcript_so_far=transcript,
+                    ))
+                except (
+                    LLMError,
+                    MediationProposalError,
+                    MediatorProviderUnavailableError,
+                ) as exc:
+                    failed_stall_count = detector.interventions[-1]["stalled_rounds"]
+                    detector.interventions.append({
+                        "round": round_no,
+                        "action": "declare_deadlock",
+                        "stalled_rounds": failed_stall_count,
+                        "risk": detector.risk,
+                    })
+                    outcome = "breakdown"
+                    outcome_reason = (
+                        f"Mediation failed after deadlock detection: {exc}. "
+                        "Negotiation ended without agreement."
+                    )
+                    transcript.append({
+                        "round": round_no,
+                        "speaker": "Orchestrator",
+                        "speaker_id": "orchestrator",
+                        "decision": "message",
+                        "utility": 0.0,
+                        "message": outcome_reason,
+                        "offer": None,
+                        "reasoning": "",
+                        "kind": "system",
+                        "deal_reached": False,
+                    })
+                    break
+
+                compromise = Terms(**mediation["terms"])
                 on_table = compromise
                 approvals = set()
                 last_proposer_id = "mediator"
                 offer_key = tuple(sorted(compromise.model_dump(exclude_none=True).items()))
                 seen_offers.add(offer_key)
+                detector.interventions[-1]["terms"] = compromise.model_dump(exclude_none=True)
+                token_usage = mediation.get("token_usage") or {}
+                total_input_tokens += int(token_usage.get("input_tokens", 0))
+                total_output_tokens += int(token_usage.get("output_tokens", 0))
                 avg_util = round(
-                    sum(utility(a, compromise, issues) for a in agent_profiles.values())
+                    sum(utility(agent, compromise, issues) for agent in agent_profiles.values())
                     / max(1, len(agent_profiles)),
                     3,
                 )
                 transcript.append({
                     "round": round_no,
                     "speaker": "Mediator",
-                    "speaker_id": "mediator",
+                    "speaker_id": "orchestrator",
+                    "decision": "message",
+                    "utility": 0.0,
+                    "message": mediation["analysis"],
+                    "offer": None,
+                    "reasoning": mediation["analysis"],
+                    "kind": "mediator_analysis",
+                    "deadlock_status": {
+                        "stalled_rounds": detector.stalled_rounds,
+                        "risk": detector.risk,
+                        "threshold": detector.threshold,
+                    },
+                    "deal_reached": False,
+                })
+                transcript.append({
+                    "round": round_no,
+                    "speaker": "Mediator",
+                    "speaker_id": "orchestrator",
                     "decision": "counter",
                     "utility": avg_util,
-                    "message": f"Mediator intervention: {res_reason}",
+                    "message": (
+                        "Mediator recommendation. Each participant must evaluate the proposal "
+                        "and respond; it is not an agreement."
+                    ),
                     "offer": compromise.model_dump(exclude_none=True),
-                    "reasoning": res_reason,
+                    "reasoning": mediation["reasoning"],
+                    "kind": "mediator_recommendation",
+                    "deadlock_status": {
+                        "stalled_rounds": detector.stalled_rounds,
+                        "risk": detector.risk,
+                        "threshold": detector.threshold,
+                    },
                     "deal_reached": False,
                 })
                 continue
+
+            _, _, res_reason = detector.resolve(
+                round_no, last_offers, issues, config.constraint, seen_offers
+            )
             outcome = "deadlock"
             outcome_reason = res_reason
+            transcript.append({
+                "round": round_no,
+                "speaker": "Orchestrator",
+                "speaker_id": "orchestrator",
+                "decision": "message",
+                "utility": 0.0,
+                "message": f"Negotiation ended without agreement: {res_reason}",
+                "offer": None,
+                "reasoning": "",
+                "kind": "system",
+                "deal_reached": False,
+            })
             break
 
     # Build final response
@@ -566,7 +762,13 @@ def _run_negotiation_step_impl(
     participant_history = [
         entry
         for entry in transcript_so_far
-        if isinstance(entry, dict) and entry.get("speaker_id") in party_by_id
+        if isinstance(entry, dict) and (
+            entry.get("speaker_id") in party_by_id
+            or (
+                entry.get("speaker_id") == "orchestrator"
+                and entry.get("kind") in ("mediator_analysis", "mediator_recommendation")
+            )
+        )
     ]
     _validate_step_offer_matches_transcript(
         scenario,
@@ -678,9 +880,6 @@ def _run_negotiation_step_impl(
         None,
     )
     if last_offer_index is not None:
-        offer_entry = transcript_so_far[last_offer_index]
-        if offer_entry.get("speaker_id") in party_by_id:
-            approvals.add(offer_entry["speaker_id"])
         approvals.update(
             entry["speaker_id"]
             for entry in transcript_so_far[last_offer_index + 1:]

@@ -71,7 +71,11 @@ class PaymentDaysTests(unittest.TestCase):
             [("vendor", "Vendor"), ("buyer", "Buyer"), ("finance", "Finance")],
         )
         self.assertEqual(result["parties"][2]["skill"], "expert")
-        self.assertEqual(result["transcript"][0]["speaker_id"], "vendor")
+        opening = next(
+            entry for entry in result["transcript"]
+            if entry.get("speaker_id") == "vendor" and entry["decision"] == "open"
+        )
+        self.assertEqual(opening["speaker_id"], "vendor")
         self.assertGreater(result["rounds"], 0)
         for entry in result["transcript"]:
             if entry["offer"] is None:
