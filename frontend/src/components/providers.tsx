@@ -78,7 +78,7 @@ export function Providers({ children }: { children: ReactNode }) {
                   responder_personality: engineState.agents[1]?.personality ?? 'collaborative',
                   max_rounds: engineConfig.rounds,
                   config: null,
-                  outcome: engineState.backendOutcome ?? (engineState.status === 'deal' ? 'deal' : 'deadlock'),
+                  outcome: engineState.backendOutcome ?? (engineState.status === 'deal' ? 'deal' : 'breakdown'),
                   outcome_reason: engineState.endReason || 'Saved manually',
                   rounds: engineState.round,
                   final_terms: (tableOffer as Record<string, unknown> | null) ?? null,

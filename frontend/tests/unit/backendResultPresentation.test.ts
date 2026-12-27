@@ -11,7 +11,7 @@ describe('backend result presentation', () => {
   it('uses clear titles and satisfaction labels for each outcome', () => {
     expect(getOutcomeTitle('deal')).toBe('Deal reached');
     expect(getOutcomeTitle('breakdown')).toBe('No deal: talks broke down');
-    expect(getOutcomeTitle('deadlock')).toBe('Deadlock: round limit reached');
+    expect(getOutcomeTitle('deadlock')).toBe('Deadlock detected');
     expect(getSatisfactionTitle('deal')).toBe('Party satisfaction');
     expect(getSatisfactionTitle('breakdown')).toBe('Closest positions');
     expect(getSatisfactionTitle('deadlock')).toBe('Closest positions');
@@ -28,10 +28,12 @@ describe('backend result presentation', () => {
     )).toBe('Finance rejected the offer over payment timing in round 12.');
     expect(formatOutcomeReason('deadlock', 'No agreement was reached within 12 rounds.'))
       .toBe('No agreement was reached in 12 rounds.');
+    expect(formatOutcomeReason('breakdown', 'Round limit reached without agreement'))
+      .toBe('No agreement was reached before the round limit.');
     expect(formatOutcomeReason(
       'deadlock',
-      'No new offer appeared for 3 consecutive rounds; the configured deadlock limit was reached.',
-    )).toBe('Talks stalled for 3 rounds without a new offer.');
+      'No meaningful progress was made for 3 consecutive rounds; the configured deadlock threshold was reached.',
+    )).toBe('Talks stalled for 3 rounds without meaningful progress.');
   });
 
   it('shows natural turn explanations only when enabled', () => {

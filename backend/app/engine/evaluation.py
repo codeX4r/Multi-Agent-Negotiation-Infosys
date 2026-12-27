@@ -6,6 +6,7 @@ from app.models import (
     SumConstraint,
     Terms,
 )
+from app.engine.constraint_validation import stated_constraint_errors
 
 # How fast each personality gives ground (0 = never, 1 = jumps to the other side)
 CONCESSION_RATE = {
@@ -354,16 +355,34 @@ def evaluate_offer(agent: AgentProfile, incoming: Terms, my_last: Terms | None,
 
     u = utility(agent, incoming, issues)
 
-    if _beyond_batna(agent, incoming, issues):
+    hard_constraint_errors = [
+        error
+        for issue in issues or []
+        for error in stated_constraint_errors(
+            agent.constraints,
+            agent.role,
+            issue.id,
+            getattr(incoming, _term_field(issue)),
+        )
+    ]
+    if _beyond_batna(agent, incoming, issues) or hard_constraint_errors:
         # Still counter if time remains, otherwise reject outright
         if round_no >= max_rounds:
             return Decision(decision="reject", utility=u,
-                            reasoning="Offer is worse than my walk-away point and time is up.")
+                            reasoning=(
+                                "Offer violates my hard constraints and time is up."
+                                if hard_constraint_errors
+                                else "Offer is worse than my walk-away point and time is up."
+                            ))
         mine = _concede(
             agent, my_last or agent.target, round_no, max_rounds, issues, constraint, climate, incoming=incoming
         )
         return Decision(decision="counter", utility=u, counter_offer=mine,
-                        reasoning=f"Offer is outside my limits (utility {u}). Countering with a small concession.")
+                        reasoning=(
+                            f"Offer violates my hard constraints (utility {u}). Countering."
+                            if hard_constraint_errors
+                            else f"Offer is outside my limits (utility {u}). Countering with a small concession."
+                        ))
 
     # Accept threshold: aggressive agents demand more, collaborative accept sooner
     threshold = {"aggressive": 0.75, "collaborative": 0.55, "risk_averse": 0.65}[agent.personality]

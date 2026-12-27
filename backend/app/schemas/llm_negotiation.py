@@ -52,6 +52,9 @@ class LLMAgentConfig(BaseModel):
     target: Terms
     walk_away: Terms
     weights: dict[str, float] = Field(default_factory=dict)
+    goal: str = ""
+    constraints: List[str] = Field(default_factory=list)
+    other_participant_names: List[str] = Field(default_factory=list)
     private_objectives: Optional[str] = None
     negotiation_priorities: Optional[List[str]] = None
     risk_tolerance: float = Field(default=0.5, ge=0.0, le=1.0)

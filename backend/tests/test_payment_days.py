@@ -149,6 +149,7 @@ class PaymentDaysTests(unittest.TestCase):
         config_data = {
             **VENDOR_CONFIG,
             "deadlock_after_stalled_rounds": 2,
+            "orchestrator_autonomy": 0,
             "parties": [],
         }
         for party in VENDOR_CONFIG["parties"]:

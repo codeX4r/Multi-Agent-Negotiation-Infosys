@@ -460,7 +460,7 @@ describe('backend adapter', () => {
     const deadlockResult = {
       ...response,
       outcome: 'deadlock',
-      outcome_reason: 'No agreement was reached within 12 rounds.',
+      outcome_reason: 'No meaningful progress was made for 3 consecutive rounds; the configured deadlock threshold was reached.',
       final_terms: null,
       personalities: { Supplier: 'aggressive', Buyer: 'collaborative', Finance: 'risk_averse' },
       parties: [
@@ -474,7 +474,7 @@ describe('backend adapter', () => {
 
     expect(update.state.status).toBe('breakdown');
     expect(update.state.backendOutcome).toBe('deadlock');
-    expect(update.state.endReason).toBe('No agreement was reached within 12 rounds.');
+    expect(update.state.endReason).toBe('No meaningful progress was made for 3 consecutive rounds; the configured deadlock threshold was reached.');
   });
 
   it('maps Job terms and unanimous acceptance to all three Arena parties', () => {
@@ -527,6 +527,16 @@ describe('backend adapter', () => {
           offer: null,
           reasoning: 'Within limits.',
         },
+        {
+          round: 2,
+          speaker: 'Recruiter',
+          speaker_id: 'recruiter',
+          decision: 'accept',
+          utility: 0.7,
+          message: 'Accepted.',
+          offer: null,
+          reasoning: 'Within limits.',
+        },
       ],
     } satisfies Parameters<typeof adaptBackendResult>[0];
 
@@ -536,7 +546,86 @@ describe('backend adapter', () => {
     expect(update.state.agents.map((agent) => agent.id)).toEqual([
       'candidate', 'recruiter', 'manager',
     ]);
-    expect(update.state.accepts).toEqual(['candidate', 'manager']);
+    expect(update.state.accepts).toEqual(['candidate', 'recruiter', 'manager']);
+  });
+
+  it('does not display acceptances from before the latest counteroffer', () => {
+    const participants = [
+      { ...vendor, id: 'candidate', name: 'Candidate' },
+      { ...buyer, id: 'recruiter', name: 'Recruiter' },
+      { ...buyer, id: 'manager', name: 'Hiring Mgr', seat: 3 },
+    ];
+    const counterResult = {
+      ...response,
+      scenario: 'job',
+      outcome: 'breakdown',
+      final_terms: null,
+      parties: [
+        { id: 'candidate', role: 'Candidate', personality: 'collaborative', skill: 'skilled' },
+        { id: 'recruiter', role: 'Recruiter', personality: 'collaborative', skill: 'skilled' },
+        { id: 'manager', role: 'Hiring Mgr', personality: 'risk_averse', skill: 'skilled' },
+      ],
+      transcript: [
+        {
+          round: 1,
+          speaker: 'Recruiter',
+          speaker_id: 'recruiter',
+          decision: 'open',
+          utility: 0.8,
+          message: 'Initial package.',
+          offer: { salary: 18, bonus: 1, start: 6, remote: 3 },
+          reasoning: '',
+        },
+        {
+          round: 1,
+          speaker: 'Candidate',
+          speaker_id: 'candidate',
+          decision: 'accept',
+          utility: 0.7,
+          message: 'Accepted.',
+          offer: null,
+          reasoning: '',
+        },
+        {
+          round: 1,
+          speaker: 'Hiring Mgr',
+          speaker_id: 'manager',
+          decision: 'accept',
+          utility: 0.7,
+          message: 'Accepted.',
+          offer: null,
+          reasoning: '',
+        },
+        {
+          round: 2,
+          speaker: 'Candidate',
+          speaker_id: 'candidate',
+          decision: 'counter',
+          utility: 0.65,
+          message: 'Revised package.',
+          offer: { salary: 18.5, bonus: 1.5, start: 5, remote: 3 },
+          reasoning: '',
+        },
+        {
+          round: 2,
+          speaker: 'Hiring Mgr',
+          speaker_id: 'manager',
+          decision: 'accept',
+          utility: 0.7,
+          message: 'Accepted.',
+          offer: null,
+          reasoning: '',
+        },
+      ],
+    } satisfies Parameters<typeof adaptBackendResult>[0];
+
+    const update = adaptBackendResult(
+      counterResult,
+      { ...baseState, scenario: 'job' },
+      participants,
+    );
+
+    expect(update.state.accepts).toEqual(['manager']);
   });
 
   it('accepts older Vendor terms without payment_days', () => {

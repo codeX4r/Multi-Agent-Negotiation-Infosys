@@ -537,6 +537,11 @@ describe('Orchestrator', () => {
       expect(state.transcript.some((entry: TranscriptEntry) => entry.kind === 'mediator_analysis')).toBe(true);
       expect(state.transcript.some((entry: TranscriptEntry) => entry.kind === 'mediator_recommendation')).toBe(true);
       expect(hooks.onModal).not.toHaveBeenCalled();
+      expect(state.deadlock.lastOfferKey).toBe(JSON.stringify(state.mediations?.[0].terms));
+      expect(state.deadlock.lastProgressScore).toBe(
+        (engine as any).offerQuality(state.table),
+      );
+      expect(state.deadlock.lastAccepts).toEqual([]);
     });
 
     it('preserves the transcript and ends explicitly when automatic mediation fails', async () => {
@@ -753,7 +758,7 @@ describe('Orchestrator', () => {
         acceptedBy: [buyer.id],
         rejectedBy: [],
       });
-      expect(state.backendOutcome).toBe('deadlock');
+      expect(state.backendOutcome).toBe('breakdown');
     });
 
     it('does not silently continue when no offers are available to mediate', async () => {
@@ -959,6 +964,7 @@ describe('Orchestrator', () => {
 
       expect(state.status).toBe('breakdown');
       expect(state.endReason).toBe('Round limit reached without agreement');
+      expect(state.backendOutcome).toBe('breakdown');
       expect(state.mediations).toEqual([]);
       expect(hooks.onModal).not.toHaveBeenCalled();
     });

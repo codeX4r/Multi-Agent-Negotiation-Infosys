@@ -19,6 +19,7 @@ from app.engine.messages import write_message
 from app.engine.validation import validate_decision
 from app.models import (
     NegotiationConfig,
+    NegotiationParty,
     NegotiationContext,
     Terms,
     SCENARIO_ISSUES,
@@ -37,7 +38,11 @@ class LLMProviderUnavailableError(RuntimeError):
     """Raised when an LLM-backed operation is requested without a provider."""
 
 
-def _party_to_llm_config(party, issues: list[NegotiationIssue]) -> LLMAgentConfig:
+def _party_to_llm_config(
+    party: NegotiationParty,
+    issues: list[NegotiationIssue],
+    parties: Optional[list[NegotiationParty]] = None,
+) -> LLMAgentConfig:
     """Convert a NegotiationParty to LLMAgentConfig."""
     # Map party target/walk_away from issue IDs to Term fields
     target_dict = {}
@@ -55,6 +60,14 @@ def _party_to_llm_config(party, issues: list[NegotiationIssue]) -> LLMAgentConfi
         target=Terms(**target_dict),
         walk_away=Terms(**walk_away_dict),
         weights=party.weights,
+        goal=party.goal,
+        constraints=party.constraints,
+        other_participant_names=[
+            name
+            for other in (parties or [])
+            if other.id != party.id
+            for name in (other.role, other.id)
+        ],
     )
 
 
@@ -71,6 +84,8 @@ def _party_to_profile(party, issues: list[NegotiationIssue]) -> AgentProfile:
         target=target_terms,
         batna=batna_terms,
         weights=party.weights,
+        goal=party.goal,
+        constraints=party.constraints,
     )
 
 
@@ -141,7 +156,7 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
     llm_agents = {}
     if use_llm:
         for party in config.parties:
-            agent_config = _party_to_llm_config(party, issues)
+            agent_config = _party_to_llm_config(party, issues, config.parties)
             llm_agents[party.id] = LLMAgent(
                 agent_config,
                 provider,
@@ -168,7 +183,7 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
     )
     last_proposer_id: Optional[str] = None
     counter_index = 0
-    outcome = "deadlock"
+    outcome = "breakdown"
     outcome_reason = f"No agreement was reached within {config.rounds_limit} rounds."
     transcript.extend([
         {
@@ -372,9 +387,6 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                 continue
 
             elif action == "reject":
-                outcome = "breakdown"
-                outcome_reason = f"{speaker_role} rejected at round {round_no}: offer was unacceptable."
-
                 transcript.append({
                     "round": round_no,
                     "speaker": speaker_role,
@@ -386,6 +398,12 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                     "reasoning": reasoning,
                     "deal_reached": False,
                 })
+                if last_proposer_id == "mediator":
+                    approvals.clear()
+                    continue
+
+                outcome = "breakdown"
+                outcome_reason = f"{speaker_role} rejected at round {round_no}: offer was unacceptable."
                 ended = True
                 break
 
@@ -531,6 +549,13 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                 last_proposer_id = "mediator"
                 offer_key = tuple(sorted(compromise.model_dump(exclude_none=True).items()))
                 seen_offers.add(offer_key)
+                detector.last_offer_key = offer_key
+                detector.last_progress_score = detector.compute_quality(
+                    list(agent_profiles.values()),
+                    compromise,
+                    issues,
+                )
+                detector.last_accepts = []
                 detector.interventions[-1]["terms"] = compromise.model_dump(exclude_none=True)
                 token_usage = mediation.get("token_usage") or {}
                 total_input_tokens += int(token_usage.get("input_tokens", 0))
@@ -793,7 +818,7 @@ def _run_negotiation_step_impl(
             else profile.target
         )
         agent = LLMAgent(
-            _party_to_llm_config(party, config.issues),
+            _party_to_llm_config(party, config.issues, config.parties),
             provider,
             issues=config.issues,
             constraint=config.constraint,
@@ -835,7 +860,7 @@ def _run_negotiation_step_impl(
         }
 
     agent = LLMAgent(
-        _party_to_llm_config(party, config.issues),
+        _party_to_llm_config(party, config.issues, config.parties),
         provider,
         issues=config.issues,
         constraint=config.constraint,

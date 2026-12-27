@@ -4,10 +4,12 @@ import pytest
 from unittest.mock import Mock
 from app.engine.llm_agent import LLMAgent
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
-from app.models import Terms, NegotiationContext
+from app.models import AgentProfile, NegotiationContext, NegotiationIssue, Terms
 from app.engine.llm_provider import LLMProvider
 from app.engine.scenarios import build_frontend_config
 from app.engine.orchestrator import _party_to_llm_config
+from app.engine.evaluation import evaluate_offer
+from app.engine.constraint_validation import stated_constraint_errors
 
 
 def make_vendor_config():
@@ -128,6 +130,64 @@ def test_llm_prompt_provides_inr_units_for_all_monetary_scenarios():
         assert "Use the ₹ symbol" in system_prompt
 
 
+def test_party_goals_and_constraints_are_forwarded_to_agent_prompt():
+    config = build_frontend_config("vendor", "collaborative", "collaborative", 4)
+    party = config.parties[0].model_copy(update={
+        "goal": "Protect the approved budget.",
+        "constraints": ["Price must not exceed ₹10,50,000."],
+    })
+    parties = [party, *config.parties[1:]]
+    agent_config = _party_to_llm_config(party, config.issues, parties)
+    agent = LLMAgent(agent_config, Mock(spec=LLMProvider), issues=config.issues)
+    context = NegotiationContext(
+        scenario="vendor",
+        round_number=1,
+        max_rounds=config.rounds_limit,
+        current_offer=agent.config.target,
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    system_prompt, _ = agent._build_prompt(context)
+
+    assert "Your goal: Protect the approved budget." in system_prompt
+    assert "Your stated hard constraints: Price must not exceed ₹10,50,000." in system_prompt
+    assert config.parties[1].role in system_prompt
+    assert config.parties[1].id in system_prompt
+
+
+def test_rule_based_evaluator_does_not_accept_terms_against_hard_constraint():
+    agent = AgentProfile(
+        id="buyer",
+        role="Buyer",
+        personality="collaborative",
+        skill="skilled",
+        wants_higher_price=False,
+        target=Terms(price=900000, delivery_days=15, warranty_months=36, payment_days=60),
+        batna=Terms(price=1100000, delivery_days=30, warranty_months=12, payment_days=30),
+        weights={"price": 0.4, "delivery": 0.2, "warranty": 0.2, "payment": 0.2},
+        constraints=["Price must not exceed ₹10,50,000."],
+    )
+    issues = [
+        NegotiationIssue(id="price", min=900000, max=1300000, step=10000),
+        NegotiationIssue(id="delivery", min=10, max=45, step=1),
+        NegotiationIssue(id="warranty", min=6, max=36, step=6),
+        NegotiationIssue(id="payment", min=0, max=60, step=15),
+    ]
+    offer = Terms(price=1080000, delivery_days=25, warranty_months=18, payment_days=30)
+
+    decision = evaluate_offer(agent, offer, None, 1, 6, issues=issues)
+
+    assert decision.decision == "counter"
+
+
+def test_net_payment_constraint_parses_net_15_as_positive_days():
+    constraints = ["Payment ≥ Net-15"]
+
+    assert stated_constraint_errors(constraints, "Finance", "payment", 0)
+    assert not stated_constraint_errors(constraints, "Finance", "payment", 15)
+
+
 @pytest.mark.parametrize(
     "human_message",
     [
@@ -180,6 +240,113 @@ def test_step_agent_answers_questions_and_greetings_without_deciding(human_messa
     if "9.3 lakh" in human_message:
         assert 'For Vendor Pricing, "9.3 lakh" means ₹930,000 for price' in system_prompt
         assert "explicitly address it rather than dismissing it as ordinary small talk" in system_prompt
+
+
+def test_agent_retries_false_acceptance_claim_and_hard_constraint_violation():
+    provider = Mock(spec=LLMProvider)
+    provider.complete.side_effect = [
+        '''{
+            "action": "accept",
+            "reasoning_summary": "The package is acceptable.",
+            "message": "The Buyer has accepted these terms.",
+            "proposed_terms": null,
+            "concessions": [],
+            "confidence": 0.9
+        }''',
+        '''{
+            "action": "counter",
+            "reasoning_summary": "The current price exceeds my stated limit.",
+            "message": "I cannot accept the current price, so I propose a lower package.",
+            "proposed_terms": {
+                "price": 1000000,
+                "delivery_days": 20,
+                "warranty_months": 18,
+                "payment_days": 30
+            },
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+    ]
+    base_config = make_vendor_config()
+    config = base_config.model_copy(update={
+        "goal": "Protect the approved budget.",
+        "constraints": ["Price must not exceed ₹10,50,000."],
+        "other_participant_names": ["Buyer"],
+    })
+    agent = LLMAgent(config, provider)
+    context = make_context(
+        round_number=1,
+        current_offer=Terms(
+            price=1080000,
+            delivery_days=25,
+            warranty_months=18,
+            payment_days=30,
+        ),
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "counter"
+    assert decision.proposed_terms.price == 1000000
+    assert provider.complete.call_count == 2
+    retry_prompt = provider.complete.call_args.args[1]
+    assert "Your goal: Protect the approved budget." in provider.complete.call_args.args[0]
+    assert "Your stated hard constraints: Price must not exceed ₹10,50,000." in provider.complete.call_args.args[0]
+    assert "Other participants: Buyer" in provider.complete.call_args.args[0]
+    assert "another participant accepted or agreed" in retry_prompt
+    assert "stated price constraint" in retry_prompt
+
+
+def test_agent_retries_message_that_claims_acceptance_while_countering():
+    provider = Mock(spec=LLMProvider)
+    provider.complete.side_effect = [
+        '''{
+            "action": "counter",
+            "reasoning_summary": "A revised package is needed.",
+            "message": "I accept the current offer, but here are revised terms.",
+            "proposed_terms": {
+                "price": 1000000,
+                "delivery_days": 20,
+                "warranty_months": 18,
+                "payment_days": 30
+            },
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+        '''{
+            "action": "counter",
+            "reasoning_summary": "A revised package is needed.",
+            "message": "The Buyer has not accepted the earlier terms. I cannot accept the current offer, so I propose revised terms.",
+            "proposed_terms": {
+                "price": 1000000,
+                "delivery_days": 20,
+                "warranty_months": 18,
+                "payment_days": 30
+            },
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+    ]
+    agent = LLMAgent(
+        make_vendor_config().model_copy(update={"other_participant_names": ["Buyer"]}),
+        provider,
+    )
+    context = make_context(
+        round_number=1,
+        current_offer=Terms(
+            price=1100000,
+            delivery_days=25,
+            warranty_months=18,
+            payment_days=30,
+        ),
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "counter"
+    assert "The Buyer has not accepted the earlier terms." in decision.message
+    assert "I cannot accept the current offer" in decision.message
+    assert provider.complete.call_count == 2
 
 
 def test_full_negotiation_agent_does_not_accept_message_action():

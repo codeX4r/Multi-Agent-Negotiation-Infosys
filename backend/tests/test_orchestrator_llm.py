@@ -153,6 +153,17 @@ def test_orchestrator_three_party_budget():
         # Budget sum should be 50
         terms = result["final_terms"]
         assert abs(terms["eng"] + terms["mkt"] + terms["ops"] - 50) < 1e-8
+        latest_offer_index = max(
+            index
+            for index, entry in enumerate(result["transcript"])
+            if entry.get("decision") in ("open", "counter") and entry.get("offer")
+        )
+        final_acceptances = [
+            entry["speaker_id"]
+            for entry in result["transcript"][latest_offer_index + 1:]
+            if entry.get("decision") == "accept"
+        ]
+        assert set(final_acceptances) == {"eng", "mkt", "ops"}
 
 
 def test_orchestrator_reject_causes_breakdown():
@@ -172,10 +183,11 @@ def test_orchestrator_reject_causes_breakdown():
         assert result["outcome"] == "breakdown"
 
 
-def test_orchestrator_round_limit_deadlock():
-    """Test that round limit causes deadlock."""
+def test_orchestrator_round_limit_is_breakdown_not_deadlock():
+    """A round limit without a detected deadlock is a breakdown."""
     config = make_vendor_config()
     config.rounds_limit = 2  # Very short limit
+    config.deadlock_after_stalled_rounds = 3
 
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
@@ -190,7 +202,10 @@ def test_orchestrator_round_limit_deadlock():
 
         result = run_negotiation("vendor", "aggressive", "collaborative", 2, config=config)
 
-        assert result["outcome"] in ["deadlock", "breakdown"]
+        assert result["outcome"] == "breakdown"
+        assert result["outcome_reason"] == "No agreement was reached within 2 rounds."
+        assert result["analytics"]["deadlock"]["detected"] is False
+        assert not any(entry.get("kind") == "deadlock" for entry in result["transcript"])
 
 
 def test_orchestrator_three_party_job():
@@ -1034,6 +1049,105 @@ def test_negotiate_step_requires_explicit_acceptance_from_proposer():
     assert manager_response.status_code == 200
     assert manager_response.json()["decision"] == "accept"
     assert manager_response.json()["deal_reached"] is True
+
+
+def test_negotiate_step_resets_acceptances_after_a_counteroffer():
+    config = build_frontend_config("job", "collaborative", "collaborative", 12)
+    previous_offer = {"salary": 18.0, "bonus": 1.0, "start": 6, "remote": 3}
+    current_offer = {"salary": 18.5, "bonus": 1.5, "start": 5, "remote": 3}
+    transcript = [
+        {
+            "round": 2,
+            "speaker": "Recruiter",
+            "speaker_id": "recruiter",
+            "decision": "open",
+            "message": "Initial package.",
+            "offer": previous_offer,
+        },
+        {
+            "round": 2,
+            "speaker": "Candidate",
+            "speaker_id": "candidate",
+            "decision": "accept",
+            "message": "I accept the initial package.",
+            "offer": None,
+        },
+        {
+            "round": 2,
+            "speaker": "Hiring Mgr",
+            "speaker_id": "manager",
+            "decision": "accept",
+            "message": "I accept the initial package.",
+            "offer": None,
+        },
+        {
+            "round": 3,
+            "speaker": "Candidate",
+            "speaker_id": "candidate",
+            "decision": "counter",
+            "message": "Here is my revised package.",
+            "offer": current_offer,
+        },
+    ]
+    accepted = (
+        '{"action": "accept", "reasoning_summary": "The package works.", '
+        '"message": "I accept the current package.", "proposed_terms": null, '
+        '"concessions": [], "confidence": 0.9}'
+    )
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = Mock()
+        mock_provider.complete.side_effect = [accepted, accepted, accepted]
+        mock_create.return_value = mock_provider
+
+        with TestClient(app) as client:
+            manager_response = client.post(
+                "/api/v1/negotiate/step",
+                json=make_job_step_request(
+                    config, current_offer, transcript, "manager"
+                ),
+            )
+            after_manager_accept = [
+                *transcript,
+                {
+                    "round": 3,
+                    "speaker": "Hiring Mgr",
+                    "speaker_id": "manager",
+                    "decision": "accept",
+                    "message": "I accept the current package.",
+                    "offer": None,
+                },
+            ]
+            recruiter_response = client.post(
+                "/api/v1/negotiate/step",
+                json=make_job_step_request(
+                    config, current_offer, after_manager_accept, "recruiter"
+                ),
+            )
+            after_recruiter_accept = [
+                *after_manager_accept,
+                {
+                    "round": 3,
+                    "speaker": "Recruiter",
+                    "speaker_id": "recruiter",
+                    "decision": "accept",
+                    "message": "I accept the current package.",
+                    "offer": None,
+                },
+            ]
+            candidate_response = client.post(
+                "/api/v1/negotiate/step",
+                json=make_job_step_request(
+                    config, current_offer, after_recruiter_accept, "candidate"
+                ),
+            )
+
+    assert manager_response.status_code == 200
+    assert manager_response.json()["deal_reached"] is False
+    assert recruiter_response.status_code == 200
+    assert recruiter_response.json()["deal_reached"] is False
+    assert candidate_response.status_code == 200
+    assert candidate_response.json()["deal_reached"] is True
 
 
 if __name__ == "__main__":

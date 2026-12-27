@@ -158,6 +158,7 @@ class DeadlockDetector:
         stalled_before = self.stalled_rounds
         self.mediated = True
         self.stalled_rounds = 0
+        self.last_accepts = []
         self.interventions.append({
             "round": round_no,
             "action": "mediate",
@@ -237,8 +238,8 @@ class DeadlockDetector:
         return (
             "deadlock",
             None,
-            f"No new offer appeared for {self.stalled_rounds} consecutive rounds; "
-            f"the configured deadlock limit was reached{suffix}",
+            f"No meaningful progress was made for {self.stalled_rounds} consecutive rounds; "
+            f"the configured deadlock threshold was reached{suffix}",
         )
 
     def summary(self) -> dict[str, Any]:

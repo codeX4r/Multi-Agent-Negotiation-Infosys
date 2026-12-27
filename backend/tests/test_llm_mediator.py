@@ -4,7 +4,12 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from app.engine.llm_mediator import MediationProposalError, generate_mediation
+from app.engine.llm_mediator import (
+    MediationProposalError,
+    _context_for_prompt,
+    generate_mediation,
+)
+from app.engine.scenarios import build_frontend_config
 from app.main import app
 from app.models import NegotiationConfig, NegotiationIssue, NegotiationParty
 from app.schemas.negotiation import MediationRequest
@@ -86,6 +91,68 @@ def mediation_request():
     )
 
 
+def _scenario_mediation_request(scenario, terms):
+    config = build_frontend_config(scenario, "collaborative", "collaborative", 8)
+    party_by_id = {party.id: party for party in config.parties}
+    if scenario == "vendor":
+        party_by_id["vendor"].goal = "Target ₹11.5L+ and keep warranty short."
+        party_by_id["vendor"].constraints = [
+            "Price ≥ ₹9,80,000",
+            "Delivery ≥ 12 days",
+            "No free repairs beyond 30 months",
+        ]
+        party_by_id["buyer"].constraints = [
+            "Price ≤ ₹11,80,000",
+            "Delivery ≤ 40 days",
+            "Warranty ≥ 6 months",
+        ]
+        party_by_id["finance"].constraints = [
+            "Approved budget ₹11.5L",
+            "Payment ≥ Net-15",
+        ]
+    elif scenario == "job":
+        party_by_id["candidate"].goal = "Target ₹20 LPA+ with at least 3 remote days."
+        party_by_id["candidate"].constraints = [
+            "Salary ≥ ₹15 LPA",
+            "Remote ≥ 1 day",
+            "Needs ≥ 3 weeks notice",
+        ]
+        party_by_id["recruiter"].constraints = [
+            "Salary band ≤ ₹21 LPA",
+            "Bonus ≤ ₹2.5L",
+            "Remote policy ≤ 4 days",
+        ]
+        party_by_id["manager"].goal = "Target a start within 4 weeks."
+        party_by_id["manager"].constraints = [
+            "Joining ≤ 8 weeks",
+            "Remote ≤ 4 days",
+        ]
+    else:
+        party_by_id["eng"].goal = "Target ₹26L+ and at least 7 months."
+        party_by_id["eng"].constraints = [
+            "Engineering ≥ ₹14L",
+            "Timeline ≥ 4 months",
+        ]
+        party_by_id["mkt"].goal = "Target ₹20L+ and launch inside 5 months."
+        party_by_id["mkt"].constraints = [
+            "Marketing ≥ ₹10L",
+            "Timeline ≤ 9 months",
+        ]
+        party_by_id["ops"].goal = "Protect ₹15L+ for support."
+        party_by_id["ops"].constraints = [
+            "Operations ≥ ₹8L",
+            "Timeline ≥ 3 months",
+        ]
+
+    return MediationRequest(
+        scenario=scenario,
+        config=config,
+        current_round=4,
+        table=terms,
+        transcript_so_far=[],
+    )
+
+
 def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_request):
     provider = Mock()
     provider.complete_with_tokens.return_value = (
@@ -110,10 +177,94 @@ def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_req
     sent_context = json.loads(provider.complete_with_tokens.call_args.args[1])["negotiation_context"]
     assert len(sent_context["complete_transcript"]) == 2
     assert sent_context["participants"][0]["goal"] == "Protect margin and service quality."
-    assert sent_context["participants"][0]["constraints"] == [
+    assert sent_context["participants"][0]["hard_constraints"] == [
         "Delivery cannot be faster than 20 days."
     ]
-    assert sent_context["participants"][0]["preferences"]["price"]["weight"] == 0.5
+    assert sent_context["participants"][0]["issue_preferences"]["price"]["weight"] == 0.5
+
+
+def test_budget_mediator_context_separates_marketing_goal_and_reservation():
+    terms = {"eng": 20, "mkt": 14, "ops": 16, "timeline": 6}
+    request = _scenario_mediation_request("budget", terms)
+
+    context = _context_for_prompt(request)
+    marketing = next(p for p in context["participants"] if p["id"] == "mkt")
+    engineering = next(p for p in context["participants"] if p["id"] == "eng")
+    operations = next(p for p in context["participants"] if p["id"] == "ops")
+
+    assert marketing["goal"] == "Target ₹20L+ and launch inside 5 months."
+    assert marketing["issue_preferences"]["mkt"]["preferred_target"] == 22
+    assert marketing["issue_preferences"]["mkt"]["reservation_value"] == 10
+    assert marketing["issue_preferences"]["mkt"]["reservation_acceptance_bounds"] == {
+        "minimum": 10,
+        "maximum": 30,
+    }
+    assert marketing["issue_preferences"]["mkt"]["acceptance_rule"] == "value >= 10"
+    assert marketing["hard_constraints"] == [
+        "Marketing ≥ ₹10L",
+        "Timeline ≤ 9 months",
+    ]
+    assert engineering["issue_preferences"]["ops"]["reservation_acceptance_bounds"] == {
+        "minimum": 6,
+        "maximum": 28,
+    }
+    assert operations["issue_preferences"]["ops"]["reservation_acceptance_bounds"] == {
+        "minimum": 8,
+        "maximum": 28,
+    }
+    assert context["joint_reservation_bounds"] == {
+        "eng": {"minimum": 14, "maximum": 28},
+        "mkt": {"minimum": 12, "maximum": 26},
+        "ops": {"minimum": 10, "maximum": 24},
+        "timeline": {"minimum": 4, "maximum": 9},
+    }
+    assert context["shared_derived_constraint"]["equation"] == "ops = 50 - eng - mkt"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "terms"),
+    [
+        (
+            "vendor",
+            {"price": 1110000, "delivery_days": 30, "warranty_months": 18, "payment_days": 30},
+        ),
+        ("job", {"salary": 18, "bonus": 1.5, "start": 3, "remote": 3}),
+        ("budget", {"eng": 20, "mkt": 14, "ops": 16, "timeline": 6}),
+    ],
+)
+def test_mediator_proposals_are_feasible_and_contextual_in_every_scenario(scenario, terms):
+    request = _scenario_mediation_request(scenario, terms)
+    provider = Mock()
+    provider.complete_with_tokens.return_value = (
+        json.dumps({
+            "analysis": "The recommendation balances each participant's target and reservation.",
+            "reasoning": "The terms satisfy the reservation values and explicit hard constraints.",
+            "terms": terms,
+        }),
+        30,
+        20,
+    )
+
+    with patch("app.engine.llm_mediator.create_provider", return_value=provider):
+        response = generate_mediation(request)
+
+    assert response["terms"] == terms
+    system_prompt, user_prompt = provider.complete_with_tokens.call_args.args
+    assert "aspiration, not a hard minimum or maximum" in system_prompt
+    assert "Explicit hard_constraints are independently mandatory." in system_prompt
+    assert "joint_reservation_bounds" in user_prompt
+    if scenario == "vendor":
+        context = json.loads(user_prompt)["negotiation_context"]
+        vendor = next(p for p in context["participants"] if p["id"] == "vendor")
+        assert vendor["goal"].startswith("Target ₹11.5L+")
+        assert vendor["issue_preferences"]["price"]["reservation_value"] == 980000
+        assert response["terms"]["price"] == 1110000
+    elif scenario == "job":
+        context = json.loads(user_prompt)["negotiation_context"]
+        manager = next(p for p in context["participants"] if p["id"] == "manager")
+        assert manager["issue_preferences"]["start"]["preferred_target"] == 2
+        assert manager["issue_preferences"]["start"]["reservation_value"] == 8
+        assert manager["hard_constraints"] == ["Joining ≤ 8 weeks", "Remote ≤ 4 days"]
 
 
 def test_llm_mediator_retries_terms_outside_a_participant_reservation(mediation_request):

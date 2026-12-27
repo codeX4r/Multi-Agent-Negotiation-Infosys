@@ -3,74 +3,139 @@
 import json
 from unittest.mock import Mock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.engine.deadlock import DeadlockDetector
+from app.engine.llm_agent import _format_terms
 from app.engine.llm_mediator import MediationProposalError
 from app.engine.orchestrator import run_negotiation
 from app.engine.scenarios import build_frontend_config
 from app.main import app
-from app.models import NegotiationConfig, NegotiationIssue, NegotiationParty, Terms
+from app.models import (
+    IssueTermField,
+    NegotiationConfig,
+    NegotiationIssue,
+    NegotiationParty,
+    Terms,
+)
 
 
 def test_deadlock_detector_triggers_after_n_stalled_rounds():
+    for threshold in (2, 3):
+        detector = DeadlockDetector(threshold=threshold, autonomy=2)
+        detector.record_round(1, max_rounds=8, round_had_new_offer=True, margin=0.25)
+        assert not detector.should_trigger()
+        for round_no in range(2, threshold + 1):
+            detector.record_round(
+                round_no,
+                max_rounds=8,
+                round_had_new_offer=False,
+                margin=0.25,
+            )
+            assert not detector.should_trigger()
+        detector.record_round(
+            threshold + 1,
+            max_rounds=8,
+            round_had_new_offer=False,
+            margin=0.25,
+        )
+        assert detector.should_trigger()
+        assert detector.stalled_rounds_peak == threshold
+        assert len(detector.risk_history) == threshold + 1
+
+
+def test_deadlock_after_mediation_resets_count_and_does_not_repeat_auto_mediation():
     detector = DeadlockDetector(threshold=2, autonomy=2)
-    detector.record_round(1, max_rounds=8, round_had_new_offer=True, margin=0.25)
-    assert not detector.should_trigger()
-    detector.record_round(2, max_rounds=8, round_had_new_offer=False, margin=0.25)
-    assert not detector.should_trigger()
-    detector.record_round(3, max_rounds=8, round_had_new_offer=False, margin=0.25)
+    detector.last_accepts = ["buyer"]
+    detector.record_round(1, 8, round_had_new_offer=True, margin=0.25)
+    detector.record_round(2, 8, round_had_new_offer=False, margin=0.25)
+    detector.record_round(3, 8, round_had_new_offer=False, margin=0.25)
+
     assert detector.should_trigger()
-    assert detector.stalled_rounds_peak == 2
-    assert len(detector.risk_history) == 3
+    assert detector.begin_mediation(3)
+    assert detector.stalled_rounds == 0
+    assert detector.last_accepts == []
+
+    detector.record_round(4, 8, round_had_new_offer=False, margin=0.25)
+    assert detector.stalled_rounds == 1
+    assert not detector.should_trigger()
+    detector.record_round(5, 8, round_had_new_offer=False, margin=0.25)
+    assert detector.should_trigger()
+    assert not detector.begin_mediation(5)
+
+    action, _, reason = detector.resolve(5, [], [], None, set())
+    assert action == "deadlock"
+    assert "after mediator intervention" in reason
+    assert [item["action"] for item in detector.interventions] == [
+        "mediate",
+        "declare_deadlock",
+    ]
+
+
+def test_deadlock_reason_describes_lack_of_progress_when_counters_were_submitted():
+    config = build_frontend_config("vendor", "collaborative", "collaborative", 8)
+    counteroffers = [
+        Terms(price=1100000, delivery_days=30, warranty_months=18, payment_days=30),
+        Terms(price=1100000, delivery_days=30, warranty_months=24, payment_days=30),
+    ]
+    detector = DeadlockDetector(threshold=2, autonomy=1, stalled_rounds=2)
+
+    action, _, reason = detector.resolve(
+        4, counteroffers, config.issues, config.constraint, set()
+    )
+
+    assert action == "deadlock"
+    assert "No meaningful progress was made for 2 consecutive rounds" in reason
+    assert "No new offer appeared" not in reason
 
 
 def test_practice_deadlock_check_uses_configured_threshold():
-    config = build_frontend_config("vendor", "collaborative", "collaborative", 8)
-    config.deadlock_after_stalled_rounds = 2
-    table = {
-        "price": 1100000,
-        "delivery_days": 30,
-        "warranty_months": 18,
-        "payment_days": 30,
-    }
-    request = {
-        "scenario": "vendor",
-        "config": config.model_dump(),
-        "current_round": 1,
-        "table": table,
-        "table_by": config.opener_id,
-        "previous_table": None,
-        "stalled_rounds": 0,
-        "last_progress_score": None,
-        "accepts": [],
-        "last_accepts": [],
-        "repeated_offer": False,
-    }
-
     with TestClient(app) as client:
-        first = client.post("/api/v1/negotiate/deadlock-check", json=request)
-        assert first.status_code == 200
-        first_data = first.json()
-        assert first_data["stalled_rounds"] == 0
-        assert first_data["detected"] is False
+        for scenario in ("vendor", "job", "budget"):
+            for threshold in (2, 3):
+                config = build_frontend_config(
+                    scenario, "collaborative", "collaborative", 8
+                )
+                config.deadlock_after_stalled_rounds = threshold
+                opener = next(
+                    party for party in config.parties
+                    if party.id == config.opener_id
+                )
+                table = {
+                    IssueTermField[issue.id]: opener.target[issue.id]
+                    for issue in config.issues
+                }
+                request = {
+                    "scenario": scenario,
+                    "config": config.model_dump(),
+                    "current_round": 1,
+                    "table": table,
+                    "table_by": config.opener_id,
+                    "previous_table": None,
+                    "stalled_rounds": 0,
+                    "last_progress_score": None,
+                    "accepts": [],
+                    "last_accepts": [],
+                    "repeated_offer": False,
+                }
 
-        request.update({
-            "current_round": 2,
-            "previous_table": table,
-            "last_progress_score": first_data["progress_score"],
-        })
-        second = client.post("/api/v1/negotiate/deadlock-check", json=request)
-        assert second.status_code == 200
-        second_data = second.json()
-        assert second_data["stalled_rounds"] == 1
-        assert second_data["detected"] is False
-
-        request.update({"current_round": 3, "stalled_rounds": 1})
-        third = client.post("/api/v1/negotiate/deadlock-check", json=request)
-        assert third.status_code == 200
-        assert third.json()["stalled_rounds"] == 2
-        assert third.json()["detected"] is True
+                for expected_stalls in range(threshold + 1):
+                    response = client.post(
+                        "/api/v1/negotiate/deadlock-check", json=request
+                    )
+                    assert response.status_code == 200
+                    data = response.json()
+                    assert data["stalled_rounds"] == expected_stalls
+                    assert data["threshold"] == threshold
+                    assert data["detected"] is (expected_stalls == threshold)
+                    request.update({
+                        "current_round": request["current_round"] + 1,
+                        "previous_table": table,
+                        "stalled_rounds": data["stalled_rounds"],
+                        "last_progress_score": data["progress_score"],
+                        "repeated_offer": True,
+                    })
 
 
 def test_deadlock_mediator_compromise_respects_budget_constraint():
@@ -128,6 +193,7 @@ def test_deadlock_mediator_resolves_stalled_llm_negotiation_into_deal():
 
     vendor_stall = '{"action": "counter", "reasoning_summary": "Holding", "message": "12.5L", "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30}, "concessions": [], "confidence": 0.8}'
     buyer_stall = '{"action": "counter", "reasoning_summary": "Holding", "message": "9.5L", "proposed_terms": {"price": 950000, "delivery_days": 15, "warranty_months": 36, "payment_days": 60}, "concessions": [], "confidence": 0.8}'
+    reject_reply = '{"action": "reject", "reasoning_summary": "The package still does not work.", "message": "I cannot accept these terms.", "proposed_terms": null, "concessions": [], "confidence": 0.9}'
     accept_reply = '{"action": "accept", "reasoning_summary": "Mediator split works", "message": "We accept the compromise.", "proposed_terms": null, "concessions": [], "confidence": 0.9}'
 
     mediation = {
@@ -154,6 +220,7 @@ def test_deadlock_mediator_resolves_stalled_llm_negotiation_into_deal():
             vendor_stall,
             buyer_stall,
             vendor_stall,
+            reject_reply,
             accept_reply,
             accept_reply,
         ]
@@ -171,6 +238,17 @@ def test_deadlock_mediator_resolves_stalled_llm_negotiation_into_deal():
     assert "deadlock" in kinds
     assert "mediator_analysis" in kinds
     assert "mediator_recommendation" in kinds
+    reject_index = next(
+        index for index, entry in enumerate(result["transcript"])
+        if entry.get("decision") == "reject"
+    )
+    assert result["transcript"][reject_index]["speaker_id"] == "buyer"
+    next_participant_turn = next(
+        entry for entry in result["transcript"][reject_index + 1:]
+        if entry.get("speaker_id") in {"vendor", "buyer"}
+    )
+    assert next_participant_turn["speaker_id"] == "vendor"
+    assert next_participant_turn["decision"] == "accept"
     deadlock_index = kinds.index("deadlock")
     analysis_index = kinds.index("mediator_analysis")
     recommendation_index = kinds.index("mediator_recommendation")
@@ -290,12 +368,154 @@ def test_budget_simulation_runs_llm_mediation_and_resumes_agent_turns():
 
     mediation_prompt = json.loads(mediator_provider.complete_with_tokens.call_args.args[1])
     context = mediation_prompt["negotiation_context"]
-    assert context["shared_constraint"]["total"] == 50
+    assert context["shared_derived_constraint"]["total"] == 50
     assert any(entry["offer"] == stalled_terms for entry in context["complete_transcript"])
     assert context["participants"][0]["goal"] == config.parties[0].goal
-    assert context["participants"][0]["constraints"] == config.parties[0].constraints
+    assert context["participants"][0]["hard_constraints"] == config.parties[0].constraints
     assert result["total_input_tokens"] >= 80
     assert result["total_output_tokens"] >= 25
+
+
+@pytest.mark.parametrize(
+    ("scenario", "opening_terms", "recommendation"),
+    [
+        (
+            "vendor",
+            {"price": 1150000, "delivery_days": 35, "warranty_months": 18, "payment_days": 30},
+            {"price": 1110000, "delivery_days": 30, "warranty_months": 18, "payment_days": 30},
+        ),
+        (
+            "job",
+            {"salary": 20, "bonus": 2, "start": 4, "remote": 2},
+            {"salary": 18, "bonus": 1.5, "start": 3, "remote": 3},
+        ),
+        (
+            "budget",
+            {"eng": 18, "mkt": 16, "ops": 16, "timeline": 6},
+            {"eng": 20, "mkt": 14, "ops": 16, "timeline": 6},
+        ),
+    ],
+)
+def test_mediator_recommendation_reaches_agents_in_every_scenario(
+    scenario, opening_terms, recommendation
+):
+    config_data = build_frontend_config(
+        scenario, "aggressive", "collaborative", 8
+    ).model_dump()
+    config_data.update({
+        "deadlock_after_stalled_rounds": 1,
+        "orchestrator_autonomy": 2,
+        "opening_offer": opening_terms,
+    })
+    config = NegotiationConfig.model_validate(config_data)
+    counter = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "Hold the current terms.",
+        "message": "I maintain my current position.",
+        "proposed_terms": opening_terms,
+        "concessions": [],
+        "confidence": 0.8,
+    })
+    acceptance = json.dumps({
+        "action": "accept",
+        "reasoning_summary": "The mediator recommendation is acceptable.",
+        "message": "I accept the mediator recommendation.",
+        "proposed_terms": None,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    agent_provider = Mock()
+    agent_provider.complete.side_effect = [counter] * 6 + [acceptance] * 3
+    mediator_provider = Mock()
+    mediator_provider.complete_with_tokens.return_value = (
+        json.dumps({
+            "analysis": f"Reviewing the {scenario} participant priorities.",
+            "reasoning": "The recommendation respects reservation values and constraints.",
+            "terms": recommendation,
+        }),
+        30,
+        10,
+    )
+
+    with (
+        patch("app.engine.llm_provider.create_provider", return_value=agent_provider),
+        patch("app.engine.llm_mediator.create_provider", return_value=mediator_provider),
+    ):
+        result = run_negotiation(
+            scenario, "aggressive", "collaborative", 8, config=config
+        )
+
+    assert result["outcome"] == "deal"
+    transcript = result["transcript"]
+    recommendation_index = next(
+        index for index, entry in enumerate(transcript)
+        if entry.get("kind") == "mediator_recommendation"
+    )
+    recommendation_event = transcript[recommendation_index]
+    assert recommendation_event["offer"] == recommendation
+    assert recommendation_event["deal_reached"] is False
+    participant_ids = {party.id for party in config.parties}
+    responses = [
+        entry for entry in transcript[recommendation_index + 1:]
+        if entry.get("speaker_id") in participant_ids
+        and entry.get("decision") in {"accept", "reject", "counter"}
+    ]
+    assert {entry["speaker_id"] for entry in responses} == participant_ids
+    assert all(entry["decision"] == "accept" for entry in responses)
+
+    resumed_prompts = [
+        call.args[1]
+        for call in agent_provider.complete.call_args_list[6:]
+    ]
+    expected_offer = _format_terms(Terms(**recommendation), config.issues)
+    assert len(resumed_prompts) == len(config.parties)
+    assert all(f"Reviewing the {scenario} participant priorities." in prompt for prompt in resumed_prompts)
+    assert all("Mediator recommendation." in prompt for prompt in resumed_prompts)
+    assert all(expected_offer in prompt for prompt in resumed_prompts)
+
+
+def test_second_simulation_deadlock_after_mediation_ends_without_repeating_mediator():
+    config_data = build_frontend_config("budget", "aggressive", "collaborative", 8).model_dump()
+    config_data.update({
+        "deadlock_after_stalled_rounds": 2,
+        "orchestrator_autonomy": 2,
+        "opening_offer": {"eng": 20, "mkt": 16, "ops": 14, "timeline": 6},
+    })
+    config = NegotiationConfig.model_validate(config_data)
+    repeated_counter = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "Maintain the current allocation.",
+        "message": "I maintain this allocation.",
+        "proposed_terms": {"eng": 20, "mkt": 16, "ops": 14, "timeline": 6},
+        "concessions": [],
+        "confidence": 0.8,
+    })
+    agent_provider = Mock()
+    agent_provider.complete.side_effect = [repeated_counter] * 30
+    mediator_provider = Mock()
+    mediator_provider.complete_with_tokens.return_value = (
+        json.dumps({
+            "analysis": "All participants continue to repeat the same allocation.",
+            "reasoning": "The recommendation respects the shared budget.",
+            "terms": {"eng": 21, "mkt": 15, "ops": 14, "timeline": 5},
+        }),
+        30,
+        10,
+    )
+
+    with (
+        patch("app.engine.llm_provider.create_provider", return_value=agent_provider),
+        patch("app.engine.llm_mediator.create_provider", return_value=mediator_provider),
+    ):
+        result = run_negotiation("budget", "aggressive", "collaborative", 8, config=config)
+
+    interventions = result["analytics"]["deadlock"]["interventions"]
+    assert result["outcome"] == "deadlock"
+    assert result["outcome_reason"].endswith("after mediator intervention.")
+    assert [item["action"] for item in interventions] == ["mediate", "declare_deadlock"]
+    kinds = [entry.get("kind") for entry in result["transcript"]]
+    assert kinds.count("mediator_recommendation") == 1
+    assert kinds.count("deadlock") == 2
 
 
 def test_step_validation_accepts_mediator_compromise_offer_on_table():

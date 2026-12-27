@@ -12,6 +12,7 @@ from typing import Optional, List, Dict, Any
 
 from app.engine.evaluation import first_issue_beyond_batna
 from app.engine.currency import normalize_inr_message
+from app.engine.constraint_validation import stated_constraint_errors
 from app.engine.llm_provider import LLMProvider
 from llm_wording_engine.llm_client import set_call_context, reset_call_context
 from app.engine.validation import normalize_budget_terms, validate_terms
@@ -28,11 +29,113 @@ from app.models import (
 
 logger = logging.getLogger(__name__)
 
+_ACCEPTANCE_CLAIM_VERB = (
+    r"(?:accept(?:s|ed|ing)?|agree(?:s|d|ing)?|approve(?:s|d|ing)?|"
+    r"confirm(?:s|ed|ing)?|sign(?:s|ed|ing)?|finaliz(?:e|es|ed|ing)|"
+    r"settle(?:s|d|ing))"
+)
+_ACCEPTANCE_ASSERTION_VERB = (
+    r"(?:accept|accepts|accepted|agree|agrees|agreed|approve|approves|approved|"
+    r"confirm|confirms|confirmed|"
+    r"signed|finalized|settled)"
+)
+_NEGATION_BEFORE_CLAIM = re.compile(
+    r"\b(?:not|never|cannot|can't|won't|wouldn't|isn't|aren't|hasn't|"
+    r"haven't|didn't|doesn't|no longer|not yet)\b[^.!?]{0,24}$",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_ACCEPTANCE = re.compile(
+    rf"\b(?:i|we)\s+(?:(?:do|can|will|would|have|has|am)\s+)*"
+    rf"{_ACCEPTANCE_CLAIM_VERB}\b",
+    re.IGNORECASE,
+)
+_FIRST_PERSON_REJECTION = re.compile(
+    r"\b(?:i|we)\s+(?:(?:do|will|would)\s+)?(?:reject|refuse|decline)\b"
+    r"|\b(?:i|we)\s+(?:do\s+not|don't|cannot|can't|will\s+not|won't|wouldn't)"
+    r"\s+(?:accept|agree|approve)\b",
+    re.IGNORECASE,
+)
+
+
+def _decision_message_errors(
+    decision: LLMAgentDecision,
+    role: str,
+    other_participant_names: List[str],
+) -> List[str]:
+    """Reject message text that contradicts the action or speaks for another party."""
+    errors = []
+
+    subjects = [
+        r"everyone",
+        r"all\s+(?:the\s+)?parties",
+        r"both\s+(?:the\s+)?parties",
+        r"both\s+sides",
+        r"the\s+other\s+party",
+        r"the\s+opposing\s+party",
+        r"the\s+counterparty",
+        r"you",
+        r"they",
+        *(re.escape(name) for name in other_participant_names if name.strip()),
+    ]
+    for field_name, text in (
+        ("Message", decision.message),
+        ("Reasoning", decision.reasoning_summary),
+    ):
+        if decision.action != "accept":
+            for match in _FIRST_PERSON_ACCEPTANCE.finditer(text):
+                if not _NEGATION_BEFORE_CLAIM.search(text[max(0, match.start() - 30):match.start()]):
+                    errors.append(
+                        f"{role} {field_name.lower()} conflicts with action '{decision.action}': "
+                        "do not claim your own acceptance."
+                    )
+                    break
+        elif _FIRST_PERSON_REJECTION.search(text):
+            errors.append(
+                f"{role} {field_name.lower()} conflicts with action 'accept': "
+                "do not say you reject or cannot accept."
+            )
+
+        for subject in subjects:
+            prefix = rf"\b(?:the\s+)?{subject}\b"
+            assertion = re.compile(
+                rf"{prefix}(?:\s+(?:has|have|had|is|are|was|were|already|also|now|just|finally)){{0,2}}"
+                rf"\s+{_ACCEPTANCE_ASSERTION_VERB}\b",
+                re.IGNORECASE,
+            )
+            reverse_assertion = re.compile(
+                rf"\b{_ACCEPTANCE_ASSERTION_VERB}\b[^.!?]{{0,35}}\bby\s+(?:the\s+)?{subject}\b",
+                re.IGNORECASE,
+            )
+            claimed = False
+            for pattern in (assertion, reverse_assertion):
+                for match in pattern.finditer(text):
+                    verb = re.search(_ACCEPTANCE_ASSERTION_VERB, match.group(0), re.IGNORECASE)
+                    if verb is None:
+                        continue
+                    verb_start = match.start() + verb.start()
+                    if not _NEGATION_BEFORE_CLAIM.search(
+                        text[max(0, verb_start - 30):verb_start]
+                    ):
+                        claimed = True
+                        break
+                if claimed:
+                    break
+            if claimed:
+                errors.append(
+                    f"{role} {field_name.lower()} claims another participant accepted or agreed; "
+                    "report only your own decision."
+                )
+                break
+
+    return errors
+
 
 SYSTEM_PROMPT_TEMPLATE = """You are a {personality} negotiator acting as {role}.
 Your skill level: {skill_level}.
 
 YOUR PRIVATE NEGOTIATION PROFILE (NEVER SHARE THIS):
+- Your goal: {goal_summary}
+- Your stated hard constraints: {hard_constraints}
 - Ideal target for each issue: {target_summary}
 - Walk-away limits (BATNA): {walk_away_summary}
 - Issue importance weights: {weights_summary}
@@ -40,6 +143,11 @@ YOUR PRIVATE NEGOTIATION PROFILE (NEVER SHARE THIS):
 - Negotiation priorities: {priorities}
 - Risk tolerance: {risk_tolerance}/1.0
 - Communication style: {communication_style}
+
+Goals and ideal targets are preferences, not hard limits. Reservation values are your numeric
+walk-away boundaries; stated hard constraints are separate and mandatory. Do not describe a
+goal or target as an absolute minimum or maximum unless it is also a reservation boundary or
+an explicit hard constraint.
 
 SCENARIO: {scenario}
 ISSUES: {issues_description}
@@ -54,6 +162,7 @@ CURRENCY FORMATTING RULES:
 
 CURRENT NEGOTIATION STATE:
 - Round: {round_number} of {max_rounds}
+- Other participants: {other_participant_names}
 - Current offer on table: {current_offer}
 - Your previous offer: {previous_offer}
 - Opening offer requirement: {opening_offer_requirement}
@@ -64,6 +173,8 @@ Never respond to, accept, or describe an earlier offer as though it were current
 When proposing structured terms, make your message accurately describe those exact terms.
 A proposal is not an acceptance: every required party, including the proposer, must explicitly accept the exact current offer before the negotiation is a deal.
 Use "accept" only for the exact current offer shown above. If you want different terms, use "counter" with those terms instead; never describe a counteroffer as acceptance.
+Only state your own decision. Never state or imply that another participant has accepted, agreed to, or approved terms; an acceptance must be recorded as that participant's own explicit action.
+Your message must agree with your structured action: do not say you accept or agree when your action is counter, reject, open, or message, and do not say you reject or cannot accept when your action is accept.
 A chat message is not a structured offer and does not change the current offer. However, chat may state a real budget, limit, willingness, objection, or condition; interpret it and explicitly address it rather than dismissing it as ordinary small talk.
 If a speaker states a numeric budget or limit, acknowledge that exact amount (or its correct canonical equivalent) in your response. If it is outside your acceptable range, say you cannot meet it and explain why without revealing private limits. Do not claim to accept it unless the decision and terms actually accept it.
 Do not call a chat message an offer, counteroffer, or revised terms unless it was submitted as a structured open/counter offer.
@@ -274,6 +385,8 @@ class LLMAgent:
             target=config.target,
             batna=config.walk_away,
             weights=config.weights,
+            goal=config.goal,
+            constraints=config.constraints,
         )
 
     def get_token_usage(self) -> dict:
@@ -353,8 +466,15 @@ class LLMAgent:
             action_options += "|message"
 
         # Private objectives
+        goal_summary = self.config.goal or "Not specified"
+        hard_constraints = "; ".join(self.config.constraints) if self.config.constraints else "None stated"
         private_objectives = self.config.private_objectives or "Not specified"
         priorities = ", ".join(self.config.negotiation_priorities) if self.config.negotiation_priorities else "Not specified"
+        other_participant_names = (
+            ", ".join(self.config.other_participant_names)
+            if self.config.other_participant_names
+            else "Not specified"
+        )
 
         budget_rule = ""
         if context.scenario == "budget":
@@ -364,6 +484,8 @@ class LLMAgent:
             personality=self.config.personality,
             role=self.config.role,
             skill_level=self.config.skill_level,
+            goal_summary=goal_summary,
+            hard_constraints=hard_constraints,
             target_summary=target_summary,
             walk_away_summary=walk_away_summary,
             weights_summary=weights_summary,
@@ -376,6 +498,7 @@ class LLMAgent:
             currency=self.currency,
             round_number=context.round_number,
             max_rounds=context.max_rounds,
+            other_participant_names=other_participant_names,
             current_offer=current_offer_str,
             previous_offer=previous_offer_str,
             opening_offer_requirement=opening_offer_requirement,
@@ -455,6 +578,11 @@ Make your decision now. Return ONLY the JSON object."""
             constraint = SumConstraint(type="sum", total=50, derived="ops", of=["eng", "mkt"])
 
         errors: List[str] = []
+        errors.extend(_decision_message_errors(
+            decision,
+            self.config.role,
+            self.config.other_participant_names,
+        ))
         if decision.action == "message" and not self.allow_message_action:
             errors.append("message action is only available for single-turn conversation responses")
         if decision.action == "message" and decision.proposed_terms is not None:
@@ -462,6 +590,15 @@ Make your decision now. Return ONLY the JSON object."""
 
         if decision.proposed_terms is not None:
             errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
+            for issue in issues:
+                errors.extend(
+                    stated_constraint_errors(
+                        self.config.constraints,
+                        self.config.role,
+                        issue.id,
+                        getattr(decision.proposed_terms, IssueTermField[issue.id]),
+                    )
+                )
             if decision.action in ("open", "counter"):
                 beyond_idx = first_issue_beyond_batna(self._agent_profile, decision.proposed_terms, issues)
                 if beyond_idx is not None:
@@ -490,6 +627,15 @@ Make your decision now. Return ONLY the JSON object."""
                 errors.append(
                     f"Cannot accept offer: {bad_issue.id} ({getattr(context.current_offer, field)}) "
                     f"crosses walk-away limit ({getattr(self.config.walk_away, field)})"
+                )
+            for issue in issues:
+                errors.extend(
+                    stated_constraint_errors(
+                        self.config.constraints,
+                        self.config.role,
+                        issue.id,
+                        getattr(context.current_offer, IssueTermField[issue.id]),
+                    )
                 )
 
         return errors
@@ -554,6 +700,7 @@ Make your decision now. Return ONLY the JSON object."""
                     errors,
                 )
                 logger.warning(f"Agent {self.config.agent_id} validation failed (attempt {attempt+1}): {errors}")
+                last_exception = ValueError("; ".join(errors))
 
             except Exception as e:
                 last_exception = e

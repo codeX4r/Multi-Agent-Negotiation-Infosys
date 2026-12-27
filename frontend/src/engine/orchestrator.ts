@@ -637,6 +637,9 @@ export class NegotiationEngine {
       S.table = { x, by: 'orchestrator', round: S.round, turn: S.turnCount };
       S.accepts = [];
       S.offers.push({ by: 'orchestrator', x: clone(x), round: S.round, turn: S.turnCount });
+      S.deadlock.lastOfferKey = JSON.stringify(x);
+      S.deadlock.lastProgressScore = this.offerQuality(S.table);
+      S.deadlock.lastAccepts = [];
       this.sys(
         `Mediator recommendation: ${this.formatTerms(x)}.`,
         'mediator_recommendation',
@@ -1403,7 +1406,7 @@ export class NegotiationEngine {
     if (status === 'deal') {
       S.backendOutcome = 'deal';
     } else if (S.backendOutcome !== 'deadlock') {
-      S.backendOutcome = /deadlock|stalled|round limit/i.test(reason) ? 'deadlock' : 'breakdown';
+      S.backendOutcome = 'breakdown';
     }
     this.sys(status === 'deal' ? `Deal reached. ${this.formatTerms(S.table!.x)}.` : `Session ended: ${reason}.`, status === 'deal' ? 'deal' : 'breakdown');
     this.snapshot();

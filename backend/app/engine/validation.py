@@ -10,6 +10,7 @@ from typing import Any, Optional, List
 from math import isclose
 
 from app.engine.evaluation import first_issue_beyond_batna
+from app.engine.constraint_validation import stated_constraint_errors
 from app.models import AgentProfile, Terms, NegotiationIssue, SumConstraint, NegotiationContext
 from app.schemas.llm_negotiation import LLMAgentDecision
 
@@ -181,12 +182,22 @@ def validate_decision(
     constraint: Optional[SumConstraint],
     agent: Optional[AgentProfile] = None,
 ) -> ValidationResult:
-    """Validate an LLM agent decision against business rules and optional agent BATNA."""
+    """Validate an LLM decision against business rules, party constraints, and BATNA."""
     errors = []
 
     # Validate proposed terms if present
     if decision.proposed_terms is not None:
         errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
+        if agent is not None:
+            for issue in issues:
+                errors.extend(
+                    stated_constraint_errors(
+                        agent.constraints,
+                        agent.role,
+                        issue.id,
+                        getattr(decision.proposed_terms, ISSUE_TO_FIELD[issue.id]),
+                    )
+                )
         if agent is not None and decision.action in ("open", "counter"):
             beyond_idx = first_issue_beyond_batna(agent, decision.proposed_terms, issues)
             if beyond_idx is not None:
@@ -225,6 +236,15 @@ def validate_decision(
                     errors.append(
                         f"Cannot accept offer: {bad_issue.id} ({getattr(current, field)}) "
                         f"crosses walk-away limit ({getattr(agent.batna, field)})"
+                    )
+                for issue in issues:
+                    errors.extend(
+                        stated_constraint_errors(
+                            agent.constraints,
+                            agent.role,
+                            issue.id,
+                            getattr(current, ISSUE_TO_FIELD[issue.id]),
+                        )
                     )
 
     elif decision.action == "reject":

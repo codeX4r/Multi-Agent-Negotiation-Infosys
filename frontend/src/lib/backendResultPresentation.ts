@@ -8,7 +8,7 @@ export function getOutcomeTitle(outcome: BackendResultOutcome): string {
     case 'breakdown':
       return 'No deal: talks broke down';
     case 'deadlock':
-      return 'Deadlock: round limit reached';
+      return 'Deadlock detected';
   }
 }
 
@@ -28,12 +28,16 @@ export function formatOutcomeReason(
   if (outcome === 'deadlock') {
     const stalledRounds = reason.match(/for (\d+) consecutive rounds/i)?.[1];
     if (stalledRounds) {
-      return `Talks stalled for ${stalledRounds} rounds without a new offer.`;
+      return `Talks stalled for ${stalledRounds} rounds without meaningful progress.`;
     }
     const rounds = reason.match(/within (\d+) rounds/i)?.[1];
     return rounds
       ? `No agreement was reached in ${rounds} rounds.`
       : 'The round limit was reached before everyone agreed.';
+  }
+
+  if (/round limit reached without agreement/i.test(reason)) {
+    return 'No agreement was reached before the round limit.';
   }
 
   const rejection = reason.match(

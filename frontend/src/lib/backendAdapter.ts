@@ -1046,14 +1046,14 @@ export function adaptBackendResult(
     }
     : lastOffer;
 
-  const latestDecisionByParty = new Map<string, TranscriptEntry>();
-  for (const entry of transcript) latestDecisionByParty.set(entry.by, entry);
+  const latestOfferTurn = lastOffer?.turn ?? transcript.length;
   const accepts = tableOffer
     ? participants
-      .filter((participant) =>
-        participant.id !== tableOffer.by &&
-        latestDecisionByParty.get(participant.id)?.decision === 'accept',
-      )
+      .filter((participant) => transcript.some((entry) =>
+        entry.by === participant.id &&
+        entry.decision === 'accept' &&
+        entry.turn > latestOfferTurn,
+      ))
       .map((participant) => participant.id)
     : [];
   const computeUtilitySnapshot = (termsMap: Record<string, number>): Record<string, number> => {
