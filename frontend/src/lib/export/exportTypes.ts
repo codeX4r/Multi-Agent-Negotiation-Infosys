@@ -96,7 +96,8 @@ export interface ExportAgent {
 
 /** Negotiation outcome */
 export interface ExportOutcome {
-  status: 'deal' | 'breakdown' | 'deadlock';
+  status: 'deal' | 'breakdown';
+  label: 'Agreement' | 'Breakdown';
   reason: string;
   roundsCompleted: number;
   totalRounds: number;
@@ -116,6 +117,7 @@ export interface ExportTranscriptEntry {
   speakerId: string;
   role: string;
   message: string;
+  kind: string;
   action: 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk' | null;
   offer: ExportTerms | null;
   rationale: string | null;

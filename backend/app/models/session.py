@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from bson import ObjectId
 from pydantic.json_schema import JsonSchemaValue
 
@@ -37,7 +37,7 @@ class NegotiationSessionBase(BaseModel):
     config: Optional[dict] = None  # Full NegotiationConfig if custom
 
     # Results
-    outcome: Literal["deal", "breakdown", "deadlock"]
+    outcome: Literal["deal", "breakdown"]
     outcome_reason: str
     rounds: int
     final_terms: Optional[dict] = None
@@ -47,6 +47,28 @@ class NegotiationSessionBase(BaseModel):
 
     # Metadata
     parties: list[dict[str, str]]  # PartyInfo list
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_deadlock_outcome(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or value.get("outcome") != "deadlock":
+            return value
+
+        normalized = dict(value)
+        normalized["outcome"] = "breakdown"
+        reason = str(normalized.get("outcome_reason") or "").strip()
+        if reason and not reason.lower().startswith("breakdown"):
+            cause = (
+                "deadlock detection"
+                if any(term in reason.lower() for term in ("deadlock", "stalled", "progress"))
+                else "negotiation"
+            )
+            normalized["outcome_reason"] = f"Breakdown after {cause}: {reason}"
+        elif not reason:
+            normalized["outcome_reason"] = (
+                "Breakdown after deadlock detection; no agreement was reached."
+            )
+        return normalized
 
 
 class NegotiationSessionCreate(NegotiationSessionBase):

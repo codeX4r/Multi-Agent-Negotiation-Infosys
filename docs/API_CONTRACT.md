@@ -54,6 +54,7 @@
 | `GET` | `/health` | Health check endpoint |
 | `POST` | `/negotiate/run` | Execute a negotiation simulation |
 | `POST` | `/negotiate/step` | Execute one configured party turn |
+| `POST` | `/negotiate/message-intent` | Classify free-text Practice Mode chat |
 | `POST` | `/negotiate/mediate` | Analyze the full negotiation and generate a validated mediator recommendation |
 
 ---
@@ -400,6 +401,47 @@ or counting as acceptance. This action is available only on `/negotiate/step`;
 }
 ```
 
+### 3.2.1 POST `/negotiate/message-intent`
+
+Classify free-text Practice Mode messages before treating them as negotiation
+turns. Common greetings and unrelated topics are detected with rules. Ambiguous
+messages are sent to the configured LLM with the current offer and recent
+transcript for contextual classification. The endpoint never changes offers,
+approvals, participant positions, rounds, or deadlock state. Structured offers
+submitted through the offer form do not use this endpoint.
+
+```json
+{
+  "scenario": "vendor",
+  "message": "What's the weather?",
+  "current_round": 2,
+  "table": {
+    "price": 1100000,
+    "delivery_days": 30,
+    "warranty_months": 18,
+    "payment_days": 30
+  },
+  "transcript_so_far": []
+}
+```
+
+Response:
+
+```json
+{
+  "intent": "off_topic",
+  "method": "rule"
+}
+```
+
+`intent` is either `off_topic` or `negotiation_related`; `method` identifies
+rule-based or LLM classification. A missing provider or invalid classifier
+response is returned as an explicit HTTP error. The frontend records off-topic
+chat and a polite redirection in the transcript without advancing the
+negotiation turn or deadlock counters.
+
+---
+
 ### 3.3 POST `/negotiate/mediate`
 
 Generate a mediator analysis and recommendation from the participant goals,
@@ -407,6 +449,14 @@ weighted preferences, reservation values, BATNA descriptions, stated
 constraints, current offer, and complete transcript. The recommendation is not
 accepted automatically. Terms must satisfy the configured issue bounds,
 steps, shared scenario constraint, and every party's reservation values.
+Transcript entries authored by the human participant are marked with
+`"human": true` and are also supplied as `human_context`. The mediator treats
+their stated preferences and objections as non-binding evidence, compares them
+with configured goals and limits, flags conflicts, and explains why a feasible
+recommendation differs from the human's requested terms. This context does not
+change reservation values, hard constraints, or acceptance rules. Mathematical
+feasibility must never be presented as human acceptance; structured offers are
+proposals until explicitly accepted.
 
 #### Request
 
@@ -558,7 +608,7 @@ The response contains `stalled_rounds`, `risk` (0–1), `progress_score`
 | `scenario` | `"vendor" \| "job" \| "budget"` | Scenario identifier |
 | `personalities` | `Record<string, string>` | Role → personality mapping |
 | `parties` | `PartyInfo[]` | All parties with id, role, personality, skill |
-| `outcome` | `"deal" \| "breakdown" \| "deadlock"` | Negotiation result |
+| `outcome` | `"deal" \| "breakdown"` | Final result; a detected deadlock is a transcript event, not a terminal outcome |
 | `outcome_reason` | `string` | Human-readable explanation |
 | `rounds` | `integer` | Final round number reached |
 | `final_terms` | `Record<string, number> \| null` | Agreed terms (canonical issue IDs) |
@@ -586,7 +636,7 @@ The response contains `stalled_rounds`, `risk` (0–1), `progress_score`
 | `message` | `string` | User-facing message |
 | `offer` | `Record<string, number> \| null` | Offer terms (serialized term field names, e.g., `delivery_days`, `warranty_months`, `payment_days`) |
 | `reasoning` | `string` | Concise decision explanation |
-| `kind` | `string \| null` | Optional transcript event type. Orchestrator events use `system`, `turn_assignment`, `round`, or `deadlock`; mediator events use `mediator_analysis` and `mediator_recommendation`. `turn_assignment` is retained for internal turn tracking and omitted from the public transcript UI. |
+| `kind` | `string \| null` | Optional transcript event type. Orchestrator events include `system`, `turn_assignment`, `round`, `deadlock`, and terminal `deal` or `breakdown`; mediator events use `mediator_analysis` and `mediator_recommendation`. `turn_assignment` is retained for internal turn tracking and omitted from the public transcript UI. |
 | `deadlock_status` | `object \| null` | Optional `stalled_rounds`, `risk`, and `threshold` snapshot attached to round, detection, and mediation events. |
 
 Coordinator entries identify themselves with `speaker_id: "orchestrator"` and
@@ -598,9 +648,13 @@ instead of inferring rounds from the number of transcript messages.
 
 | Backend Value | Meaning | Frontend Mapping |
 |---------------|---------|------------------|
-| `"deal"` | All parties accepted | `agreement` |
-| `"breakdown"` | A party rejected (walk-away) | `no_agreement` |
-| `"deadlock"` | Stalled rounds limit reached | `deadlock` |
+| `"deal"` | All required parties explicitly accepted the same final structured terms | `Agreement` |
+| `"breakdown"` | Negotiations ended without agreement, including failed mediation, walk-away, or the round limit | `Breakdown` |
+
+A deadlock indicates stalled progress and triggers mediation; it is recorded in
+the transcript and does not itself end the negotiation. If resolution fails,
+the final outcome is `breakdown`, with the deadlock event and breakdown reason
+preserved in the history.
 
 ### 4.4 Response Examples by Outcome
 
@@ -628,12 +682,12 @@ instead of inferring rounds from the number of transcript messages.
 }
 ```
 
-#### Deadlock
+#### Breakdown after deadlock
 ```json
 {
   "scenario": "budget",
-  "outcome": "deadlock",
-  "outcome_reason": "No new offer appeared for 3 consecutive rounds; the configured deadlock limit was reached.",
+  "outcome": "breakdown",
+  "outcome_reason": "Breakdown after deadlock detection: no meaningful progress was made for 3 consecutive rounds.",
   "rounds": 10,
   "final_terms": null,
   "satisfaction": { "Eng Head": 0.60, "Mkt Head": 0.50, "Ops Head": 0.46 }
@@ -837,7 +891,7 @@ await apiRequest("/negotiate/run", {
 
 Validates:
 - `scenario` matches request
-- `outcome` in `["deal", "breakdown", "deadlock"]`
+- `outcome` in `["deal", "breakdown"]` (legacy `deadlock` responses are normalized to `breakdown`)
 - `final_terms` structure matches scenario
 - `transcript` entries have required fields
 
@@ -938,7 +992,8 @@ These are documented in Section 4.2 above.
 | Personalities | `aggressive`, `collaborative`, `risk_averse` |
 | Skills | `novice`, `skilled`, `expert` |
 | Decisions | `open`, `counter`, `accept`, `reject` |
-| Outcomes | `deal`, `breakdown`, `deadlock` |
+| Final outcomes | `deal`, `breakdown` |
+| Deadlock | Transcript event that may be followed by mediation and continued negotiation |
 
 ### Issue IDs by Scenario
 

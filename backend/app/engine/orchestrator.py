@@ -520,7 +520,7 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                     failed_stall_count = detector.interventions[-1]["stalled_rounds"]
                     detector.interventions.append({
                         "round": round_no,
-                        "action": "declare_deadlock",
+                        "action": "declare_breakdown",
                         "stalled_rounds": failed_stall_count,
                         "risk": detector.risk,
                     })
@@ -538,7 +538,7 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
                         "message": outcome_reason,
                         "offer": None,
                         "reasoning": "",
-                        "kind": "system",
+                        "kind": "breakdown",
                         "deal_reached": False,
                     })
                     break
@@ -607,18 +607,18 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
             _, _, res_reason = detector.resolve(
                 round_no, last_offers, issues, config.constraint, seen_offers
             )
-            outcome = "deadlock"
-            outcome_reason = res_reason
+            outcome = "breakdown"
+            outcome_reason = f"Breakdown after deadlock detection: {res_reason}"
             transcript.append({
                 "round": round_no,
                 "speaker": "Orchestrator",
                 "speaker_id": "orchestrator",
                 "decision": "message",
                 "utility": 0.0,
-                "message": f"Negotiation ended without agreement: {res_reason}",
+                "message": outcome_reason,
                 "offer": None,
                 "reasoning": "",
-                "kind": "system",
+                "kind": "breakdown",
                 "deal_reached": False,
             })
             break
@@ -638,6 +638,21 @@ def _run_configured_negotiation_impl(config: NegotiationConfig, scenario: str) -
         usage = agent.get_token_usage()
         total_input_tokens += usage.get("input", 0)
         total_output_tokens += usage.get("output", 0)
+
+    final_kind = "deal" if outcome == "deal" else "breakdown"
+    if not transcript or transcript[-1].get("kind") != final_kind:
+        transcript.append({
+            "round": transcript[-1]["round"] if transcript else 0,
+            "speaker": "Orchestrator",
+            "speaker_id": "orchestrator",
+            "decision": "message",
+            "utility": 0.0,
+            "message": outcome_reason,
+            "offer": None,
+            "reasoning": "",
+            "kind": final_kind,
+            "deal_reached": outcome == "deal",
+        })
 
     return {
         "scenario": scenario,

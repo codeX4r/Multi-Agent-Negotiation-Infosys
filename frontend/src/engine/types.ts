@@ -300,13 +300,16 @@ export interface TranscriptEntry {
   mediationId?: number;
   mediationStatus?: MediationStatus;
   deadlockStatus?: {
+    completedRound?: number;
     stalledRounds: number;
     risk: number;
     threshold: number;
+    meaningfulProgress?: boolean;
+    detected?: boolean;
   };
 }
 
-export type MediationStatus = 'proposed' | 'accepted' | 'rejected' | 'unresolved';
+export type MediationStatus = 'proposed' | 'accepted' | 'rejected' | 'unresolved' | 'failed';
 
 export interface MediationRecord {
   id: number;
@@ -351,6 +354,7 @@ export interface UtilityHistory {
 export interface DeadlockState {
   stalled: number;
   risk: number;
+  lastRoundMadeProgress?: boolean;
   ladder: number;
   lastM?: number | null;
   lastOfferKey?: string | null;
@@ -365,6 +369,7 @@ export interface DeadlockRoundResult {
   stalledRounds: number;
   risk: number;
   progressScore: number | null;
+  meaningfulProgress?: boolean;
   detected: boolean;
 }
 

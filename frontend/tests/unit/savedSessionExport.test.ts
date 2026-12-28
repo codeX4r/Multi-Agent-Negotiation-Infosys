@@ -8,6 +8,7 @@ import {
   generateCsvExports,
   generateJsonExport,
   generatePdfExport,
+  getSavedOutcomeLabel,
   normalizeSavedTerms,
 } from '@/lib/export';
 
@@ -84,6 +85,7 @@ describe('savedSessionExport', () => {
     expect(formatSavedTermLabel('vendor', 'delivery_days')).toBe('Delivery');
     expect(formatSavedTermValue('vendor', 'price', 1050000)).toContain('10,50,000');
     expect(formatSavedTermsInline('vendor', { delivery_days: 30 })).toBe('Delivery: 30 days');
+    expect(getSavedOutcomeLabel('deadlock')).toBe('Breakdown');
   });
 
   it('maps saved backend session with snake_case analytics into ExportData', () => {
@@ -96,7 +98,7 @@ describe('savedSessionExport', () => {
     expect(data.analytics?.pareto?.efficiencyScore).toBe(0.92);
   });
 
-  it('generates JSON, CSV, and PDF exports cleanly for deal and deadlock sessions', () => {
+  it('generates JSON, CSV, and PDF exports with legacy deadlocks labeled as breakdowns', async () => {
     const dealData = buildSavedSessionExportData(SAMPLE_DEAL_SESSION);
     const jsonBlob = generateJsonExport(dealData, {
       format: 'json',
@@ -125,10 +127,38 @@ describe('savedSessionExport', () => {
       ...SAMPLE_DEAL_SESSION,
       id: 'deadlock12345678',
       outcome: 'deadlock',
+      outcome_reason: 'No meaningful progress was made for 3 consecutive rounds.',
       final_terms: null,
       analytics: null,
-      transcript: [],
+      transcript: [{
+        round: 3,
+        speaker: 'Orchestrator',
+        speaker_id: 'orchestrator',
+        decision: 'message',
+        utility: 0,
+        message: 'Deadlock detected.',
+        offer: null,
+        reasoning: '',
+        kind: 'deadlock',
+      }],
     });
+    expect(deadlockData.outcome.status).toBe('breakdown');
+    expect(deadlockData.outcome.label).toBe('Breakdown');
+    expect(deadlockData.outcome.reason).toContain('Breakdown after deadlock detection');
+
+    const legacyJson = JSON.parse(await generateJsonExport(deadlockData, {
+      format: 'json',
+      includeTranscript: true,
+      includeOffers: true,
+      includeAnalytics: true,
+      includeTokenUsage: true,
+    }).text());
+    expect(legacyJson.outcome).toMatchObject({
+      status: 'breakdown',
+      label: 'Breakdown',
+    });
+    expect(generateCsvExports(deadlockData)['transcript.csv'])
+      .toContain('Breakdown after deadlock detection: No meaningful progress');
     expect(
       generatePdfExport(deadlockData, {
         format: 'pdf',

@@ -73,7 +73,7 @@ def test_orchestrator_runs_llm_negotiation():
 
         result = run_negotiation("vendor", "aggressive", "collaborative", 6, config=config)
 
-        assert result["outcome"] in ["deal", "breakdown", "deadlock"]
+        assert result["outcome"] in ["deal", "breakdown"]
         assert "transcript" in result
         assert len(result["transcript"]) >= 2
         assert result["transcript"][0]["kind"] == "system"
@@ -204,6 +204,7 @@ def test_orchestrator_round_limit_is_breakdown_not_deadlock():
 
         assert result["outcome"] == "breakdown"
         assert result["outcome_reason"] == "No agreement was reached within 2 rounds."
+        assert result["transcript"][-1]["kind"] == "breakdown"
         assert result["analytics"]["deadlock"]["detected"] is False
         assert not any(entry.get("kind") == "deadlock" for entry in result["transcript"])
 
@@ -227,6 +228,7 @@ def test_orchestrator_three_party_job():
         result = run_negotiation("job", "collaborative", "collaborative", 6, config=config)
 
         assert result["outcome"] == "deal"
+        assert result["transcript"][-1]["kind"] == "deal"
         assert result["final_terms"] == {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}
         assert result["analytics"]["zopa"]["deal_possible"] is True
 
@@ -236,7 +238,7 @@ def test_orchestrator_offline_fallback_without_provider():
     with patch("app.engine.llm_provider.create_provider", return_value=None):
         result = run_negotiation("budget", "aggressive", "collaborative", 8)
 
-    assert result["outcome"] in ("deal", "breakdown", "deadlock")
+    assert result["outcome"] in ("deal", "breakdown")
     assert len(result["transcript"]) >= 2
     for entry in result["transcript"]:
         if entry["offer"] is not None:
@@ -426,6 +428,16 @@ def test_all_step_agents_receive_latest_offer_and_human_message(
             "round": 3,
             "speaker": human_author.role,
             "speaker_id": human_author.id,
+            "human": True,
+            "decision": "message",
+            "message": "Earlier message: I want to discuss the package.",
+            "offer": None,
+        },
+        {
+            "round": 3,
+            "speaker": human_author.role,
+            "speaker_id": human_author.id,
+            "human": True,
             "decision": "message",
             "message": human_message,
             "offer": None,
@@ -474,11 +486,117 @@ def test_all_step_agents_receive_latest_offer_and_human_message(
         }
         assert human_message in system_prompt
         assert human_message in user_prompt
+        assert "Latest human messages (verbatim" in user_prompt
+        assert "Earlier message: I want to discuss the package." in system_prompt
+        assert "Earlier message: I want to discuss the package." in user_prompt
         for term in expected_prompt_terms:
             assert term in system_prompt
             assert term in user_prompt
         assert "Earlier structured proposal." in system_prompt
         assert "Round 1 / 9" not in system_prompt
+
+
+def test_vendor_step_responses_apply_buyers_price_range_and_match_offers():
+    config = build_frontend_config("vendor", "aggressive", "collaborative", 10)
+    latest_offer = {
+        "price": 1160000,
+        "delivery_days": 30,
+        "warranty_months": 24,
+        "payment_days": 30,
+    }
+    transcript = [
+        {
+            "round": 3,
+            "speaker": "Supplier",
+            "speaker_id": "vendor",
+            "decision": "counter",
+            "message": "Our current proposal is ₹11.6L.",
+            "offer": latest_offer,
+        },
+        {
+            "round": 3,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "human": True,
+            "decision": "message",
+            "message": "I can accept if the budget is between ₹9.3L and ₹9.7L.",
+            "offer": None,
+        },
+    ]
+    finance_response = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "The range is within our budget.",
+        "message": "That range is within our ₹11.5L maximum; we can offer ₹9.7L.",
+        "proposed_terms": {
+            "price": 970000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    repeated_vendor_response = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "Hold the existing price.",
+        "message": "Our minimum is ₹11.6L, and we can offer ₹11.6L.",
+        "proposed_terms": latest_offer,
+        "concessions": [],
+        "confidence": 0.8,
+    })
+    aligned_vendor_response = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "Counter at the configured floor.",
+        "message": (
+            "Your ₹9.3L to ₹9.7L range is below our ₹9.8L minimum. "
+            "I can counter at ₹9.8L."
+        ),
+        "proposed_terms": {
+            "price": 980000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+        "concessions": [],
+        "confidence": 0.9,
+    })
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = Mock()
+        mock_provider.complete.side_effect = [
+            finance_response,
+            repeated_vendor_response,
+            aligned_vendor_response,
+        ]
+        mock_create.return_value = mock_provider
+        with TestClient(app) as client:
+            responses = {}
+            for acting_party_id in ("finance", "vendor"):
+                responses[acting_party_id] = client.post(
+                    "/api/v1/negotiate/step",
+                    json={
+                        "scenario": "vendor",
+                        "config": config.model_dump(),
+                        "current_round": 4,
+                        "table": latest_offer,
+                        "transcript_so_far": transcript,
+                        "acting_party_id": acting_party_id,
+                    },
+                )
+
+    finance_result = responses["finance"].json()
+    vendor_result = responses["vendor"].json()
+    assert responses["finance"].status_code == 200
+    assert finance_result["offer"]["price"] == 970000
+    assert "within our ₹11.5L maximum" in finance_result["message"]
+    assert responses["vendor"].status_code == 200
+    assert vendor_result["offer"]["price"] == 980000
+    assert "₹9.8L minimum" in vendor_result["message"]
+    assert mock_provider.complete.call_count == 3
+    _, vendor_user_prompt = mock_provider.complete.call_args_list[1].args
+    _, vendor_retry_prompt = mock_provider.complete.call_args_list[2].args
+    assert "9.8L" in vendor_user_prompt
+    assert "Move your previous price" in vendor_retry_prompt
 
 
 @pytest.mark.parametrize(

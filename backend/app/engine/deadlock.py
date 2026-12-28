@@ -2,7 +2,7 @@
 
 Identifies stalled negotiations (repeated offers or stalled utility margins)
 after N consecutive rounds and triggers a one-step mediator compromise or
-declares deadlock/breakdown.
+ends in breakdown if mediation cannot resolve the stalled negotiation.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ class DeadlockDetector:
         self.autonomy = autonomy
         self.stalled_rounds = max(0, stalled_rounds)
         self.stalled_rounds_peak = self.stalled_rounds
+        self.last_round_made_progress = False
         self.last_margin: Optional[float] = None
         self.last_progress_score = last_progress_score
         self.last_offer_key = last_offer_key
@@ -84,6 +85,7 @@ class DeadlockDetector:
         if quality is None:
             self.last_offer_key = offer_key
             self.last_accepts = sorted(accepted_ids)
+            self.last_round_made_progress = False
             self.risk_history.append(self.risk)
             return self.risk
 
@@ -103,6 +105,7 @@ class DeadlockDetector:
         )
         established_baseline = not had_baseline
         made_progress = established_baseline or meaningful_progress or acceptance_advanced
+        self.last_round_made_progress = made_progress
 
         self.last_offer_key = offer_key
         self.last_accepts = sorted(accepted_ids)
@@ -230,13 +233,13 @@ class DeadlockDetector:
 
         self.interventions.append({
             "round": round_no,
-            "action": "declare_deadlock",
+            "action": "declare_breakdown",
             "stalled_rounds": self.stalled_rounds,
             "risk": self.risk,
         })
         suffix = " after mediator intervention." if self.mediated else "."
         return (
-            "deadlock",
+            "breakdown",
             None,
             f"No meaningful progress was made for {self.stalled_rounds} consecutive rounds; "
             f"the configured deadlock threshold was reached{suffix}",

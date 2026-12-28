@@ -6,7 +6,10 @@ import type {
   TranscriptEntry,
 } from '@/engine/types';
 import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
-import { formatTurnReason } from '@/lib/backendResultPresentation';
+import {
+  formatTurnReason,
+  normalizeFinalOutcomeReason,
+} from '@/lib/backendResultPresentation';
 
 export type BackendDecision = 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
 export type BackendOutcome = 'deal' | 'breakdown' | 'deadlock';
@@ -197,6 +200,7 @@ export interface BackendStepRequest {
     decision: BackendDecision;
     message: string;
     offer: BackendTerms | null;
+    human?: boolean;
     kind?: string;
   }>;
   acting_party_id: string;
@@ -219,6 +223,19 @@ export interface BackendStepResponse {
   } | null;
 }
 
+export interface BackendMessageIntentRequest {
+  scenario: BackendScenario;
+  message: string;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: BackendStepRequest['transcript_so_far'];
+}
+
+export interface BackendMessageIntentResponse {
+  intent: 'negotiation_related' | 'off_topic';
+  method: 'rule' | 'llm';
+}
+
 export interface BackendMediationRequest {
   scenario: BackendScenario;
   config: BackendScenarioConfig;
@@ -231,6 +248,7 @@ export interface BackendMediationRequest {
     decision: BackendDecision;
     message: string;
     offer: BackendTerms | null;
+    human?: boolean;
     kind?: string;
   }>;
 }
@@ -264,6 +282,7 @@ export interface BackendDeadlockCheckResponse {
   stalled_rounds: number;
   risk: number;
   progress_score: number | null;
+  meaningful_progress: boolean;
   detected: boolean;
   threshold: number;
 }
@@ -538,7 +557,7 @@ function isBackendResponse(
       (entry.speaker_id === undefined || typeof entry.speaker_id === 'string') &&
       (entry.kind === undefined ||
         entry.kind === null ||
-        ['system', 'turn_assignment', 'round', 'deadlock', 'mediator_analysis', 'mediator_recommendation']
+        ['system', 'turn_assignment', 'round', 'deadlock', 'breakdown', 'deal', 'mediator_analysis', 'mediator_recommendation']
           .includes(String(entry.kind))) &&
       (entry.deadlock_status === undefined ||
         entry.deadlock_status === null ||
@@ -728,6 +747,59 @@ export async function runBackendNegotiationStep(
   return payload;
 }
 
+export async function classifyBackendMessageIntent(
+  request: BackendMessageIntentRequest,
+  signal?: AbortSignal,
+): Promise<BackendMessageIntentResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/message-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI message classification failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    (payload.intent !== 'negotiation_related' && payload.intent !== 'off_topic') ||
+    (payload.method !== 'rule' && payload.method !== 'llm')
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the message-intent response contract.',
+    });
+  }
+  return payload as unknown as BackendMessageIntentResponse;
+}
+
 export async function runBackendMediation(
   request: BackendMediationRequest,
   signal?: AbortSignal,
@@ -836,6 +908,7 @@ export async function checkBackendDeadlock(
     payload.risk < 0 ||
     payload.risk > 1 ||
     (payload.progress_score !== null && !isFiniteNumber(payload.progress_score)) ||
+    typeof payload.meaningful_progress !== 'boolean' ||
     typeof payload.detected !== 'boolean' ||
     !isNonNegativeInteger(payload.threshold) ||
     payload.threshold < 1
@@ -1136,8 +1209,8 @@ export function adaptBackendResult(
     roundStarted: false,
     waitingHuman: false,
     blocked: false,
-    endReason: result.outcome_reason,
-    backendOutcome: result.outcome,
+    endReason: normalizeFinalOutcomeReason(result.outcome, result.outcome_reason),
+    backendOutcome: result.outcome === 'deal' ? 'deal' : 'breakdown',
   };
 
   return {

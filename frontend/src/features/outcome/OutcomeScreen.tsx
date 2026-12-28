@@ -39,11 +39,7 @@ export function OutcomeScreen() {
   } : null;
 
   const prac = config?.mode === 'practice';
-  const finalOutcome = engineState?.status === 'deal'
-    ? 'Agreement'
-    : engineState?.backendOutcome === 'deadlock'
-      ? 'Deadlock'
-      : 'Breakdown';
+  const finalOutcome = engineState?.status === 'deal' ? 'Agreement' : 'Breakdown';
   const deadlockDetections = engineState?.deadlock.detections ?? [];
   const mediationRecords = engineState?.mediations ?? [];
 
@@ -68,6 +64,11 @@ export function OutcomeScreen() {
   };
 
   const handleOpenReplay = () => {
+    const session = useSessionStore.getState();
+    session.setReplaySession(null);
+    session.setReplayTurn(0);
+    session.setReplayPlaying(false);
+    session.setForkedFrom(null);
     useUIStore.getState().setScreen('replay');
   };
 
@@ -263,7 +264,7 @@ export function OutcomeScreen() {
                 mediated: 'Mediator intervened',
                 event: 'Event injected',
                 extended: 'Negotiation extended',
-                breakdown: 'Deadlock declared',
+                breakdown: 'Breakdown after deadlock',
               }[detection.resolution];
               return (
                 <Card key={`deadlock-${index}`}>
@@ -284,10 +285,13 @@ export function OutcomeScreen() {
                 .map((id) => engineState?.agents.find((agent) => agent.id === id)?.name ?? id)
                 .join(', ');
               const mediationResult = {
-                proposed: 'Unresolved',
+                proposed: 'Awaiting participant responses',
                 accepted: 'Accepted by all participants',
-                rejected: 'Rejected; negotiation continued',
-                unresolved: 'Unresolved when negotiation ended',
+                rejected: engineState?.status === 'breakdown'
+                  ? 'Participant rejected; mediation failed'
+                  : 'Participant rejected the recommendation',
+                unresolved: 'Mediation unresolved',
+                failed: 'Mediation failed',
               }[mediation.status];
               const terms = scenario.issues
                 .map((issue) => `${issue.label}: ${fmtVal(issue, mediation.terms[issue.id] ?? 0)}`)
@@ -304,7 +308,7 @@ export function OutcomeScreen() {
                     <p className="mini"><strong>Reasoning:</strong> {mediation.reasoning}</p>
                   )}
                   <p className="mini">Accepted by: {acceptedBy || 'None'}</p>
-                  <p className="mini">Rejected/countered by: {rejectedBy || 'None'}</p>
+                  <p className="mini">Explicitly rejected by: {rejectedBy || 'None'}</p>
                 </Card>
               );
             })}

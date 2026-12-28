@@ -86,6 +86,7 @@ class DeadlockCheckResponse(BaseModel):
     stalled_rounds: int
     risk: float
     progress_score: FiniteFloat | None
+    meaningful_progress: bool
     detected: bool
     threshold: int
 
@@ -117,6 +118,21 @@ class StepResponse(BaseModel):
     reasoning: str
     deal_reached: bool
     token_usage: TokenUsage | None = None
+
+
+class MessageIntentRequest(BaseModel):
+    """Context used to classify free-text Practice Mode messages."""
+    scenario: Literal["vendor", "job", "budget"]
+    message: str = Field(min_length=1, max_length=2000)
+    current_round: int = Field(ge=0)
+    table: dict[str, Any] | None
+    transcript_so_far: list[dict[str, Any]]
+
+
+class MessageIntentResponse(BaseModel):
+    """Classification outcome for a free-text Practice Mode message."""
+    intent: Literal["negotiation_related", "off_topic"]
+    method: Literal["rule", "llm"]
 
 
 class AnalyzeRequest(BaseModel):

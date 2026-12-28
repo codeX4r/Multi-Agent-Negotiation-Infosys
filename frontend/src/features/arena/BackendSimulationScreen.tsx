@@ -9,6 +9,7 @@ import { useUIStore } from "@/stores/ui-store";
 import { SCENARIOS } from "@/engine/scenarios";
 import { KIND_FORMATTERS, type PersonalityType } from "@/engine/types";
 import { buildBackendScenarioConfig } from "@/lib/backendAdapter";
+import { formatOutcomeReason, getOutcomeTitle } from "@/lib/backendResultPresentation";
 import {
   runBackendNegotiation,
   toBackendPersonality,
@@ -223,8 +224,8 @@ export function BackendSimulationScreen() {
           <div className="grid g3 backend-summary-grid">
             <Card className="backend-summary-card">
               <span className="pill info">OUTCOME</span>
-              <h3>{result.outcome === "deal" ? "Deal reached" : result.outcome === "breakdown" ? "Negotiation ended" : "Deadlock"}</h3>
-              <p className="mini">{result.outcome_reason}</p>
+              <h3>{getOutcomeTitle(result.outcome)}</h3>
+              <p className="mini">{formatOutcomeReason(result.outcome, result.outcome_reason)}</p>
             </Card>
             <Card className="backend-summary-card">
               <span className="pill info">ROUNDS</span>
@@ -289,7 +290,7 @@ export function BackendSimulationScreen() {
                       Round {intervention.round} · {intervention.stalled_rounds} stalled
                     </span>
                     <strong>
-                      {intervention.action === "mediate" ? "Mediator intervened" : "Deadlock declared"}
+                      {intervention.action === "mediate" ? "Mediator intervened" : "Breakdown after deadlock"}
                     </strong>
                   </div>
                 ))}

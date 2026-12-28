@@ -324,6 +324,16 @@ function SavedSessionsModal() {
     setExportTargetId(null);
   };
 
+  const openReplay = (session: StoredNegotiationSession) => {
+    const replay = useSessionStore.getState();
+    replay.setReplaySession(session);
+    replay.setReplayTurn(0);
+    replay.setReplayPlaying(false);
+    replay.setForkedFrom(null);
+    closeModal();
+    useUIStore.getState().setScreen('replay');
+  };
+
   const backToList = () => {
     setSelected(null);
     setView('list');
@@ -549,6 +559,9 @@ function SavedSessionsModal() {
                 </Button>
                 <Button className="btn sm" onClick={() => openSessionView(s, 'transcript')}>
                   Transcript
+                </Button>
+                <Button className="btn sm" onClick={() => openReplay(s)}>
+                  Replay
                 </Button>
                 <Button
                   className="btn sm"

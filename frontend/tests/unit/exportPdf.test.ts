@@ -44,6 +44,7 @@ describe('generatePdfExport', () => {
       ],
       outcome: {
         status: 'deal',
+        label: 'Agreement',
         reason: 'All parties accepted',
         roundsCompleted: 5,
         totalRounds: 12,
@@ -58,6 +59,7 @@ describe('generatePdfExport', () => {
           speakerId: 'buyer',
           role: 'Procurement lead',
           message: 'Opening at ₹9,50,000.',
+          kind: 'offer',
           action: 'open',
           offer: { price: 950000 },
           rationale: null,

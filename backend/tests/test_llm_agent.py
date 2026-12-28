@@ -189,23 +189,32 @@ def test_net_payment_constraint_parses_net_15_as_positive_days():
 
 
 @pytest.mark.parametrize(
-    "human_message",
+    ("human_message", "agent_message"),
     [
-        "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
-        "Hello, thanks for sharing the offer.",
-        "The price is too high for me. I can accept a budget of 9.3 lakh.",
+        (
+            "I'm concerned about the proposed joining date. Can you explain why 3 weeks is necessary?",
+            "Three weeks is needed for the planned handover.",
+        ),
+        (
+            "Hello, thanks for sharing the offer.",
+            "Thank you for reaching out. Let's focus on the offer terms.",
+        ),
+        (
+            "The price is too high for me. I can accept a budget of 9.3 lakh.",
+            "₹9.3 lakh is below our configured ₹10 lakh minimum reservation price.",
+        ),
     ],
 )
-def test_step_agent_answers_questions_and_greetings_without_deciding(human_message):
+def test_step_agent_answers_questions_and_greetings_without_deciding(human_message, agent_message):
     mock_provider = Mock(spec=LLMProvider)
     mock_provider.complete.return_value = '''{
         "action": "message",
         "reasoning_summary": "Respond to the discussion without changing the offer.",
-        "message": "Three weeks is needed for the planned handover.",
+        "message": "%s",
         "proposed_terms": null,
         "concessions": [],
         "confidence": 0.9
-    }'''
+    }''' % agent_message
     agent = LLMAgent(
         make_vendor_config(),
         mock_provider,
@@ -223,6 +232,8 @@ def test_step_agent_answers_questions_and_greetings_without_deciding(human_messa
     context.conversation_history = [{
         "round": 1,
         "speaker": "Hiring Mgr",
+        "speaker_id": "human",
+        "human": True,
         "decision": "message",
         "message": human_message,
         "offer": None,
@@ -235,6 +246,8 @@ def test_step_agent_answers_questions_and_greetings_without_deciding(human_messa
     system_prompt, user_prompt = mock_provider.complete.call_args.args
     assert human_message in system_prompt
     assert human_message in user_prompt
+    assert "Latest human messages (verbatim; non-binding" in user_prompt
+    assert human_message in user_prompt.split("Latest human messages", 1)[1]
     assert '(chat message; non-binding, no structured offer)' in system_prompt
     assert 'A transcript entry marked "(message)" is non-binding chat' in system_prompt
     if "9.3 lakh" in human_message:
@@ -707,6 +720,116 @@ def test_llm_agent_private_context_not_leaked():
     # The message should not contain walk-away values
     # (This is a test of the prompt instruction, not enforcement)
     assert decision.message == "I cannot go below 1000000 on price"
+
+
+def _configured_vendor_scenario_agent(party_id):
+    scenario = build_frontend_config("vendor", "aggressive", "collaborative", 10)
+    party = next(party for party in scenario.parties if party.id == party_id)
+    return LLMAgent(
+        _party_to_llm_config(party, scenario.issues, scenario.parties),
+        Mock(spec=LLMProvider),
+        issues=scenario.issues,
+    )
+
+
+def _human_price_preference_context():
+    context = make_context(
+        scenario="vendor",
+        round_number=4,
+        current_offer=Terms(
+            price=1160000,
+            delivery_days=30,
+            warranty_months=24,
+            payment_days=30,
+        ),
+        previous_offer=Terms(
+            price=1160000,
+            delivery_days=30,
+            warranty_months=24,
+            payment_days=30,
+        ),
+    )
+    context.conversation_history = [
+        {
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "human": True,
+            "decision": "message",
+            "message": "I can accept if the budget is between ₹9.3L and ₹9.7L.",
+        }
+    ]
+    return context
+
+
+def test_vendor_price_guidance_classifies_range_against_each_boundary():
+    context = _human_price_preference_context()
+    _, vendor_prompt = _configured_vendor_scenario_agent("vendor")._build_prompt(context)
+    _, finance_prompt = _configured_vendor_scenario_agent("finance")._build_prompt(context)
+
+    assert '"price_minimum": 930000.0' in vendor_prompt
+    assert '"price_maximum": 970000.0' in vendor_prompt
+    assert "minimum acceptable price: ₹9.8L" in vendor_prompt
+    assert "preferred target, not a reservation boundary" in vendor_prompt
+    assert "maximum acceptable price / budget: ₹11.5L" in finance_prompt
+    assert "entire human range is within your configured maximum budget" in finance_prompt
+
+
+def test_human_price_range_enforces_correct_finance_and_vendor_responses():
+    context = _human_price_preference_context()
+    finance = _configured_vendor_scenario_agent("finance")
+    vendor = _configured_vendor_scenario_agent("vendor")
+
+    finance_denial = LLMAgentDecision(
+        action="message",
+        reasoning_summary="Budget concern",
+        message="We cannot accommodate that range because it exceeds our budget.",
+    )
+    errors = finance._validate_terms(finance_denial, context)
+    assert any("within your configured maximum budget of ₹11.5L" in error for error in errors)
+
+    finance_counter = LLMAgentDecision(
+        action="counter",
+        reasoning_summary="Within budget",
+        message="The ₹9.3L to ₹9.7L range is within our ₹11.5L maximum; we can offer ₹9.7L.",
+        proposed_terms=Terms(
+            price=970000,
+            delivery_days=30,
+            warranty_months=24,
+            payment_days=30,
+        ),
+    )
+    assert finance._validate_terms(finance_counter, context) == []
+
+    repeated_vendor_counter = LLMAgentDecision(
+        action="counter",
+        reasoning_summary="Hold price",
+        message="Our minimum is ₹11.6L, and we can offer ₹11.6L.",
+        proposed_terms=Terms(
+            price=1160000,
+            delivery_days=30,
+            warranty_months=24,
+            payment_days=30,
+        ),
+    )
+    errors = vendor._validate_terms(repeated_vendor_counter, context)
+    assert any("configured minimum price is ₹9.8L" in error for error in errors)
+    assert any("Move your previous price" in error for error in errors)
+
+    aligned_vendor_counter = LLMAgentDecision(
+        action="counter",
+        reasoning_summary="At reservation floor",
+        message=(
+            "Your ₹9.3L to ₹9.7L range is below our ₹9.8L minimum. "
+            "I can counter at ₹9.8L."
+        ),
+        proposed_terms=Terms(
+            price=980000,
+            delivery_days=30,
+            warranty_months=24,
+            payment_days=30,
+        ),
+    )
+    assert vendor._validate_terms(aligned_vendor_counter, context) == []
 
 
 if __name__ == "__main__":

@@ -597,7 +597,10 @@ export function ArenaScreen() {
     setDraft('');
     setShowOfferForm(false);
     setOfferFormValues({});
-    if (useSessionStore.getState().engineState?.status === 'running') {
+    if (
+      (!('offTopic' in result) || !result.offTopic) &&
+      useSessionStore.getState().engineState?.status === 'running'
+    ) {
       await runLoop(true);
     }
   }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop]);
@@ -718,7 +721,7 @@ export function ArenaScreen() {
                   ? 'Live'
                   : engineState.status === 'idle'
                     ? 'Ready'
-                    : backendOutcomeTitle ?? (engineState.status === 'deal' ? 'Deal reached' : 'No deal')}
+                    : backendOutcomeTitle ?? (engineState.status === 'deal' ? 'Agreement' : 'Breakdown')}
               </span>
               <span className="pill" id="a-mode">
                 {isSim ? 'Simulation' : 'Practice'}
@@ -1203,6 +1206,7 @@ function TranscriptMsg({
   const isMediatorRecommendation = entry.kind === 'mediator_recommendation';
   const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
   const isDeadlock = entry.kind === 'deadlock';
+  const isDeadlockMonitor = entry.kind === 'system' && Boolean(entry.deadlockStatus);
   const isEvent = entry.kind === 'event';
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
@@ -1218,6 +1222,7 @@ function TranscriptMsg({
     if (isMediatorRecommendation) className += ' mediator-recommendation';
   }
   else if (isDeadlock) className += ' deadlock';
+  else if (isDeadlockMonitor) className += ' deadlock-monitor';
   else if (isRound) className += ' round';
   else if (isEvent) className += ' ev';
   else if (isDeal) className += ' deal';
@@ -1226,13 +1231,15 @@ function TranscriptMsg({
 
   return (
     <div className={className}>
-      {(isMediator || isDeadlock) && (
-        <div className={`mediator-label${isDeadlock ? ' deadlock-label' : ''}`}>
+      {(isMediator || isDeadlock || isDeadlockMonitor) && (
+        <div className={`mediator-label${isDeadlock ? ' deadlock-label' : isDeadlockMonitor ? ' deadlock-monitor-label' : ''}`}>
           <Scale size={14} aria-hidden="true" />
           <span>
             {isDeadlock
               ? 'DEADLOCK DETECTED'
-              : isMediatorAnalysis
+              : isDeadlockMonitor
+                ? `DEADLOCK MONITOR · ROUND ${entry.deadlockStatus?.completedRound ?? entry.round}`
+                : isMediatorAnalysis
                 ? 'MEDIATOR ANALYSIS'
                 : isMediatorRecommendation
                   ? 'MEDIATOR RECOMMENDATION'
@@ -1250,9 +1257,13 @@ function TranscriptMsg({
         )}
         {isMediatorRecommendation && entry.mediationStatus && (
           <span className={`chipx dec ${entry.mediationStatus}`}>
-            {entry.mediationStatus === 'proposed'
-              ? 'awaiting responses'
-              : `mediation ${entry.mediationStatus}`}
+            {{
+              proposed: 'awaiting responses',
+              rejected: 'participant rejected',
+              unresolved: 'mediation unresolved',
+              accepted: 'accepted by all participants',
+              failed: 'mediation failed',
+            }[entry.mediationStatus]}
           </span>
         )}
       </div>
@@ -1274,9 +1285,16 @@ function TranscriptMsg({
       )}
       {entry.deadlockStatus && (
         <p className="msgreason">
-          Deadlock monitor: {entry.deadlockStatus.stalledRounds} stalled round(s) /{' '}
-          {entry.deadlockStatus.threshold} threshold ·{' '}
-          {Math.round(entry.deadlockStatus.risk * 100)}% risk
+          {entry.deadlockStatus.completedRound !== undefined
+            ? `Round ${entry.deadlockStatus.completedRound} monitor: `
+            : 'Deadlock monitor: '}
+          {entry.deadlockStatus.stalledRounds}/
+          {entry.deadlockStatus.threshold} stalled rounds ·{' '}
+          {Math.round(entry.deadlockStatus.risk * 100)}% risk ·{' '}
+          {entry.deadlockStatus.meaningfulProgress
+            ? 'meaningful progress'
+            : 'round stalled'}
+          {entry.deadlockStatus.detected ? ' · deadlock detected' : ''}
         </p>
       )}
       {showRationale && (

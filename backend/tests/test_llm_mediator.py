@@ -183,6 +183,138 @@ def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_req
     assert sent_context["participants"][0]["issue_preferences"]["price"]["weight"] == 0.5
 
 
+def test_mediator_context_separates_human_preferences_from_configured_limits():
+    request = _scenario_mediation_request(
+        "vendor",
+        {
+            "price": 1130000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+    )
+    request.transcript_so_far = [
+        {
+            "round": 3,
+            "speaker": "You",
+            "speaker_id": "buyer",
+            "human": True,
+            "decision": "message",
+            "message": "₹11.3 lakh is unaffordable; I could accept ₹9.3 lakh.",
+            "offer": None,
+        },
+        {
+            "round": 3,
+            "speaker": "You",
+            "speaker_id": "buyer",
+            "human": True,
+            "decision": "counter",
+            "message": "This is my structured counteroffer.",
+            "offer": {
+                "price": 930000,
+                "delivery_days": 20,
+                "warranty_months": 24,
+                "payment_days": 30,
+            },
+        },
+        {
+            "round": 3,
+            "speaker": "Vendor",
+            "speaker_id": "vendor",
+            "human": False,
+            "decision": "counter",
+            "message": "The price must cover our minimum margin.",
+            "offer": {"price": 1100000},
+        },
+    ]
+
+    context = _context_for_prompt(request)
+
+    assert context["human_context"] == request.transcript_so_far[:2]
+    buyer = next(party for party in context["participants"] if party["id"] == "buyer")
+    assert buyer["issue_preferences"]["price"]["preferred_target"] == 950000
+    assert buyer["issue_preferences"]["price"]["reservation_value"] == 1180000
+    assert buyer["hard_constraints"] == [
+        "Price ≤ ₹11,80,000",
+        "Delivery ≤ 40 days",
+        "Warranty ≥ 6 months",
+    ]
+    vendor = next(party for party in context["participants"] if party["id"] == "vendor")
+    vendor_price_floor = vendor["issue_preferences"]["price"]["reservation_acceptance_bounds"]["minimum"]
+    assert request.transcript_so_far[1]["offer"]["price"] < vendor_price_floor
+    price_feasibility = context["issue_feasibility"]["price"]
+    assert price_feasibility["common_reservation_range"] == {
+        "minimum": 980000,
+        "maximum": 1150000,
+    }
+    assert price_feasibility["lower_bound_set_by"] == vendor["role"]
+    assert price_feasibility["upper_bound_set_by"] == "Finance"
+
+
+def test_mediator_prompt_requires_human_preference_reconciliation_without_acceptance(
+    monkeypatch,
+):
+    request = _scenario_mediation_request(
+        "vendor",
+        {
+            "price": 1130000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+    )
+    request.transcript_so_far = [{
+        "round": 3,
+        "speaker": "You",
+        "speaker_id": "buyer",
+        "human": True,
+        "decision": "message",
+        "message": "₹11.3 lakh is unaffordable; I could accept ₹9.3 lakh.",
+        "offer": None,
+    }]
+    provider = Mock()
+    provider.complete_with_tokens.return_value = (
+        json.dumps({
+            "analysis": (
+                "The buyer states ₹9.3L is acceptable and objects to ₹11.3L. "
+                "That preference differs from the configured ₹11.8L reservation ceiling."
+            ),
+            "reasoning": (
+                "₹11.3L is feasible within configured limits, but it exceeds the buyer's "
+                "stated preference and is not an acceptance."
+            ),
+            "terms": {
+                "price": 1130000,
+                "delivery_days": 30,
+                "warranty_months": 24,
+                "payment_days": 30,
+            },
+        }),
+        120,
+        40,
+    )
+    monkeypatch.setattr("app.engine.llm_mediator.create_provider", lambda: provider)
+
+    response = generate_mediation(request)
+
+    assert response["terms"]["price"] == 1130000
+    assert "accepted" not in response
+    sent_context = json.loads(provider.complete_with_tokens.call_args.args[1])[
+        "negotiation_context"
+    ]
+    assert sent_context["human_context"][0]["message"] == (
+        "₹11.3 lakh is unaffordable; I could accept ₹9.3 lakh."
+    )
+    system_prompt = provider.complete_with_tokens.call_args.args[0]
+    assert "Explicitly flag any conflict" in system_prompt
+    assert "specific feasibility or participant trade-off" in system_prompt
+    assert "Do not say or imply" in system_prompt
+    assert "mathematically feasible or within" in system_prompt
+    assert "Do not interpret greetings or unrelated chat" in system_prompt
+    buyer = next(party for party in request.config.parties if party.id == "buyer")
+    assert buyer.walk_away["price"] == 1180000
+
+
 def test_budget_mediator_context_separates_marketing_goal_and_reservation():
     terms = {"eng": 20, "mkt": 14, "ops": 16, "timeline": 6}
     request = _scenario_mediation_request("budget", terms)
@@ -218,6 +350,11 @@ def test_budget_mediator_context_separates_marketing_goal_and_reservation():
         "ops": {"minimum": 10, "maximum": 24},
         "timeline": {"minimum": 4, "maximum": 9},
     }
+    assert context["issue_feasibility"]["mkt"]["common_reservation_range"] == {
+        "minimum": 12,
+        "maximum": 26,
+    }
+    assert context["issue_feasibility"]["mkt"]["lower_bound_set_by"] == "Ops Head"
     assert context["shared_derived_constraint"]["equation"] == "ops = 50 - eng - mkt"
 
 

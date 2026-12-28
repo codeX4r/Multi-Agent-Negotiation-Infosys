@@ -18,6 +18,8 @@ class TranscriptEntry(BaseModel):
         "turn_assignment",
         "round",
         "deadlock",
+        "breakdown",
+        "deal",
         "mediator_analysis",
         "mediator_recommendation",
     ] | None = None
@@ -35,7 +37,7 @@ class NegotiationResponse(BaseModel):
     scenario: Literal["vendor", "job", "budget"]
     personalities: dict[str, str]
     parties: list[PartyInfo]
-    outcome: Literal["deal", "breakdown", "deadlock"]
+    outcome: Literal["deal", "breakdown"]
     outcome_reason: str
     rounds: int
     final_terms: Optional[dict] = None

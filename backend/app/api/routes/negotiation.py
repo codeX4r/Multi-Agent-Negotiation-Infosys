@@ -8,6 +8,8 @@ from app.schemas.negotiation import (
     DeadlockCheckResponse,
     MediationRequest,
     MediationResponse,
+    MessageIntentRequest,
+    MessageIntentResponse,
     RunRequest,
     StepRequest,
     StepResponse,
@@ -26,6 +28,11 @@ from app.engine.llm_mediator import (
     MediationProposalError,
     MediatorProviderUnavailableError,
     generate_mediation,
+)
+from app.engine.message_intent import (
+    MessageIntentClassificationError,
+    MessageIntentProviderUnavailableError,
+    classify_practice_message,
 )
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
@@ -80,6 +87,17 @@ async def negotiate_step(req: StepRequest):
         )
     except LLMProviderUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/message-intent", response_model=MessageIntentResponse)
+async def classify_message_intent(req: MessageIntentRequest):
+    """Classify free-text chat without changing negotiation state."""
+    try:
+        return classify_practice_message(req)
+    except MessageIntentProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MessageIntentClassificationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/mediate", response_model=MediationResponse)
@@ -142,6 +160,7 @@ async def check_deadlock(req: DeadlockCheckRequest):
         stalled_rounds=detector.stalled_rounds,
         risk=detector.risk,
         progress_score=detector.last_progress_score,
+        meaningful_progress=detector.last_round_made_progress,
         detected=detector.should_trigger(),
         threshold=detector.threshold,
     )

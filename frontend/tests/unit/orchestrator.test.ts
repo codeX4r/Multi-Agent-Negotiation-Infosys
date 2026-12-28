@@ -322,6 +322,89 @@ describe('Orchestrator', () => {
   });
 
   describe('Deadlock Detection', () => {
+    it('records the stall monitor after each completed round', async () => {
+      config.mode = 'practice';
+      const state = (engine as any).state as SimulationState;
+      state.round = 2;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1100000, delivery: 30, warranty: 18, payment: 30 },
+        round: 1,
+        turn: 1,
+      };
+      (engine as any).hooks.deadlockCheck = vi.fn().mockResolvedValue({
+        stalledRounds: 2,
+        risk: 0.44,
+        progressScore: 0.52,
+        meaningfulProgress: false,
+        detected: false,
+      });
+
+      await (engine as any).roundStart();
+
+      const monitor = state.transcript.find((entry: TranscriptEntry) =>
+        entry.text.startsWith('Round 1: 2/3 stalled rounds'),
+      );
+      expect(monitor).toMatchObject({
+        kind: 'system',
+        deadlockStatus: {
+          completedRound: 1,
+          stalledRounds: 2,
+          threshold: 3,
+          risk: 0.44,
+          meaningfulProgress: false,
+          detected: false,
+        },
+      });
+      expect(monitor.text).toContain('no meaningful progress (round stalled)');
+      const roundTwoHeadingIndex = state.transcript.findIndex(
+        (entry: TranscriptEntry) =>
+          entry.kind === 'round' && entry.text === `Round 2 / ${state.maxRounds}`,
+      );
+      expect(state.transcript.indexOf(monitor)).toBeLessThan(roundTwoHeadingIndex);
+    });
+
+    it('records the final completed round monitor before a round-limit breakdown', async () => {
+      config.mode = 'practice';
+      const state = (engine as any).state as SimulationState;
+      state.round = state.maxRounds + 1;
+      state.table = {
+        by: 'vendor',
+        x: { price: 1100000, delivery: 30, warranty: 18, payment: 30 },
+        round: state.maxRounds,
+        turn: state.turnCount,
+      };
+      (engine as any).hooks.deadlockCheck = vi.fn().mockResolvedValue({
+        stalledRounds: 1,
+        risk: 0.26,
+        progressScore: 0.52,
+        meaningfulProgress: false,
+        detected: false,
+      });
+
+      await (engine as any).roundStart();
+
+      expect(state.status).toBe('breakdown');
+      expect(state.transcript.some((entry: TranscriptEntry) =>
+        entry.text.startsWith(`Round ${state.maxRounds}: 1/3 stalled rounds`),
+      )).toBe(true);
+    });
+
+    it('does not inject optional events in Practice Mode, including the deadlock ladder', async () => {
+      config.mode = 'practice';
+      engine.init(config, hooks);
+      const drawEvent = vi.spyOn(engine as any, 'drawEvent');
+      const state = (engine as any).state as SimulationState;
+      state.deadlock.ladder = 1;
+      (engine as any).ask = vi.fn().mockResolvedValue('extend');
+
+      expect((engine as any).eventPeriod()).toBe(0);
+      await (engine as any).resolveDeadlock();
+
+      expect(drawEvent).not.toHaveBeenCalled();
+      expect(state.events).toEqual([]);
+    });
+
     it('detects stalled negotiation', async () => {
       const state = (engine as any).state;
       state.table = { by: 'buyer', x: { price: 1100000, delivery: 25, warranty: 12, payment: 30 }, round: 1, turn: 1 };
@@ -433,7 +516,9 @@ describe('Orchestrator', () => {
 
       expect(state.status).toBe('breakdown');
       expect(state.transcript.at(-1).kind).toBe('breakdown');
+      expect(state.backendOutcome).toBe('breakdown');
       expect(state.endReason).toContain('Deadlock threshold reached');
+      expect(state.endReason).toContain('Breakdown after deadlock detection');
     });
 
     it('declares a visible breakdown when automatic mediation is unavailable', async () => {
@@ -444,6 +529,9 @@ describe('Orchestrator', () => {
 
       expect(state.status).toBe('breakdown');
       expect(state.endReason).toContain('mediator role is not enabled');
+      expect(state.transcript.some((entry: TranscriptEntry) =>
+        entry.text.startsWith('Mediation failed:'),
+      )).toBe(true);
     });
 
     it('detects repeating offers', async () => {
@@ -655,7 +743,7 @@ describe('Orchestrator', () => {
       expect(state.table?.x).toEqual(state.mediations?.[0].terms);
     });
 
-    it('records a counteroffer as rejecting mediation and keeps the negotiation open', async () => {
+    it('records a counteroffer as unresolved mediation, not explicit rejection', async () => {
       const state = (engine as any).state as SimulationState;
       seedOffers(state);
       await (engine as any).resolveDeadlock();
@@ -678,9 +766,12 @@ describe('Orchestrator', () => {
       expect(state.table).toMatchObject({ by: vendor.id, x: counter });
       expect(state.accepts).toEqual([]);
       expect(state.mediations?.[0]).toMatchObject({
-        status: 'rejected',
-        rejectedBy: [vendor.id],
+        status: 'unresolved',
+        rejectedBy: [],
       });
+      expect(state.transcript.find((item) =>
+        item.kind === 'mediator_recommendation',
+      )?.mediationStatus).toBe('unresolved');
     });
 
     it('requires every party to re-accept after a mediator-offer rejection', async () => {
@@ -700,6 +791,13 @@ describe('Orchestrator', () => {
       (engine as any).commit(vendor, 'reject', null, vendorReject, 'firm');
       expect(state.status).toBe('running');
       expect(state.accepts).toEqual([]);
+      expect(state.mediations?.[0]).toMatchObject({
+        status: 'rejected',
+        rejectedBy: [vendor.id],
+      });
+      expect(state.transcript.find((item) =>
+        item.kind === 'mediator_recommendation',
+      )?.mediationStatus).toBe('rejected');
 
       for (const agent of state.agents.filter((party) => party.id !== vendor.id)) {
         const accept: TranscriptEntry = {
@@ -735,7 +833,7 @@ describe('Orchestrator', () => {
       expect(state.mediations?.[0].acceptedBy).toHaveLength(state.agents.length);
     });
 
-    it('marks mediation unresolved when negotiation ends before all participants respond', async () => {
+    it('marks mediation failed when negotiation ends before all participants respond', async () => {
       const state = (engine as any).state as SimulationState;
       seedOffers(state);
       await (engine as any).resolveDeadlock();
@@ -754,11 +852,14 @@ describe('Orchestrator', () => {
       (engine as any).end('breakdown', 'Round limit reached without agreement');
 
       expect(state.mediations?.[0]).toMatchObject({
-        status: 'unresolved',
+        status: 'failed',
         acceptedBy: [buyer.id],
         rejectedBy: [],
       });
       expect(state.backendOutcome).toBe('breakdown');
+      expect(state.transcript.find((item) =>
+        item.text.startsWith('Mediation failed:'),
+      )).toBeDefined();
     });
 
     it('does not silently continue when no offers are available to mediate', async () => {
@@ -1102,6 +1203,86 @@ describe('Orchestrator', () => {
       expect(state.transcript.at(-1)?.x).toBeUndefined();
       expect(hooks.onEnd).not.toHaveBeenCalled();
     });
+
+    it.each(['vendor', 'job', 'budget'] as const)(
+      'records off-topic exchanges without progressing %s negotiation state',
+      (scenarioId) => {
+        const scenario = getScenario(scenarioId);
+        const humanId = scenario.roles.find((role) => role.id !== scenario.opener)!.id;
+        const agents: Agent[] = scenario.roles.map((role, index) => ({
+          ...role,
+          seat: index + 1,
+          human: role.id === humanId,
+          color: ['#7aa7ff', '#f08b91', '#f4c66a'][index],
+          w: Object.fromEntries(Object.entries(role.prefs).map(([key, preference]) => [key, preference.w])),
+        }));
+        const openingOffer = Object.fromEntries(
+          scenario.issues.map((issue) => [
+            issue.id,
+            scenario.roles.find((role) => role.id === scenario.opener)!.prefs[issue.id].ideal,
+          ]),
+        );
+        engine.init({
+          ...config,
+          scenario: scenarioId,
+          mode: 'practice',
+          scenarioDef: scenario,
+          agents,
+          openingOffer,
+        }, hooks);
+
+        const state = engine.state!;
+        const humanAgentIndex = state.agents.findIndex((agent) => agent.id === humanId);
+        state.turnIdx = state.order.findIndex((agentIndex) => agentIndex === humanAgentIndex);
+        state.waitingHuman = true;
+        const before = {
+          round: state.round,
+          turnIdx: state.turnIdx,
+          table: structuredClone(state.table),
+          offers: structuredClone(state.offers),
+          accepts: [...state.accepts],
+          agents: structuredClone(state.agents),
+          deadlock: structuredClone(state.deadlock),
+          status: state.status,
+          turnCount: state.turnCount,
+        };
+        const messages = ['Hi, how are you?', "What's the weather?"];
+
+        for (const message of messages) {
+          const result = engine.recordOffTopicExchange(
+            message,
+            'Thank you for asking! Let us focus on the negotiation terms.',
+          );
+          expect(result).toEqual({ ok: true });
+        }
+
+        expect(state.round).toBe(before.round);
+        expect(state.turnIdx).toBe(before.turnIdx);
+        expect(state.waitingHuman).toBe(true);
+        expect(state.table).toEqual(before.table);
+        expect(state.offers).toEqual(before.offers);
+        expect(state.accepts).toEqual(before.accepts);
+        expect(state.agents).toEqual(before.agents);
+        expect(state.deadlock).toEqual(before.deadlock);
+        expect(state.status).toBe(before.status);
+        expect(state.transcript.slice(-4).map((entry) => entry.text)).toEqual([
+          messages[0],
+          'Thank you for asking! Let us focus on the negotiation terms.',
+          messages[1],
+          'Thank you for asking! Let us focus on the negotiation terms.',
+        ]);
+        expect(state.transcript.slice(-4).every((entry) =>
+          entry.kind === 'message' && entry.decision === 'message' && !entry.x,
+        )).toBe(true);
+        expect(state.transcript.slice(-4).map((entry) => entry.turn)).toEqual([
+          before.turnCount + 1,
+          before.turnCount + 1,
+          before.turnCount + 1,
+          before.turnCount + 1,
+        ]);
+        expect(state.turnCount).toBe(before.turnCount);
+      },
+    );
 
     it('records explicit human acceptance without treating it as a discussion message', () => {
       const state = engine.state!;

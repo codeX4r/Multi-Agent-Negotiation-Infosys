@@ -33,6 +33,7 @@ import {
   runBackendMediation,
   checkBackendDeadlock,
   analyzeBackendNegotiation,
+  classifyBackendMessageIntent,
   toBackendIssueValues,
   toEngineIssueValues,
   type BackendArenaUpdate,
@@ -46,6 +47,7 @@ import {
   computeZopaOverlap,
   computeAgreementLikelihood,
 } from "@/engine/orchestrator";
+import { getOffTopicResponse } from "@/lib/offTopicResponse";
 import { clamp, r2 } from "@/engine/types";
 
 
@@ -110,6 +112,10 @@ export function useSimulation() {
       setReplayTurn: s.setReplayTurn,
       setReplayPlaying: s.setReplayPlaying,
       setReplayPerspective: s.setReplayPerspective,
+      replaySession: s.replaySession,
+      setReplaySession: s.setReplaySession,
+      forkedFrom: s.forkedFrom,
+      setForkedFrom: s.setForkedFrom,
       reset: s.reset,
     }))
   );
@@ -119,6 +125,15 @@ export function useSimulation() {
     async (draft?: SessionDraft) => {
       try {
         setError(null);
+        if (
+          session.forkedFrom !== null &&
+          activeSim?.getState()?.forkedFrom === session.forkedFrom
+        ) {
+          simRef.current = activeSim;
+          setIsInitialized(true);
+          session.setForkedFrom(null);
+          return activeSim;
+        }
         session.reset()
         const sim = createSimulation();
         activeSim = sim;
@@ -196,7 +211,7 @@ export function useSimulation() {
           onTurn: (entry: TranscriptEntry) => {
             if (isSimMode) return; // Backend transcript played by playBackendTranscript
             const currentSim = simRef.current || activeSim;
-            const committedTranscript = sim.getTranscript();
+            const committedTranscript = currentSim?.getTranscript() ?? [];
             session.setTranscript([...committedTranscript]);
 
             // Update current speaker and show bubble
@@ -301,6 +316,7 @@ export function useSimulation() {
                 offer: entry.x
                   ? toBackendIssueValues(entry.x, backendScenario)
                   : null,
+                human: entry.human ?? false,
                 }));
               const effectiveConfig = state.maxRounds > backendConfig.rounds_limit
                 ? { ...backendConfig, rounds_limit: state.maxRounds }
@@ -341,7 +357,7 @@ export function useSimulation() {
               const response = await checkBackendDeadlock({
                 scenario: backendScenario,
                 config: backendConfig,
-                current_round: state.round,
+                current_round: Math.max(1, state.round - 1),
                 table: state.table
                   ? toBackendIssueValues(state.table.x, backendScenario)
                   : null,
@@ -359,6 +375,7 @@ export function useSimulation() {
                 stalledRounds: response.stalled_rounds,
                 risk: response.risk,
                 progressScore: response.progress_score,
+                meaningfulProgress: response.meaningful_progress,
                 detected: response.detected,
               };
             }
@@ -379,6 +396,7 @@ export function useSimulation() {
                 offer: entry.x
                   ? toBackendIssueValues(entry.x, backendScenario)
                   : null,
+                human: entry.human ?? false,
                 kind: entry.kind,
               }));
               const effectiveConfig = state.maxRounds > backendConfig.rounds_limit
@@ -970,6 +988,75 @@ export function useSimulation() {
         toneResult = toneModel.classify(text);
       }
 
+      const state = sim.getState();
+      const engineConfig = sim.getConfig();
+      const scenarioIds: Record<string, BackendScenario> = {
+        vendor: 'vendor',
+        job: 'job',
+        budget: 'budget',
+        vendor_pricing: 'vendor',
+        job_offer: 'job',
+        project_budget: 'budget',
+      };
+      const backendScenario = state ? scenarioIds[state.scenario] : undefined;
+      if (
+        !x &&
+        text.trim() &&
+        state &&
+        engineConfig?.mode === 'practice' &&
+        backendScenario
+      ) {
+        const participantIds = new Set(state.agents.map((candidate) => candidate.id));
+        const transcript = state.transcript
+          .filter((entry) =>
+            participantIds.has(entry.by) ||
+            (entry.by === 'orchestrator' &&
+              (Boolean(entry.x) ||
+                entry.kind === 'mediator_analysis' ||
+                entry.kind === 'mediator_recommendation')),
+          )
+          .map((entry) => ({
+            round: entry.round,
+            speaker: entry.kind === 'mediator_analysis' || entry.kind === 'mediator_recommendation'
+              ? 'Mediator'
+              : entry.name,
+            speaker_id: entry.by,
+            decision: entry.decision ?? (entry.kind === 'walk' ? 'walk' : (entry.x ? 'counter' : 'message')),
+            message: entry.text,
+            offer: entry.x ? toBackendIssueValues(entry.x, backendScenario) : null,
+            human: entry.human ?? false,
+            kind: entry.kind,
+          }));
+        let classification;
+        try {
+          classification = await classifyBackendMessageIntent({
+            scenario: backendScenario,
+            message: text,
+            current_round: state.round,
+            table: state.table
+              ? toBackendIssueValues(state.table.x, backendScenario)
+              : null,
+            transcript_so_far: transcript,
+          });
+        } catch (error) {
+          return {
+            err: error instanceof Error
+              ? error.message
+              : 'Could not classify the chat message. Please try again.',
+            tone: toneResult,
+          };
+        }
+
+        if (classification.intent === 'off_topic') {
+          const result = sim.recordOffTopicExchange(
+            text,
+            getOffTopicResponse(text),
+          );
+          session.setEngineState(sim.getState());
+          return { ...result, tone: toneResult, offTopic: true };
+        }
+      }
+
       const result = sim.humanAct({ type: x ? "offer" : "message", text, x });
       session.setEngineState(sim.getState());
       return { ...result, tone: toneResult };
@@ -1012,6 +1099,48 @@ export function useSimulation() {
     return sim.coach();
   }, []);
 
+  const getReplaySnapshots = useCallback(() => {
+    return (activeSim || simRef.current)?.getSnapshots() ?? [];
+  }, []);
+
+  const forkAt = useCallback((turn: number): { ok: boolean; error?: string } => {
+    const current = activeSim || simRef.current;
+    const fork = current?.forkAt(turn);
+    const state = fork?.getState();
+    if (!fork || !state) {
+      return { ok: false, error: 'This turn does not have a saved engine snapshot to fork.' };
+    }
+
+    activeSim = fork;
+    simRef.current = fork;
+    session.reset();
+    session.setEngineState(state);
+    session.setTranscript(state.transcript);
+    session.setTableOffer(state.table);
+    session.setCurrentSpeaker(state.table?.by ?? null);
+    session.setForkedFrom(turn);
+    session.setReplayTurn(0);
+    session.setReplayPlaying(false);
+    session.setBackendAnalytics(null);
+    session.setTokenUsage(null);
+
+    const scenario = useConfigStore.getState().getResolvedScenario(state.scenario) ?? fork.getScenario();
+    if (scenario) {
+      session.setConcessionLines(computeConcessionLines(state, scenario));
+      session.setStanceBars(computeStanceBars(state, scenario));
+      session.setZopaOverlap(computeZopaOverlap(state, scenario));
+      session.setDeadlockRisk(state.deadlock.risk);
+      session.setDeadlockStalled(state.deadlock.stalled);
+      session.setAgreementLikelihood(computeAgreementLikelihood(state, scenario));
+    }
+
+    ui.setArenaPlaying(false);
+    ui.setArenaPaused(false);
+    ui.showToast(`Forked negotiation from turn ${turn}.`);
+    ui.setScreen('arena');
+    return { ok: true };
+  }, [session, ui]);
+
   // Cleanup
   useEffect(() => {
     return () => {
@@ -1032,6 +1161,8 @@ export function useSimulation() {
     walkAway,
     suggestConcession,
     getCoachHints,
+    getReplaySnapshots,
+    forkAt,
     runLoop,
   };
 }

@@ -2337,6 +2337,17 @@
     font-style: normal;
   }
 
+  .msg.deadlock-monitor {
+    align-self: center;
+    width: 100%;
+    max-width: 100%;
+    border: 1px solid #536987;
+    background: linear-gradient(135deg, #182637, #202b3d);
+    box-shadow: 0 6px 18px #0004;
+    color: #d8e7ff;
+    font-style: normal;
+  }
+
   .mediator-label {
     display: flex;
     align-items: center;
@@ -2350,6 +2361,10 @@
 
   .deadlock-label {
     color: #ffaaa7;
+  }
+
+  .deadlock-monitor-label {
+    color: #aacbff;
   }
 
   .metricnote {

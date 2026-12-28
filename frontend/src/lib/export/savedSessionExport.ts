@@ -5,6 +5,7 @@
 
 import { fmtVal, getScenario } from '@/engine/scenarios';
 import { SEAT_COLORS, type Issue } from '@/engine/types';
+import { normalizeFinalOutcomeReason } from '@/lib/backendResultPresentation';
 import type { StoredNegotiationSession } from '@/features/sessions/session-api';
 import { downloadCsvExport } from './exportCsv';
 import { downloadJsonExport } from './exportJson';
@@ -79,9 +80,7 @@ export function getSavedScenarioTitle(scenarioId: string): string {
 }
 
 export function getSavedOutcomeLabel(outcome: string): string {
-  if (outcome === 'deal') return 'Deal';
-  if (outcome === 'breakdown') return 'No deal';
-  return 'Deadlock';
+  return outcome === 'deal' ? 'Agreement' : 'Breakdown';
 }
 
 export function formatSavedTermLabel(scenarioId: string, rawKey: string): string {
@@ -245,6 +244,7 @@ export function buildSavedSessionExportData(session: StoredNegotiationSession): 
       speakerId,
       role,
       message: rawMessage,
+      kind: typeof entry.kind === 'string' ? entry.kind : 'message',
       action: normalizeAction(entry.decision ?? entry.action),
       offer,
       rationale: rawRationale,
@@ -289,10 +289,7 @@ export function buildSavedSessionExportData(session: StoredNegotiationSession): 
     };
   });
 
-  const status: ExportOutcome['status'] =
-    session.outcome === 'deal' || session.outcome === 'deadlock' || session.outcome === 'breakdown'
-      ? session.outcome
-      : 'breakdown';
+  const status: ExportOutcome['status'] = session.outcome === 'deal' ? 'deal' : 'breakdown';
 
   const inputTokens = toFiniteNumber(session.total_input_tokens);
   const outputTokens = toFiniteNumber(session.total_output_tokens);
@@ -321,7 +318,8 @@ export function buildSavedSessionExportData(session: StoredNegotiationSession): 
     agents,
     outcome: {
       status,
-      reason: session.outcome_reason || '',
+      label: status === 'deal' ? 'Agreement' : 'Breakdown',
+      reason: normalizeFinalOutcomeReason(session.outcome, session.outcome_reason || ''),
       roundsCompleted: session.rounds,
       totalRounds: session.max_rounds || session.rounds,
       turnsCompleted: transcript.length,
@@ -342,7 +340,7 @@ export function getSavedSessionFilenameBase(session: StoredNegotiationSession): 
       : parsed.toISOString().split('T')[0];
   })();
   const scenarioSlug = session.scenario.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const outcomeSlug = session.outcome.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const outcomeSlug = session.outcome === 'deal' ? 'agreement' : 'breakdown';
   const shortId = session.id.slice(-8).replace(/[^a-z0-9]/gi, '') || 'session';
   return `${scenarioSlug}-${outcomeSlug}-${datePart}-${shortId}`;
 }

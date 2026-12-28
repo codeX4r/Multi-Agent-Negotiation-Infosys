@@ -173,7 +173,7 @@ class PaymentDaysTests(unittest.TestCase):
             config=NegotiationConfig.model_validate(config_data),
         )
 
-        self.assertEqual(result["outcome"], "deadlock")
+        self.assertEqual(result["outcome"], "breakdown")
         self.assertLess(result["rounds"], config_data["rounds_limit"])
         self.assertIn("2 consecutive rounds", result["outcome_reason"])
 
@@ -232,7 +232,7 @@ class PaymentDaysTests(unittest.TestCase):
                     max_rounds=24,
                 )
                 self.assertGreater(result["rounds"], 0)
-                self.assertIn(result["outcome"], ("deal", "breakdown", "deadlock"))
+                self.assertIn(result["outcome"], ("deal", "breakdown"))
                 for entry in result["transcript"]:
                     if entry["offer"] is not None:
                         if scenario in ("vendor", "job"):

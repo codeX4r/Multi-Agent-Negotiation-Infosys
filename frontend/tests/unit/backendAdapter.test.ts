@@ -7,6 +7,8 @@ import {
   BackendUnavailableError,
   buildBackendScenarioConfig,
   buildBackendVendorConfig,
+  checkBackendDeadlock,
+  classifyBackendMessageIntent,
   getProgressiveStateFromTranscript,
   mapBackendVendorTerms,
   runBackendNegotiation,
@@ -116,6 +118,46 @@ const response = {
 } satisfies Parameters<typeof adaptBackendResult>[0];
 
 describe('backend adapter', () => {
+  it('accepts and returns the detector progress classification', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        stalled_rounds: 2,
+        risk: 0.44,
+        progress_score: 0.52,
+        meaningful_progress: false,
+        detected: false,
+        threshold: 3,
+      }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(checkBackendDeadlock({
+      scenario: 'vendor',
+      config: buildBackendScenarioConfig(buildEngineConfig({
+        scenarioId: 'vendor',
+        mode: 'practice',
+        seats: ['vendor', 'buyer', 'finance'],
+        human: 0,
+        climate: 'volatile',
+        eventFreq: 2,
+        rounds: 8,
+        deadlockN: 3,
+        backdrop: 'tradefloor',
+        roles: [],
+        autonomy: 2,
+      })),
+      current_round: 2,
+      table: { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 },
+      table_by: 'vendor',
+      previous_table: null,
+      stalled_rounds: 1,
+      last_progress_score: 0.52,
+      accepts: [],
+      last_accepts: [],
+      repeated_offer: true,
+    })).resolves.toMatchObject({ stalled_rounds: 2, meaningful_progress: false });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -456,11 +498,36 @@ describe('backend adapter', () => {
     expect(update.transcript.at(-1)?.decision).toBe('reject');
   });
 
-  it('preserves deadlock as a distinct backend outcome', () => {
+  it('normalizes legacy deadlock outcomes to breakdown and preserves the deadlock event', () => {
     const deadlockResult = {
       ...response,
       outcome: 'deadlock',
       outcome_reason: 'No meaningful progress was made for 3 consecutive rounds; the configured deadlock threshold was reached.',
+      transcript: [
+        ...response.transcript,
+        {
+          round: 3,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message',
+          utility: 0,
+          message: 'Deadlock detected.',
+          offer: null,
+          reasoning: '',
+          kind: 'deadlock',
+        },
+        {
+          round: 3,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message',
+          utility: 0,
+          message: 'Breakdown after deadlock detection: no agreement.',
+          offer: null,
+          reasoning: '',
+          kind: 'breakdown',
+        },
+      ],
       final_terms: null,
       personalities: { Supplier: 'aggressive', Buyer: 'collaborative', Finance: 'risk_averse' },
       parties: [
@@ -473,8 +540,10 @@ describe('backend adapter', () => {
     const update = adaptBackendResult(deadlockResult, baseState, [vendor, buyer]);
 
     expect(update.state.status).toBe('breakdown');
-    expect(update.state.backendOutcome).toBe('deadlock');
-    expect(update.state.endReason).toBe('No meaningful progress was made for 3 consecutive rounds; the configured deadlock threshold was reached.');
+    expect(update.state.backendOutcome).toBe('breakdown');
+    expect(update.state.endReason).toContain('Breakdown after deadlock detection');
+    expect(update.transcript.map((entry) => entry.kind)).toContain('deadlock');
+    expect(update.transcript.at(-1)?.kind).toBe('breakdown');
   });
 
   it('maps Job terms and unanimous acceptance to all three Arena parties', () => {
@@ -793,6 +862,37 @@ describe('backend adapter', () => {
       .resolves.toEqual(responseWithNullMetadata);
   });
 
+  it('posts human free-text and transcript context to the message-intent endpoint', async () => {
+    const request = {
+      scenario: 'budget' as const,
+      message: 'I need more time to consider the allocation.',
+      current_round: 3,
+      table: { eng: 20, mkt: 15, ops: 15, timeline: 6 },
+      transcript_so_far: [{
+        round: 2,
+        speaker: 'You',
+        speaker_id: 'eng',
+        decision: 'message' as const,
+        message: 'Earlier message.',
+        offer: null,
+      }],
+    };
+    const classification = { intent: 'negotiation_related', method: 'llm' };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(classification), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(classifyBackendMessageIntent(request)).resolves.toEqual(classification);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:8000/api/v1/negotiate/message-intent',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify(request),
+      }),
+    );
+  });
+
   it('posts and validates one configured Practice turn at the step endpoint', async () => {
     const engineConfig = buildEngineConfig({
       scenarioId: 'vendor',
@@ -895,15 +995,26 @@ describe('backend adapter', () => {
       config,
       current_round: 4,
       table: { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 },
-      transcript_so_far: [{
-        round: 3,
-        speaker: 'Mediator',
-        speaker_id: 'orchestrator',
-        decision: 'message' as const,
-        message: 'Price and delivery are the remaining disagreements.',
-        offer: null,
-        kind: 'mediator_analysis',
-      }],
+      transcript_so_far: [
+        {
+          round: 3,
+          speaker: 'You',
+          speaker_id: 'buyer',
+          human: true,
+          decision: 'message' as const,
+          message: 'The current price is unaffordable; I could accept ₹9.3 lakh.',
+          offer: null,
+        },
+        {
+          round: 3,
+          speaker: 'Mediator',
+          speaker_id: 'orchestrator',
+          decision: 'message' as const,
+          message: 'Price and delivery are the remaining disagreements.',
+          offer: null,
+          kind: 'mediator_analysis',
+        },
+      ],
     };
     const mediationResponse = {
       analysis: 'The parties disagree on price.',

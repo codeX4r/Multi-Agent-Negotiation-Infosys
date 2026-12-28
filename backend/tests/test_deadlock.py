@@ -65,11 +65,11 @@ def test_deadlock_after_mediation_resets_count_and_does_not_repeat_auto_mediatio
     assert not detector.begin_mediation(5)
 
     action, _, reason = detector.resolve(5, [], [], None, set())
-    assert action == "deadlock"
+    assert action == "breakdown"
     assert "after mediator intervention" in reason
     assert [item["action"] for item in detector.interventions] == [
         "mediate",
-        "declare_deadlock",
+        "declare_breakdown",
     ]
 
 
@@ -85,7 +85,7 @@ def test_deadlock_reason_describes_lack_of_progress_when_counters_were_submitted
         4, counteroffers, config.issues, config.constraint, set()
     )
 
-    assert action == "deadlock"
+    assert action == "breakdown"
     assert "No meaningful progress was made for 2 consecutive rounds" in reason
     assert "No new offer appeared" not in reason
 
@@ -128,6 +128,7 @@ def test_practice_deadlock_check_uses_configured_threshold():
                     data = response.json()
                     assert data["stalled_rounds"] == expected_stalls
                     assert data["threshold"] == threshold
+                    assert data["meaningful_progress"] is (expected_stalls == 0)
                     assert data["detected"] is (expected_stalls == threshold)
                     request.update({
                         "current_round": request["current_round"] + 1,
@@ -258,7 +259,7 @@ def test_deadlock_mediator_resolves_stalled_llm_negotiation_into_deal():
     assert recommendation["deadlock_status"]["threshold"] == config.deadlock_after_stalled_rounds
 
 
-def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
+def test_deadlock_ends_in_breakdown_when_compromise_also_stalls():
     """A failed mediator recommendation ends the negotiation with an explicit reason."""
     config_data = build_frontend_config("budget", "aggressive", "collaborative", 12).model_dump()
     config_data["deadlock_after_stalled_rounds"] = 2
@@ -284,10 +285,11 @@ def test_deadlock_declares_terminal_deadlock_when_compromise_also_stalls():
 
     assert result["outcome"] == "breakdown"
     assert "Mediation failed after deadlock detection" in result["outcome_reason"]
+    assert result["transcript"][-1]["kind"] == "breakdown"
     assert result["rounds"] < 12
     assert result["analytics"]["deadlock"]["detected"] is True
     actions = [i["action"] for i in result["analytics"]["deadlock"]["interventions"]]
-    assert "mediate" in actions and "declare_deadlock" in actions
+    assert "mediate" in actions and "declare_breakdown" in actions
 
 
 def test_budget_simulation_runs_llm_mediation_and_resumes_agent_turns():
@@ -510,12 +512,13 @@ def test_second_simulation_deadlock_after_mediation_ends_without_repeating_media
         result = run_negotiation("budget", "aggressive", "collaborative", 8, config=config)
 
     interventions = result["analytics"]["deadlock"]["interventions"]
-    assert result["outcome"] == "deadlock"
+    assert result["outcome"] == "breakdown"
     assert result["outcome_reason"].endswith("after mediator intervention.")
-    assert [item["action"] for item in interventions] == ["mediate", "declare_deadlock"]
+    assert [item["action"] for item in interventions] == ["mediate", "declare_breakdown"]
     kinds = [entry.get("kind") for entry in result["transcript"]]
     assert kinds.count("mediator_recommendation") == 1
     assert kinds.count("deadlock") == 2
+    assert kinds[-1] == "breakdown"
 
 
 def test_step_validation_accepts_mediator_compromise_offer_on_table():

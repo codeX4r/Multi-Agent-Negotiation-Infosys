@@ -118,6 +118,7 @@ export class NegotiationEngine {
       deadlock: {
         stalled: 0,
         risk: 0.2,
+        lastRoundMadeProgress: false,
         ladder: 0,
         lastOfferKey: null,
         lastProgressScore: null,
@@ -275,10 +276,46 @@ export class NegotiationEngine {
       0, 1
     );
 
-    // The round limit ends the negotiation; mediation is only triggered by a
-    // configured deadlock detection, never by the limit itself.
     if (S.round > this.effectiveLimit()) {
+      if (config.mode === 'practice' && S.round > 1) {
+        const deadlockResult = this.hooks.deadlockCheck
+          ? await this.hooks.deadlockCheck(S)
+          : null;
+        const deadlockReached = deadlockResult
+          ? this.applyDeadlockRoundResult(deadlockResult)
+          : this.checkDeadlock();
+        this.appendDeadlockMonitor(S.round - 1, deadlockReached);
+        if (deadlockReached) {
+          this.sys(
+            `Deadlock threshold reached at the round limit; the negotiation cannot continue to mediation.`,
+            'deadlock',
+            {
+              deadlockStatus: {
+                completedRound: S.round - 1,
+                stalledRounds: S.deadlock.stalled,
+                risk: S.deadlock.risk,
+                threshold: config.deadlockN,
+              },
+            },
+          );
+        }
+      }
       return this.end('breakdown', 'Round limit reached without agreement');
+    }
+
+    const practiceMode = config.mode === 'practice';
+    if (practiceMode && S.round >= 2) {
+      const deadlockResult = this.hooks.deadlockCheck
+        ? await this.hooks.deadlockCheck(S)
+        : null;
+      const deadlockReached = deadlockResult
+        ? this.applyDeadlockRoundResult(deadlockResult)
+        : this.checkDeadlock();
+      this.appendDeadlockMonitor(S.round - 1, deadlockReached);
+      if (deadlockReached) {
+        await this.resolveDeadlock();
+      }
+      if (S.status !== 'running') return;
     }
 
     S.transcript.push({
@@ -291,8 +328,8 @@ export class NegotiationEngine {
     });
     this.hooks.onUpdate?.();
 
-    // Events and deadlock check (after round 1)
-    if (S.round >= 2) {
+    // Keep Simulation Mode event and deadlock ordering unchanged.
+    if (!practiceMode && S.round >= 2) {
       const period = this.eventPeriod();
       if (period && (S.round - 1) % period === 0) {
         await this.drawEvent();
@@ -319,7 +356,8 @@ export class NegotiationEngine {
 
   private eventPeriod(): number {
     const config = this.config!;
-    if (config.orchestrator.autonomy < 2 ||
+    if (config.mode === 'practice' ||
+        config.orchestrator.autonomy < 2 ||
         !config.orchestrator.roles.includes('injector') ||
         !config.eventFreq) return 0;
 
@@ -431,6 +469,7 @@ export class NegotiationEngine {
       (!hadProgressBaseline && currentQuality != null) ||
       meaningfulOfferProgress ||
       acceptanceAdvanced;
+    D.lastRoundMadeProgress = madeProgress;
     D.lastOfferKey = offerKey;
     D.lastAccepts = accepted;
     D.stalled = madeProgress ? 0 : D.stalled + 1;
@@ -449,11 +488,19 @@ export class NegotiationEngine {
   }
 
   private applyDeadlockRoundResult(
-    result: { stalledRounds: number; risk: number; progressScore: number | null; detected: boolean },
+    result: {
+      stalledRounds: number;
+      risk: number;
+      progressScore: number | null;
+      meaningfulProgress?: boolean;
+      detected: boolean;
+    },
   ): boolean {
     const deadlock = this.state!.deadlock;
     deadlock.stalled = result.stalledRounds;
     deadlock.risk = result.risk;
+    deadlock.lastRoundMadeProgress = result.meaningfulProgress
+      ?? result.stalledRounds === 0;
     deadlock.lastProgressScore = result.progressScore;
     deadlock.lastOfferKey = this.state!.table
       ? JSON.stringify(this.state!.table.x)
@@ -461,6 +508,28 @@ export class NegotiationEngine {
     deadlock.lastAccepts = [...this.state!.accepts].sort();
     deadlock.riskHist.push(r2(result.risk));
     return result.detected;
+  }
+
+  private appendDeadlockMonitor(completedRound: number, detected: boolean): void {
+    const S = this.state!;
+    const threshold = this.config!.deadlockN;
+    this.sys(
+      `Round ${completedRound}: ${S.deadlock.stalled}/${threshold} stalled rounds — ` +
+        `${S.deadlock.lastRoundMadeProgress ? 'meaningful progress occurred' : 'no meaningful progress (round stalled)'}` +
+        `${detected ? ' — deadlock detected' : ''}.`,
+      'system',
+      {
+        deadlockStatus: {
+          completedRound,
+          stalledRounds: S.deadlock.stalled,
+          risk: S.deadlock.risk,
+          threshold,
+          meaningfulProgress: S.deadlock.lastRoundMadeProgress,
+          detected,
+        },
+      },
+    );
+    this.hooks.onUpdate?.();
   }
 
   private offerQuality(offer: Offer | null): number | null {
@@ -535,7 +604,10 @@ export class NegotiationEngine {
     }
 
     // Ladder 2: Event injection
-    if (auto >= 2 && D.ladder <= 1 && config.orchestrator.roles.includes('injector')) {
+    if (config.mode !== 'practice' &&
+        auto >= 2 &&
+        D.ladder <= 1 &&
+        config.orchestrator.roles.includes('injector')) {
       D.ladder = 2;
       D.stalled = 0;
       detection.resolution = 'event';
@@ -591,8 +663,8 @@ export class NegotiationEngine {
 
   private declareDeadlock(detection: DeadlockDetection, reason: string): void {
     detection.resolution = 'breakdown';
-    this.state!.backendOutcome = 'deadlock';
-    this.end('breakdown', reason);
+    this.state!.backendOutcome = 'breakdown';
+    this.end('breakdown', `Breakdown after deadlock detection: ${reason}`);
   }
 
   private async mediate(): Promise<MediationRecord | null> {
@@ -931,7 +1003,11 @@ export class NegotiationEngine {
         : record.rejectedBy.length
           ? 'rejected'
           : 'proposed';
-    } else if (decision === 'counter' || decision === 'reject' || decision === 'walk') {
+    } else if (decision === 'counter') {
+      S.accepts = [];
+      record.acceptedBy = [];
+      record.status = record.rejectedBy.length ? 'rejected' : 'unresolved';
+    } else if (decision === 'reject' || decision === 'walk') {
       S.accepts = [];
       record.acceptedBy = [];
       if (!record.rejectedBy.includes(agentId)) record.rejectedBy.push(agentId);
@@ -1255,6 +1331,54 @@ export class NegotiationEngine {
     return { ok: true };
   }
 
+  recordOffTopicExchange(message: string, response: string): { err?: string; ok?: boolean } {
+    const S = this.state!;
+    const human = this.human();
+    if (!human || !S.waitingHuman || S.status !== 'running') {
+      return { err: 'Not your turn yet.' };
+    }
+
+    const humanPosition = S.order.indexOf(S.agents.indexOf(human));
+    const responder = Array.from({ length: S.order.length - 1 }, (_, offset) => {
+      const position = (humanPosition + offset + 1) % S.order.length;
+      return S.agents[S.order[position]];
+    }).find((agent) => agent && !agent.human);
+    if (!responder) {
+      return { err: 'No AI participant is available to respond.' };
+    }
+
+    const humanEntry: TranscriptEntry = {
+      turn: S.turnCount + 1,
+      round: S.round,
+      by: human.id,
+      name: 'You',
+      human: true,
+      kind: 'message',
+      decision: 'message',
+      text: message,
+      tone: 'neutral',
+      x: undefined,
+    };
+    const responseEntry: TranscriptEntry = {
+      turn: S.turnCount + 1,
+      round: S.round,
+      by: responder.id,
+      name: responder.name,
+      kind: 'message',
+      decision: 'message',
+      text: response,
+      tone: 'neutral',
+    };
+
+    S.transcript.push(humanEntry, responseEntry);
+    this.snapshot();
+    this.hooks.onTurn?.(humanEntry);
+    this.hooks.onTurn?.(responseEntry);
+    this.hooks.onHumanTurn?.(human);
+    this.hooks.onUpdate?.();
+    return { ok: true };
+  }
+
   suggestConcession(): Record<string, number> | null {
     const human = this.human();
     const S = this.state!;
@@ -1366,6 +1490,24 @@ export class NegotiationEngine {
     this.snapshots[this.state!.turnCount] = clone(this.state!);
   }
 
+  forkAt(turn: number): NegotiationEngine | null {
+    const snapshot = this.snapshots[turn];
+    if (!this.config || !this.scenario || !snapshot || snapshot.status !== 'running') {
+      return null;
+    }
+
+    const fork = new NegotiationEngine();
+    fork.config = clone(this.config);
+    fork.scenario = clone(this.scenario);
+    fork.state = clone(snapshot);
+    fork.snapshots = this.snapshots.slice(0, turn + 1).map(clone);
+    fork.hooks = this.hooks;
+    fork.state.forkedFrom = turn;
+    fork.sys(`Forked from turn ${turn}.`);
+    fork.snapshot();
+    return fork;
+  }
+
   agent(id: string): Agent | undefined {
     return this.state?.agents.find(a => a.id === id);
   }
@@ -1395,19 +1537,29 @@ export class NegotiationEngine {
   private end(status: SessionStatus, reason: string): void {
     const S = this.state!;
     if (S.status !== 'running') return;
+    const unacceptedMediation = [...(S.mediations ?? [])]
+      .reverse()
+      .find((mediation) => mediation.status !== 'accepted');
+    const mediationFailure = /mediat(or|ion) (failed|could not)|mediator role is not enabled/i.test(reason);
+    if (status === 'breakdown' && (unacceptedMediation || mediationFailure)) {
+      const detail = reason
+        .replace(/^Breakdown after deadlock detection:\s*/i, '')
+        .replace(/^Mediation failed:\s*/i, '')
+        .replace(/[. ]+$/, '');
+      const failure = `Mediation failed: ${detail}`;
+      this.sys(`${failure}.`, 'system', {
+        ...(unacceptedMediation ? { mediationId: unacceptedMediation.id } : {}),
+      });
+    }
     for (const mediation of S.mediations ?? []) {
-      if (mediation.status === 'proposed') {
-        mediation.status = 'unresolved';
+      if (mediation.status === 'proposed' || mediation.status === 'unresolved') {
+        mediation.status = status === 'breakdown' ? 'failed' : 'unresolved';
         this.updateMediationTranscript(mediation);
       }
     }
     S.status = status;
     S.endReason = reason;
-    if (status === 'deal') {
-      S.backendOutcome = 'deal';
-    } else if (S.backendOutcome !== 'deadlock') {
-      S.backendOutcome = 'breakdown';
-    }
+    S.backendOutcome = status === 'deal' ? 'deal' : 'breakdown';
     this.sys(status === 'deal' ? `Deal reached. ${this.formatTerms(S.table!.x)}.` : `Session ended: ${reason}.`, status === 'deal' ? 'deal' : 'breakdown');
     this.snapshot();
     this.hooks.onEnd?.(status);

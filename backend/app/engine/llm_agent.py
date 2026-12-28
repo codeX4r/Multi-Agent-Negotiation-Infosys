@@ -55,6 +55,79 @@ _FIRST_PERSON_REJECTION = re.compile(
     r"\s+(?:accept|agree|approve)\b",
     re.IGNORECASE,
 )
+_LAKH_PRICE_AMOUNT = re.compile(
+    r"(?<![\w.])(?:₹\s*)?(\d[\d,]*(?:\.\d+)?)\s*(?:lakhs?|lacs?|l)\b",
+    re.IGNORECASE,
+)
+_RUPEE_PRICE_AMOUNT = re.compile(
+    r"₹\s*(\d[\d,]*(?:\.\d+)?)\b(?!\s*(?:lakhs?|lacs?|l)\b)",
+    re.IGNORECASE,
+)
+_PRICE_RANGE_CONNECTOR = re.compile(r"\b(?:to|through|and)\b|[-–—]", re.IGNORECASE)
+_FINANCE_BUDGET_DENIAL = re.compile(
+    r"\b(?:cannot|can't|unable to|not able to|won't)\b[^.!?]{0,100}"
+    r"\b(?:accommodate|meet|support|fit)\b[^.!?]{0,100}"
+    r"\b(?:budget|maximum|cap|ceiling|limit)\b"
+    r"|\b(?:exceeds?|above|over|beyond|outside|too high for)\b[^.!?]{0,60}"
+    r"\b(?:budget|maximum|cap|ceiling|limit)\b"
+    r"|\b(?:budget|maximum|cap|ceiling|limit)\b[^.!?]{0,60}"
+    r"\b(?:exceeds?|above|over|beyond|outside|cannot|can't|won't|doesn't allow)\b",
+    re.IGNORECASE,
+)
+def _price_amount_matches(message: str) -> list[tuple[int, int, float]]:
+    matches = [
+        (
+            match.start(),
+            match.end(),
+            round(float(match.group(1).replace(",", "")) * 100000, 2),
+        )
+        for match in _LAKH_PRICE_AMOUNT.finditer(message)
+    ]
+    matches.extend(
+        (match.start(), match.end(), amount)
+        for match in _RUPEE_PRICE_AMOUNT.finditer(message)
+        if (amount := float(match.group(1).replace(",", ""))) >= 10000
+    )
+    return sorted(matches)
+
+
+def _price_amounts_in_message(message: str) -> set[float]:
+    return {amount for _, _, amount in _price_amount_matches(message)}
+
+
+def _latest_human_price_preference(context: NegotiationContext) -> Optional[Dict[str, Any]]:
+    """Extract the latest explicit lakh/INR price statement from human chat."""
+    if context.scenario != "vendor":
+        return None
+
+    for entry in reversed(context.conversation_history):
+        if entry.get("human") is not True or entry.get("decision") != "message":
+            continue
+        message = str(entry.get("message", ""))
+        amount_matches = _price_amount_matches(message)
+        amounts = sorted({amount for _, _, amount in amount_matches})
+        if not amounts:
+            continue
+        explicit_range = any(
+            _PRICE_RANGE_CONNECTOR.search(message[left[1]:right[0]])
+            for left, right in zip(amount_matches, amount_matches[1:])
+        )
+        if len(amounts) > 1 and explicit_range:
+            minimum, maximum = amounts[0], amounts[-1]
+        else:
+            minimum = maximum = amounts[-1]
+        return {
+            "speaker": entry.get("speaker", "Human"),
+            "speaker_id": entry.get("speaker_id"),
+            "message": message,
+            "price_minimum": minimum,
+            "price_maximum": maximum,
+        }
+    return None
+
+
+def _format_lakh_price(value: float) -> str:
+    return f"₹{value / 100000:g}L"
 
 
 def _decision_message_errors(
@@ -176,6 +249,7 @@ Use "accept" only for the exact current offer shown above. If you want different
 Only state your own decision. Never state or imply that another participant has accepted, agreed to, or approved terms; an acceptance must be recorded as that participant's own explicit action.
 Your message must agree with your structured action: do not say you accept or agree when your action is counter, reject, open, or message, and do not say you reject or cannot accept when your action is accept.
 A chat message is not a structured offer and does not change the current offer. However, chat may state a real budget, limit, willingness, objection, or condition; interpret it and explicitly address it rather than dismissing it as ordinary small talk.
+If the latest chat is unrelated to the negotiation, respond politely and redirect the discussion with the "message" action and null proposed_terms; do not counteroffer or alter negotiation terms.
 If a speaker states a numeric budget or limit, acknowledge that exact amount (or its correct canonical equivalent) in your response. If it is outside your acceptable range, say you cannot meet it and explain why without revealing private limits. Do not claim to accept it unless the decision and terms actually accept it.
 Do not call a chat message an offer, counteroffer, or revised terms unless it was submitted as a structured open/counter offer.
 
@@ -454,6 +528,75 @@ class LLMAgent:
             if entry.get("decision") == "message"
         ][-4:]
         recent_chat_summary = json.dumps(recent_chat_messages, ensure_ascii=False) if recent_chat_messages else "[]"
+        recent_human_messages = [
+            {
+                "round": entry.get("round"),
+                "speaker": entry.get("speaker"),
+                "message": entry.get("message", ""),
+            }
+            for entry in context.conversation_history
+            if entry.get("human") is True and entry.get("decision") == "message"
+        ][-4:]
+        recent_human_summary = (
+            json.dumps(recent_human_messages, ensure_ascii=False)
+            if recent_human_messages else "[]"
+        )
+        latest_human_price = _latest_human_price_preference(context)
+        human_price_guidance = "No explicit human price preference is present."
+        if latest_human_price is not None:
+            target_price = self.config.target.price
+            reservation_price = self.config.walk_away.price
+            if target_price is None or reservation_price is None:
+                raise ValueError("Vendor Pricing agent config must define price target and reservation.")
+
+            human_minimum = latest_human_price["price_minimum"]
+            human_maximum = latest_human_price["price_maximum"]
+            if target_price > reservation_price:
+                own_boundary = reservation_price
+                own_limit_type = "minimum acceptable price"
+                if human_maximum < own_boundary:
+                    comparison = (
+                        f"The human's upper bound is {_format_lakh_price(own_boundary - human_maximum)} "
+                        f"below your reservation minimum."
+                    )
+                elif human_minimum >= own_boundary:
+                    comparison = "The human's range is at or above your reservation minimum."
+                else:
+                    comparison = "The human's range crosses your reservation minimum."
+                role_guidance = (
+                    "Your target/asking price is a preference, not your minimum. "
+                    "State your configured reservation minimum accurately; if countering, "
+                    "move price toward the human range where feasible and do not propose below it."
+                )
+            elif target_price < reservation_price:
+                own_boundary = reservation_price
+                own_limit_type = "maximum acceptable price / budget"
+                if human_maximum <= own_boundary:
+                    comparison = "The entire human range is within your configured maximum budget."
+                elif human_minimum > own_boundary:
+                    comparison = "The entire human range exceeds your configured maximum budget."
+                else:
+                    comparison = "Part of the human range is within your configured maximum budget."
+                role_guidance = (
+                    "A lower price satisfies a maximum-budget constraint. Never say a price "
+                    "below your maximum exceeds your budget. A budget ceiling does not mean "
+                    "that lower prices are infeasible, and it does not guarantee another party's acceptance."
+                )
+            else:
+                own_boundary = reservation_price
+                own_limit_type = "fixed reservation price"
+                comparison = "Compare the human range with this fixed reservation value."
+                role_guidance = "Do not describe a fixed reservation value as a maximum budget."
+
+            human_price_guidance = (
+                "LATEST HUMAN PRICE PREFERENCE (non-binding; prioritize over older history):\n"
+                + json.dumps(latest_human_price, ensure_ascii=False)
+                + f"\nYour configured price {own_limit_type}: {_format_lakh_price(own_boundary)}. "
+                + comparison
+                + f"\nYour configured price target: {_format_lakh_price(target_price)}; "
+                + "this is a preferred target, not a reservation boundary.\n"
+                + role_guidance
+            )
         message_action_rule = ""
         action_options = "open|counter|accept|reject"
         if self.allow_message_action:
@@ -513,11 +656,16 @@ class LLMAgent:
 - Offer on table: {current_offer_str}
 - Your last offer: {previous_offer_str}
 
+        {human_price_guidance}
+
 Recent history:
 {history_summary}
 
 Recent chat messages (verbatim; non-binding and not structured offers):
 {recent_chat_summary}
+
+Latest human messages (verbatim; non-binding, do not omit their stated objections or preferences):
+{recent_human_summary}
 
 Make your decision now. Return ONLY the JSON object."""
 
@@ -637,6 +785,68 @@ Make your decision now. Return ONLY the JSON object."""
                         getattr(context.current_offer, IssueTermField[issue.id]),
                     )
                 )
+
+        human_price = _latest_human_price_preference(context)
+        if human_price is not None:
+            target_price = self.config.target.price
+            reservation_price = self.config.walk_away.price
+            if target_price is not None and reservation_price is not None:
+                human_maximum = human_price["price_maximum"]
+                if (
+                    self.config.role.casefold() == "finance"
+                    and target_price < reservation_price
+                    and human_maximum <= reservation_price
+                    and _FINANCE_BUDGET_DENIAL.search(decision.message)
+                ):
+                    errors.append(
+                        f"The human's stated price range ends at {_format_lakh_price(human_maximum)}, "
+                        f"which is within your configured maximum budget of "
+                        f"{_format_lakh_price(reservation_price)}. Do not reject it as exceeding your budget."
+                    )
+
+                if (
+                    target_price > reservation_price
+                    and human_maximum < reservation_price
+                ):
+                    mentioned_prices = _price_amounts_in_message(decision.message)
+                    if reservation_price not in mentioned_prices:
+                        errors.append(
+                            f"Explicitly explain that your configured minimum price is "
+                            f"{_format_lakh_price(reservation_price)}; do not present your "
+                            "preferred target as your minimum."
+                        )
+                    if decision.action in ("open", "counter") and decision.proposed_terms:
+                        proposed_price = decision.proposed_terms.price
+                        price_issue = next(issue for issue in issues if issue.id == "price")
+                        previous_price = (
+                            context.previous_offer.price
+                            if context.previous_offer is not None
+                            else None
+                        )
+                        if (
+                            decision.action == "counter"
+                            and previous_price is not None
+                            and previous_price > reservation_price
+                            and proposed_price is not None
+                            and proposed_price > previous_price - price_issue.step + 1e-8
+                        ):
+                            errors.append(
+                                f"The human's latest range is below your "
+                                f"{_format_lakh_price(reservation_price)} minimum. "
+                                f"Move your previous price of {_format_lakh_price(previous_price)} "
+                                f"down by at least one configured price step when countering."
+                            )
+
+            if decision.action in ("open", "counter") and decision.proposed_terms:
+                proposed_price = decision.proposed_terms.price
+                if (
+                    proposed_price is not None
+                    and proposed_price not in _price_amounts_in_message(decision.message)
+                ):
+                    errors.append(
+                        f"The spoken response must state the structured price "
+                        f"{_format_lakh_price(proposed_price)} so it matches the submitted offer."
+                    )
 
         return errors
 

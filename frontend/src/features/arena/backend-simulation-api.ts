@@ -81,7 +81,7 @@ export interface BackendAnalytics {
     risk_history: number[];
     interventions: Array<{
       round: number;
-      action: 'mediate' | 'declare_deadlock';
+      action: 'mediate' | 'declare_breakdown' | 'declare_deadlock';
       stalled_rounds: number;
       risk?: number;
     }>;

@@ -179,9 +179,7 @@ export async function persistPracticeSession(
   const opener = engineState.agents[0];
   const responder = engineState.agents[1] ?? opener;
   const isDeal = engineState.status === 'deal';
-  const outcome = isDeal
-    ? 'deal'
-    : engineState.backendOutcome ?? 'breakdown';
+  const outcome = isDeal ? 'deal' : 'breakdown';
 
   const satisfaction = Object.fromEntries(
     engineState.agents.map((agent) => {
@@ -209,6 +207,7 @@ export async function persistPracticeSession(
       message: entry.text,
       offer: entry.x ?? null,
       reasoning: entry.rationale ?? '',
+      kind: entry.kind ?? null,
     })),
     analytics: {
       ...(analytics ?? {}),
