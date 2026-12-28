@@ -4,11 +4,11 @@ export type BackendDecision = 'open' | 'counter' | 'accept' | 'reject' | 'messag
 export function getOutcomeTitle(outcome: BackendResultOutcome): string {
   switch (outcome) {
     case 'deal':
-      return 'Deal reached';
+      return 'Agreement';
     case 'breakdown':
-      return 'No deal: talks broke down';
+      return 'Breakdown';
     case 'deadlock':
-      return 'Deadlock: round limit reached';
+      return 'Breakdown';
   }
 }
 
@@ -22,27 +22,78 @@ export function formatOutcomeReason(
 ): string {
   if (outcome === 'deal') {
     const round = reason.match(/at round (\d+)/i)?.[1];
-    return round ? `All parties agreed in round ${round}.` : 'All parties reached an agreement.';
+    return round
+      ? `All required participants accepted the same terms in round ${round}.`
+      : 'All required participants accepted the same terms.';
   }
 
-  if (outcome === 'deadlock') {
+  if (outcome === 'deadlock' || /deadlock/i.test(reason)) {
+    if (/mediation failed|mediator could not/i.test(reason)) {
+      return 'The mediator could not resolve the deadlock; the negotiation ended in breakdown.';
+    }
     const stalledRounds = reason.match(/for (\d+) consecutive rounds/i)?.[1];
     if (stalledRounds) {
-      return `Talks stalled for ${stalledRounds} rounds without a new offer.`;
+      return `Deadlock was detected after ${stalledRounds} stalled rounds; the negotiation ended in breakdown without agreement.`;
     }
-    const rounds = reason.match(/within (\d+) rounds/i)?.[1];
-    return rounds
-      ? `No agreement was reached in ${rounds} rounds.`
-      : 'The round limit was reached before everyone agreed.';
+    if (/round limit|within \d+ rounds/i.test(reason)) {
+      const rounds = reason.match(/within (\d+) rounds/i)?.[1];
+      return rounds
+        ? `No agreement was reached within ${rounds} rounds; the negotiation ended in breakdown.`
+        : 'The round limit was reached without agreement.';
+    }
+    return 'Deadlock was detected and the negotiation ended in breakdown without agreement.';
   }
 
-  const rejection = reason.match(
-    /^(.+?) rejected at round (\d+): (.+?) terms were beyond (?:their|its) walk-away limit\.?$/i,
-  );
+  if (/round limit reached without agreement/i.test(reason)) {
+    return 'No agreement was reached before the round limit; the negotiation ended in breakdown.';
+  }
+  const roundLimit = reason.match(/(?:within|after) (\d+) rounds?/i)?.[1];
+  if (roundLimit) {
+    return `No agreement was reached within ${roundLimit} rounds; the negotiation ended in breakdown.`;
+  }
+
+  const rejection = reason.match(/^(.+?) rejected at round (\d+): (.+)$/i);
   if (rejection) {
-    return `${rejection[1]} rejected the offer over ${rejection[3]} in round ${rejection[2]}.`;
+    const walkAwayLimit = rejection[3].match(
+      /^(.+?) terms were beyond (?:their|its) walk-away limit\.?$/i,
+    );
+    return walkAwayLimit
+      ? `${rejection[1]} rejected the offer over ${walkAwayLimit[1]} in round ${rejection[2]}; the negotiation ended in breakdown.`
+      : `${rejection[1]} rejected the offer in round ${rejection[2]}: ${rejection[3]} The negotiation ended in breakdown.`;
+  }
+  const walkAway = reason.match(/(?:breakdown:\s*)?(.+?) walked away\.?$/i)?.[1];
+  if (walkAway) {
+    return `${walkAway} walked away; the negotiation ended in breakdown.`;
   }
   return 'The parties could not agree on the terms.';
+}
+
+export function normalizeFinalOutcomeReason(outcome: string, reason: string): string {
+  const normalizedReason = reason.trim();
+  if (outcome === 'deal') {
+    return normalizedReason ||
+      'Agreement recorded after all required participants accepted the same final structured terms.';
+  }
+  if (outcome === 'deadlock' && /^breakdown\b/i.test(normalizedReason)) {
+    return normalizedReason;
+  }
+  if (outcome === 'deadlock' && !/deadlock|stalled|round limit|within \d+ rounds/i.test(normalizedReason)) {
+    return `Breakdown after deadlock detection: ${normalizedReason || 'no agreement was reached.'}`;
+  }
+  if (
+    outcome === 'deadlock' &&
+    /deadlock|stalled/i.test(normalizedReason) &&
+    !/^breakdown after deadlock/i.test(normalizedReason)
+  ) {
+    return `Breakdown after deadlock detection: ${normalizedReason}`;
+  }
+  if (outcome === 'deadlock' && normalizedReason) {
+    return `Breakdown: ${normalizedReason}`;
+  }
+  if (outcome === 'breakdown' && normalizedReason && !/^breakdown/i.test(normalizedReason)) {
+    return `Breakdown: ${normalizedReason}`;
+  }
+  return normalizedReason || 'Negotiation ended in breakdown without agreement.';
 }
 
 export function formatTurnReason(

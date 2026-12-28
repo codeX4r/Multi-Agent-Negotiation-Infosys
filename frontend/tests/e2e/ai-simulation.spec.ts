@@ -105,6 +105,40 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
           transcript: [
             {
               round: 1,
+              speaker: 'Orchestrator',
+              speaker_id: 'orchestrator',
+              decision: 'message',
+              utility: 0,
+              message: 'Negotiation started. The orchestrator coordinates participant turns.',
+              offer: null,
+              reasoning: '',
+              kind: 'system',
+            },
+            {
+              round: 1,
+              speaker: 'Orchestrator',
+              speaker_id: 'orchestrator',
+              decision: 'message',
+              utility: 0,
+              message: 'Round 1 / 12',
+              offer: null,
+              reasoning: '',
+              kind: 'round',
+              deadlock_status: { stalled_rounds: 0, risk: 0.08, threshold: 3 },
+            },
+            {
+              round: 1,
+              speaker: 'Orchestrator',
+              speaker_id: 'orchestrator',
+              decision: 'message',
+              utility: 0,
+              message: 'Orchestrator assigned the Round 1 turn to Eng Head.',
+              offer: null,
+              reasoning: '',
+              kind: 'turn_assignment',
+            },
+            {
+              round: 1,
               speaker: 'Eng Head',
               speaker_id: 'eng',
               decision: 'open',
@@ -208,7 +242,9 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
     });
     await expect.poll(() => runRequest?.config?.issues?.find(({ id }) => id === 'eng')?.unit).toBe('INR lakh');
     await expect(page.locator('#arena')).toContainText('₹22 L Eng');
-    await expect(page.locator('#transcript')).not.toContainText('Orchestrator');
+    await expect(page.locator('#transcript')).toContainText('Orchestrator');
+    await expect(page.locator('#transcript')).toContainText('Round 1 / 12');
+    await expect(page.locator('#transcript')).not.toContainText('assigned to');
     await expect(page.locator('#transcript')).not.toContainText('Internal round status');
     await expect(page.locator('#arena')).toContainText('Deal reached', { timeout: 20000 });
     await page.click('#arena button:has-text("Finish")');
@@ -263,7 +299,40 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
           message: string;
           offer: BackendTerms | null;
           reasoning: string;
+          kind?: 'system' | 'turn_assignment' | 'round' | 'deadlock' | 'mediator_analysis' | 'mediator_recommendation';
+          deadlock_status?: { stalled_rounds: number; risk: number; threshold: number };
         }> = [{
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message',
+          utility: 0,
+          message: 'Negotiation started.',
+          offer: null,
+          reasoning: '',
+          kind: 'system',
+        }, {
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message',
+          utility: 0,
+          message: `Round 1 / ${request.max_rounds}`,
+          offer: null,
+          reasoning: '',
+          kind: 'round',
+          deadlock_status: { stalled_rounds: 0, risk: 0.08, threshold: config.deadlock_after_stalled_rounds },
+        }, {
+          round: 1,
+          speaker: 'Orchestrator',
+          speaker_id: 'orchestrator',
+          decision: 'message',
+          utility: 0,
+          message: `Orchestrator assigned the Round 1 turn to ${opener.role}.`,
+          offer: null,
+          reasoning: '',
+          kind: 'turn_assignment',
+        }, {
           round: 0,
           speaker: opener.role,
           speaker_id: opener.id,
@@ -273,8 +342,57 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
           offer: config.opening_offer,
           reasoning: 'Use the configured opening terms.',
         }];
+        transcript.push(
+          {
+            round: 1,
+            speaker: 'Orchestrator',
+            speaker_id: 'orchestrator',
+            decision: 'message',
+            utility: 0,
+            message: 'Deadlock detected after 3 stalled rounds.',
+            offer: null,
+            reasoning: '',
+            kind: 'deadlock',
+            deadlock_status: {
+              stalled_rounds: 3,
+              risk: 0.71,
+              threshold: config.deadlock_after_stalled_rounds,
+            },
+          },
+          {
+            round: 1,
+            speaker: 'Mediator',
+            speaker_id: 'orchestrator',
+            decision: 'message',
+            utility: 0,
+            message: 'The current proposal aligns with the shared scenario constraints.',
+            offer: null,
+            reasoning: 'The configured terms respect all participant constraints.',
+            kind: 'mediator_analysis',
+            deadlock_status: {
+              stalled_rounds: 0,
+              risk: 0.71,
+              threshold: config.deadlock_after_stalled_rounds,
+            },
+          },
+          {
+            round: 1,
+            speaker: 'Mediator',
+            speaker_id: 'orchestrator',
+            decision: 'counter',
+            utility: 0.8,
+            message: 'Mediator recommendation. Each party must respond explicitly.',
+            offer: config.opening_offer,
+            reasoning: 'The recommendation satisfies the configured constraints.',
+            kind: 'mediator_recommendation',
+            deadlock_status: {
+              stalled_rounds: 0,
+              risk: 0.71,
+              threshold: config.deadlock_after_stalled_rounds,
+            },
+          },
+        );
         for (const party of config.parties) {
-          if (party.id === config.opener_id) continue;
           transcript.push({
             round: 1,
             speaker: party.role,
@@ -315,6 +433,15 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
 
       await expect.poll(() => runRequest?.config?.opening_offer).toEqual(scenario.openingOffer);
       await expect(page.locator('#arena')).toContainText('Configured opening terms.');
+      await expect(page.locator('#transcript')).toContainText('Orchestrator');
+      await expect(page.locator('#transcript')).toContainText(`Round 1 / ${runRequest?.max_rounds}`);
+      await expect(page.locator('#transcript')).not.toContainText('assigned to');
+      await expect(page.locator('#transcript')).toContainText('DEADLOCK DETECTED');
+      await expect(page.locator('#rightside')).toContainText('Stalled 3 rds');
+      await expect(page.locator('#transcript')).toContainText('MEDIATOR ANALYSIS');
+      await expect(page.locator('#transcript')).toContainText('MEDIATOR RECOMMENDATION');
+      await expect(page.locator('#transcript')).toContainText('Proposed terms:');
+      await expect(page.locator('#rightside')).toContainText('Stalled 0 rds');
     });
   }
 });

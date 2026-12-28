@@ -71,7 +71,11 @@ class PaymentDaysTests(unittest.TestCase):
             [("vendor", "Vendor"), ("buyer", "Buyer"), ("finance", "Finance")],
         )
         self.assertEqual(result["parties"][2]["skill"], "expert")
-        self.assertEqual(result["transcript"][0]["speaker_id"], "vendor")
+        opening = next(
+            entry for entry in result["transcript"]
+            if entry.get("speaker_id") == "vendor" and entry["decision"] == "open"
+        )
+        self.assertEqual(opening["speaker_id"], "vendor")
         self.assertGreater(result["rounds"], 0)
         for entry in result["transcript"]:
             if entry["offer"] is None:
@@ -145,6 +149,7 @@ class PaymentDaysTests(unittest.TestCase):
         config_data = {
             **VENDOR_CONFIG,
             "deadlock_after_stalled_rounds": 2,
+            "orchestrator_autonomy": 0,
             "parties": [],
         }
         for party in VENDOR_CONFIG["parties"]:
@@ -168,7 +173,7 @@ class PaymentDaysTests(unittest.TestCase):
             config=NegotiationConfig.model_validate(config_data),
         )
 
-        self.assertEqual(result["outcome"], "deadlock")
+        self.assertEqual(result["outcome"], "breakdown")
         self.assertLess(result["rounds"], config_data["rounds_limit"])
         self.assertIn("2 consecutive rounds", result["outcome_reason"])
 
@@ -227,7 +232,7 @@ class PaymentDaysTests(unittest.TestCase):
                     max_rounds=24,
                 )
                 self.assertGreater(result["rounds"], 0)
-                self.assertIn(result["outcome"], ("deal", "breakdown", "deadlock"))
+                self.assertIn(result["outcome"], ("deal", "breakdown"))
                 for entry in result["transcript"]:
                     if entry["offer"] is not None:
                         if scenario in ("vendor", "job"):

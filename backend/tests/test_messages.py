@@ -98,14 +98,15 @@ class MessageTests(unittest.TestCase):
             entry["message"] for entry in result["transcript"]
             if entry["decision"] == "accept"
         ]
-        self.assertEqual(len(acceptance_messages), 2)
+        self.assertEqual(len(acceptance_messages), 3)
         self.assertEqual(acceptance_messages[0], "I can accept this, if the others agree.")
+        self.assertEqual(acceptance_messages[1], "I can accept this, if the others agree.")
         self.assertIn("Deal", acceptance_messages[-1])
 
     def test_api_result_includes_reason_and_consecutive_counters_vary(self):
         with patch("app.engine.llm_provider.create_provider", return_value=None):
             result = run_negotiation("vendor", "collaborative", "collaborative", 12)
-        self.assertIn(result["outcome"], ("deal", "breakdown", "deadlock"))
+        self.assertIn(result["outcome"], ("deal", "breakdown"))
         self.assertTrue(result["outcome_reason"])
 
         counter_messages = [

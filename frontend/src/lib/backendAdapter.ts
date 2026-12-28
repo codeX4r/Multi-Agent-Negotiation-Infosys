@@ -6,7 +6,10 @@ import type {
   TranscriptEntry,
 } from '@/engine/types';
 import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
-import { formatTurnReason } from '@/lib/backendResultPresentation';
+import {
+  formatTurnReason,
+  normalizeFinalOutcomeReason,
+} from '@/lib/backendResultPresentation';
 
 export type BackendDecision = 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
 export type BackendOutcome = 'deal' | 'breakdown' | 'deadlock';
@@ -106,8 +109,8 @@ export class BackendApiError extends Error {
 }
 
 export class BackendUnavailableError extends Error {
-  constructor() {
-    super('FastAPI could not be reached.');
+  constructor(message = 'FastAPI could not be reached.') {
+    super(message);
     this.name = 'BackendUnavailableError';
   }
 }
@@ -132,6 +135,8 @@ interface BackendTranscriptEntry {
   speaker: string;
   speaker_id?: string;
   decision: BackendDecision;
+  kind?: TranscriptEntry['kind'] | null;
+  deadlock_status?: { stalled_rounds: number; risk: number; threshold: number } | null;
   utility: number;
   message: string;
   offer: BackendTerms | null;
@@ -168,6 +173,9 @@ export interface BackendScenarioConfig {
     target: Record<string, number>;
     walk_away: Record<string, number>;
     weights: Record<string, number>;
+    goal: string;
+    constraints: string[];
+    batna_text: string;
   }>;
   issues: Array<{ id: string; min: number; max: number; step: number; derived?: boolean; unit?: string }>;
   opener_id: string;
@@ -192,6 +200,8 @@ export interface BackendStepRequest {
     decision: BackendDecision;
     message: string;
     offer: BackendTerms | null;
+    human?: boolean;
+    kind?: string;
   }>;
   acting_party_id: string;
 }
@@ -211,6 +221,70 @@ export interface BackendStepResponse {
     output_tokens?: number;
     total_tokens?: number;
   } | null;
+}
+
+export interface BackendMessageIntentRequest {
+  scenario: BackendScenario;
+  message: string;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: BackendStepRequest['transcript_so_far'];
+}
+
+export interface BackendMessageIntentResponse {
+  intent: 'negotiation_related' | 'off_topic';
+  method: 'rule' | 'llm';
+}
+
+export interface BackendMediationRequest {
+  scenario: BackendScenario;
+  config: BackendScenarioConfig;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: Array<{
+    round: number;
+    speaker: string;
+    speaker_id: string;
+    decision: BackendDecision;
+    message: string;
+    offer: BackendTerms | null;
+    human?: boolean;
+    kind?: string;
+  }>;
+}
+
+export interface BackendMediationResponse {
+  analysis: string;
+  reasoning: string;
+  terms: BackendTerms;
+  token_usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  } | null;
+}
+
+export interface BackendDeadlockCheckRequest {
+  scenario: BackendScenario;
+  config: BackendScenarioConfig;
+  current_round: number;
+  table: BackendTerms | null;
+  table_by: string | null;
+  previous_table: BackendTerms | null;
+  stalled_rounds: number;
+  last_progress_score: number | null;
+  accepts: string[];
+  last_accepts: string[];
+  repeated_offer: boolean;
+}
+
+export interface BackendDeadlockCheckResponse {
+  stalled_rounds: number;
+  risk: number;
+  progress_score: number | null;
+  meaningful_progress: boolean;
+  detected: boolean;
+  threshold: number;
 }
 
 export type BackendVendorConfig = BackendScenarioConfig;
@@ -286,6 +360,9 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
       target,
       walk_away: walkAway,
       weights,
+      goal: agent.goal,
+      constraints: [...agent.constraints],
+      batna_text: agent.batnaText,
     };
   });
   const openerId = engineConfig.scenarioDef.opener;
@@ -395,11 +472,11 @@ export function getProgressiveStateFromTranscript(
 }
 
 // API URL configuration - supports NEXT_PUBLIC_API_URL or NEXT_PUBLIC_API_BASE_URL
-// Defaults to localhost:8000 for development, should be set in production
+// Defaults to the IPv4 loopback address used by the local Uvicorn server.
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
-  'http://localhost:8000'
+  'http://127.0.0.1:8000'
 ).replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -478,6 +555,19 @@ function isBackendResponse(
       isNonNegativeInteger(entry.round) &&
       typeof entry.speaker === 'string' &&
       (entry.speaker_id === undefined || typeof entry.speaker_id === 'string') &&
+      (entry.kind === undefined ||
+        entry.kind === null ||
+        ['system', 'turn_assignment', 'round', 'deadlock', 'breakdown', 'deal', 'mediator_analysis', 'mediator_recommendation']
+          .includes(String(entry.kind))) &&
+      (entry.deadlock_status === undefined ||
+        entry.deadlock_status === null ||
+        (isRecord(entry.deadlock_status) &&
+          isNonNegativeInteger(entry.deadlock_status.stalled_rounds) &&
+          isFiniteNumber(entry.deadlock_status.risk) &&
+          entry.deadlock_status.risk >= 0 &&
+          entry.deadlock_status.risk <= 1 &&
+          isNonNegativeInteger(entry.deadlock_status.threshold) &&
+          entry.deadlock_status.threshold >= 1)) &&
       entry.speaker.trim().length > 0 &&
       isBackendDecision(entry.decision) &&
       isFiniteNumber(entry.utility) &&
@@ -657,6 +747,180 @@ export async function runBackendNegotiationStep(
   return payload;
 }
 
+export async function classifyBackendMessageIntent(
+  request: BackendMessageIntentRequest,
+  signal?: AbortSignal,
+): Promise<BackendMessageIntentResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/message-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI message classification failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    (payload.intent !== 'negotiation_related' && payload.intent !== 'off_topic') ||
+    (payload.method !== 'rule' && payload.method !== 'llm')
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the message-intent response contract.',
+    });
+  }
+  return payload as unknown as BackendMessageIntentResponse;
+}
+
+export async function runBackendMediation(
+  request: BackendMediationRequest,
+  signal?: AbortSignal,
+): Promise<BackendMediationResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/mediate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new BackendUnavailableError(
+      `FastAPI mediation endpoint ${API_URL}/api/v1/negotiate/mediate could not be reached (${detail}). Check that the backend is running and reachable.`,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI mediation request failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    typeof payload.analysis !== 'string' ||
+    !payload.analysis.trim() ||
+    typeof payload.reasoning !== 'string' ||
+    !payload.reasoning.trim() ||
+    !isBackendTerms(payload.terms, request.scenario) ||
+    (payload.token_usage !== undefined && payload.token_usage !== null &&
+      !isRecord(payload.token_usage))
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the mediation response contract.',
+    });
+  }
+  return payload as unknown as BackendMediationResponse;
+}
+
+export async function checkBackendDeadlock(
+  request: BackendDeadlockCheckRequest,
+  signal?: AbortSignal,
+): Promise<BackendDeadlockCheckResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/deadlock-check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI deadlock check failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    !isNonNegativeInteger(payload.stalled_rounds) ||
+    !isFiniteNumber(payload.risk) ||
+    payload.risk < 0 ||
+    payload.risk > 1 ||
+    (payload.progress_score !== null && !isFiniteNumber(payload.progress_score)) ||
+    typeof payload.meaningful_progress !== 'boolean' ||
+    typeof payload.detected !== 'boolean' ||
+    !isNonNegativeInteger(payload.threshold) ||
+    payload.threshold < 1
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the deadlock-check response contract.',
+    });
+  }
+  return payload as unknown as BackendDeadlockCheckResponse;
+}
+
 async function postBackendNegotiation(
   request: {
     scenario: BackendScenario;
@@ -795,29 +1059,41 @@ export function adaptBackendResult(
   baseState: SimulationState,
   participants: Agent[],
 ): BackendArenaUpdate {
-  const transcript = result.transcript.map((entry, index): TranscriptEntry => {
+  const transcript = result.transcript.flatMap((entry, index): TranscriptEntry[] => {
+    if (entry.speaker_id === 'orchestrator' && !entry.kind) return [];
+
     let agent = entry.speaker_id
       ? participants.find((participant) => participant.id === entry.speaker_id)
       : undefined;
     agent ??= findSpeakerAgent(entry.speaker, participants);
 
     const terms = entry.offer ? toEngineIssueValues(entry.offer, result.scenario) : null;
-    return {
+    const isOrchestrator = entry.speaker_id === 'orchestrator';
+    return [{
       turn: index + 1,
-      round: entry.round,
-      by: agent?.id ?? entry.speaker_id ?? 'orchestrator',
-      name: agent?.name ?? entry.speaker,
-      kind: entry.decision === 'accept'
-        ? 'accept'
-        : entry.decision === 'reject'
-          ? 'breakdown'
-          : 'offer',
+      round: Math.max(1, entry.round),
+      by: isOrchestrator ? 'orchestrator' : agent?.id ?? entry.speaker_id ?? 'orchestrator',
+      name: isOrchestrator ? 'Moderator' : agent?.name ?? entry.speaker,
+      kind: entry.kind ?? (
+        entry.decision === 'accept'
+          ? 'accept'
+          : entry.decision === 'reject'
+            ? 'breakdown'
+            : 'offer'
+      ),
       decision: entry.decision,
       text: entry.message,
       x: terms ?? undefined,
       rationale: formatTurnReason(entry.decision, entry.reasoning),
       uSelf: entry.utility,
-    };
+      ...(entry.deadlock_status ? {
+        deadlockStatus: {
+          stalledRounds: entry.deadlock_status.stalled_rounds,
+          risk: entry.deadlock_status.risk,
+          threshold: entry.deadlock_status.threshold,
+        },
+      } : {}),
+    }];
   });
 
   const offers: Offer[] = transcript.flatMap((entry) =>
@@ -843,14 +1119,14 @@ export function adaptBackendResult(
     }
     : lastOffer;
 
-  const latestDecisionByParty = new Map<string, TranscriptEntry>();
-  for (const entry of transcript) latestDecisionByParty.set(entry.by, entry);
+  const latestOfferTurn = lastOffer?.turn ?? transcript.length;
   const accepts = tableOffer
     ? participants
-      .filter((participant) =>
-        participant.id !== tableOffer.by &&
-        latestDecisionByParty.get(participant.id)?.decision === 'accept',
-      )
+      .filter((participant) => transcript.some((entry) =>
+        entry.by === participant.id &&
+        entry.decision === 'accept' &&
+        entry.turn > latestOfferTurn,
+      ))
       .map((participant) => participant.id)
     : [];
   const computeUtilitySnapshot = (termsMap: Record<string, number>): Record<string, number> => {
@@ -909,19 +1185,32 @@ export function adaptBackendResult(
     ...baseState,
     agents: participants,
     order: participants.map((_, index) => index),
-    round: result.rounds,
+    round: Math.max(1, result.rounds),
     turnCount: transcript.length,
     offers,
     table: tableOffer,
     accepts,
     transcript,
     uHist,
+    deadlock: {
+      ...baseState.deadlock,
+      stalled: result.analytics?.deadlock?.stalled_rounds ?? baseState.deadlock.stalled,
+      risk: result.analytics?.deadlock?.final_risk ?? baseState.deadlock.risk,
+      riskHist: result.analytics?.deadlock?.risk_history ?? baseState.deadlock.riskHist,
+      detections: result.analytics?.deadlock?.interventions.map((intervention) => ({
+        round: intervention.round,
+        stalledRounds: intervention.stalled_rounds,
+        threshold: result.analytics?.deadlock?.threshold ?? 3,
+        risk: intervention.risk ?? result.analytics?.deadlock?.final_risk ?? 0,
+        resolution: intervention.action === 'mediate' ? 'mediated' : 'breakdown',
+      })) ?? baseState.deadlock.detections,
+    },
     status: result.outcome === 'deal' ? 'deal' : 'breakdown',
     roundStarted: false,
     waitingHuman: false,
     blocked: false,
-    endReason: result.outcome_reason,
-    backendOutcome: result.outcome,
+    endReason: normalizeFinalOutcomeReason(result.outcome, result.outcome_reason),
+    backendOutcome: result.outcome === 'deal' ? 'deal' : 'breakdown',
   };
 
   return {

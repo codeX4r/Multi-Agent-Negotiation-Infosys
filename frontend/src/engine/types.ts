@@ -286,7 +286,7 @@ export interface TranscriptEntry {
   round: number;
   by: string;
   name: string;
-  kind: 'offer' | 'accept' | 'message' | 'system' | 'event' | 'deal' | 'breakdown' | 'mediator' | 'walk' | 'round';
+  kind: 'offer' | 'accept' | 'message' | 'system' | 'turn_assignment' | 'event' | 'deal' | 'breakdown' | 'mediator' | 'mediator_analysis' | 'mediator_recommendation' | 'deadlock' | 'walk' | 'round';
   decision?: 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
   text: string;
   tone?: 'warm' | 'firm' | 'wary' | 'pushy' | 'neutral';
@@ -297,6 +297,38 @@ export interface TranscriptEntry {
   uSelf?: number;
   trustDelta?: number;
   human?: boolean;
+  mediationId?: number;
+  mediationStatus?: MediationStatus;
+  deadlockStatus?: {
+    completedRound?: number;
+    stalledRounds: number;
+    risk: number;
+    threshold: number;
+    meaningfulProgress?: boolean;
+    detected?: boolean;
+  };
+}
+
+export type MediationStatus = 'proposed' | 'accepted' | 'rejected' | 'unresolved' | 'failed';
+
+export interface MediationRecord {
+  id: number;
+  round: number;
+  terms: Record<string, number>;
+  analysis?: string;
+  reasoning?: string;
+  status: MediationStatus;
+  acceptedBy: string[];
+  rejectedBy: string[];
+}
+
+export interface DeadlockDetection {
+  round: number;
+  stalledRounds: number;
+  threshold: number;
+  risk: number;
+  resolution: 'pending' | 'mediated' | 'event' | 'extended' | 'breakdown';
+  mediationId?: number;
 }
 
 export interface AgentThought {
@@ -322,10 +354,23 @@ export interface UtilityHistory {
 export interface DeadlockState {
   stalled: number;
   risk: number;
+  lastRoundMadeProgress?: boolean;
   ladder: number;
-  lastM: number | null;
+  lastM?: number | null;
+  lastOfferKey?: string | null;
+  lastProgressScore?: number | null;
+  lastAccepts?: string[];
   extended: boolean;
   riskHist: number[];
+  detections?: DeadlockDetection[];
+}
+
+export interface DeadlockRoundResult {
+  stalledRounds: number;
+  risk: number;
+  progressScore: number | null;
+  meaningfulProgress?: boolean;
+  detected: boolean;
 }
 
 export interface EventRecord {
@@ -351,6 +396,7 @@ export interface SimulationState {
   events: EventRecord[];
   usedEvents: string[];
   deadlock: DeadlockState;
+  mediations?: MediationRecord[];
   transcript: TranscriptEntry[];
   uHist: UtilityHistory[];
   status: SessionStatus;
@@ -395,6 +441,13 @@ export interface EngineHooks {
     message: string;
     reasoning: string;
   }>;
+  mediatorTurn?: (state: SimulationState) => Promise<{
+    terms: Record<string, number>;
+    analysis: string;
+    reasoning: string;
+    tokenUsage?: { input: number; output: number };
+  }>;
+  deadlockCheck?: (state: SimulationState) => Promise<DeadlockRoundResult>;
   onModal?: (type: 'event' | 'deadlock', data: any) => Promise<string>;
   onEnd?: (status: SessionStatus) => void;
   rephrase?: (agent: Agent, info: RephraseInfo) => Promise<string | null>;

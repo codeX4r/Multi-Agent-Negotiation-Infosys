@@ -39,6 +39,9 @@ export function OutcomeScreen() {
   } : null;
 
   const prac = config?.mode === 'practice';
+  const finalOutcome = engineState?.status === 'deal' ? 'Agreement' : 'Breakdown';
+  const deadlockDetections = engineState?.deadlock.detections ?? [];
+  const mediationRecords = engineState?.mediations ?? [];
 
   // Use backend analytics when available, or compute identical ZOPA & Pareto analytics locally (Practice / custom scenarios)
   const effectiveAnalytics = engineState && scenario
@@ -61,6 +64,11 @@ export function OutcomeScreen() {
   };
 
   const handleOpenReplay = () => {
+    const session = useSessionStore.getState();
+    session.setReplaySession(null);
+    session.setReplayTurn(0);
+    session.setReplayPlaying(false);
+    session.setForkedFrom(null);
     useUIStore.getState().setScreen('replay');
   };
 
@@ -132,7 +140,9 @@ export function OutcomeScreen() {
             <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
               Session completed, {scenario.name}
             </div>
-            <div className="big">{report.deal ? `Deal reached in ${report.rounds} rounds` : 'No deal'}</div>
+            <div className="big">
+              {report.deal ? `Agreement reached in ${report.rounds} rounds` : finalOutcome}
+            </div>
             <div className="mini" style={{ fontSize: 13 }}>
               {report.reason}{engineState.forkedFrom != null ? ', forked timeline from turn ' + engineState.forkedFrom : ''}
             </div>
@@ -211,8 +221,8 @@ export function OutcomeScreen() {
 
         <div className="grid g5" style={{ marginTop: 14 }}>
           <Card>
-            <span className={`pill ${report.deal ? 'live' : 'bad'}`}>RESULT</span>
-            <div className="kpi">{report.deal ? 'Agreement' : (/deadlock|stalled|round limit/i.test(report.reason || '') ? 'Deadlock' : 'Breakdown')}</div>
+            <span className={`pill ${report.deal ? 'live' : 'bad'}`}>FINAL OUTCOME</span>
+            <div className="kpi">{finalOutcome}</div>
             <p className="mini">{report.turns} turns, {report.events} events</p>
           </Card>
           <Card>
@@ -245,6 +255,65 @@ export function OutcomeScreen() {
             </Card>
           )}
         </div>
+
+        {(deadlockDetections.length > 0 || mediationRecords.length > 0) && (
+          <section className="grid g2" style={{ marginTop: 14 }} aria-label="Deadlock and mediation history">
+            {deadlockDetections.map((detection, index) => {
+              const resolution = {
+                pending: 'Awaiting resolution',
+                mediated: 'Mediator intervened',
+                event: 'Event injected',
+                extended: 'Negotiation extended',
+                breakdown: 'Breakdown after deadlock',
+              }[detection.resolution];
+              return (
+                <Card key={`deadlock-${index}`}>
+                  <span className="pill warn">DEADLOCK DETECTED</span>
+                  <h3>Round {detection.round}</h3>
+                  <p className="mini">
+                    {detection.stalledRounds} stalled rounds of {detection.threshold}; risk {Math.round(detection.risk * 100)}%.
+                  </p>
+                  <p className="mini">Resolution: {resolution}</p>
+                </Card>
+              );
+            })}
+            {mediationRecords.map((mediation) => {
+              const acceptedBy = mediation.acceptedBy
+                .map((id) => engineState?.agents.find((agent) => agent.id === id)?.name ?? id)
+                .join(', ');
+              const rejectedBy = mediation.rejectedBy
+                .map((id) => engineState?.agents.find((agent) => agent.id === id)?.name ?? id)
+                .join(', ');
+              const mediationResult = {
+                proposed: 'Awaiting participant responses',
+                accepted: 'Accepted by all participants',
+                rejected: engineState?.status === 'breakdown'
+                  ? 'Participant rejected; mediation failed'
+                  : 'Participant rejected the recommendation',
+                unresolved: 'Mediation unresolved',
+                failed: 'Mediation failed',
+              }[mediation.status];
+              const terms = scenario.issues
+                .map((issue) => `${issue.label}: ${fmtVal(issue, mediation.terms[issue.id] ?? 0)}`)
+                .join(' · ');
+              return (
+                <Card key={`mediation-${mediation.id}`}>
+                  <span className={`pill ${mediation.status === 'accepted' ? 'live' : 'warn'}`}>
+                    MEDIATOR PROPOSAL
+                  </span>
+                  <h3>Round {mediation.round}: {mediationResult}</h3>
+                  <p className="mini">{terms}</p>
+                  {mediation.analysis && <p>{mediation.analysis}</p>}
+                  {mediation.reasoning && (
+                    <p className="mini"><strong>Reasoning:</strong> {mediation.reasoning}</p>
+                  )}
+                  <p className="mini">Accepted by: {acceptedBy || 'None'}</p>
+                  <p className="mini">Explicitly rejected by: {rejectedBy || 'None'}</p>
+                </Card>
+              );
+            })}
+          </section>
+        )}
 
         <div className="grid g2" style={{ marginTop: 14 }}>
           <Card>
