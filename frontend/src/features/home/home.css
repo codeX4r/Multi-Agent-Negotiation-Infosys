@@ -152,6 +152,10 @@
   #hs2 { top: 20%; left: 76%; }
 
   .demo-portrait {
+    display: grid;
+    place-items: center;
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+    font-size: 48px;
     position: relative;
     width: 88px;
     aspect-ratio: 1;
@@ -162,19 +166,6 @@
     box-shadow: 0 0 0 2px #68838d, 0 5px 12px #030d1280;
   }
 
-  /* The sheet has one column per role and a second row for speaking. */
-  .demo-portrait img {
-    position: absolute;
-    width: 300%;
-    max-width: none;
-    height: 200%;
-    left: 0;
-    top: 0;
-  }
-
-  #hs1 img { left: -100%; }
-  #hs2 img { left: -200%; }
-  .demo-seat[data-speaking="true"] img { top: -100%; }
   .demo-seat[data-speaking="true"] .demo-portrait {
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
@@ -228,7 +219,7 @@
     .demo-stage { height: 308px; }
     .demo-heading, .demo-dialogue { padding: 13px 14px; }
     .demo-dialogue { min-height: 102px; }
-    .demo-portrait { width: 64px; }
+    .demo-portrait { width: 64px; font-size: 38px; }
     .bigtable { width: 94%; }
     .demo-offer > div { padding-inline: 10px; }
     .offer-value { font-size: 18px; }

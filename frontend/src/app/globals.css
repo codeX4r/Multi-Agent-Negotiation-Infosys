@@ -2949,6 +2949,10 @@
     transition: transform 240ms var(--ease-out);
   }
   .mode-face {
+    display: grid;
+    place-items: center;
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+    font-size: clamp(34px, 4vw, 46px);
     position: relative;
     width: clamp(60px, 6vw, 80px);
     aspect-ratio: 1;
@@ -2958,16 +2962,7 @@
     background: radial-gradient(circle at 50% 32%, #47747a, #10252c);
     box-shadow: 0 6px 14px #020c124d;
   }
-  .mode-face img {
-    position: absolute;
-    max-width: none;
-    width: 300%;
-    height: 200%;
-  }
-  .mode-face.vendor img { left: -100%; }
   .mode-face.finance { margin-left: -14px; }
-  .mode-face.finance img { left: -200%; }
-  .mode-face.buyer img { top: -100%; }
   .mode-art svg {
     position: absolute;
     right: -4px;

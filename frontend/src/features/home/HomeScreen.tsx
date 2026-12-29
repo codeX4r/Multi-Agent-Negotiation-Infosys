@@ -4,8 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import { m, useReducedMotion, useScroll, useTransform } from 'framer-motion';
 import { ArrowRight, Bot, Users, Clock, Pause, Play, History } from 'lucide-react';
 import { gsap } from 'gsap';
-import Image from 'next/image';
-import negotiators from './negotiators.png';
 import './home.css';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -191,7 +189,7 @@ function OfferPreview() {
         {demoSeats.map((name, i) => (
           <div key={name} id={`hs${i}`} className="demo-seat depth-3" data-depth="3" data-speaking={i === speaker}>
             <span className="demo-portrait" aria-hidden="true">
-              <Image src={negotiators} alt="" sizes="264px" loading="eager" />
+              {i === speaker ? ['🙂', '🤔', '😊'][i] : ['😌', '😐', '🙂'][i]}
             </span>
             {name}
           </div>

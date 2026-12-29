@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import './arena.css';
 import { Scale } from 'lucide-react';
-import { m } from 'framer-motion';
+import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -24,7 +24,7 @@ import {
 } from '@/lib/backendResultPresentation';
 import {
   PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
-  getEmotionLabel,
+  getEmotionFace, getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
 import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
@@ -167,7 +167,18 @@ function Seat({
   })[(idx - rotation + n) % n];
 
   const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const label = getEmotionLabel(emo);
+  const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone || t.text.trim()));
+  const responseTone = lastEntry?.tone || (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined);
+  const responseEmotion = responseTone === 'warm' ? { ...emo, v: Math.max(emo.v, 0.36) }
+    : responseTone === 'pushy' ? { ...emo, v: -0.6, a: Math.max(emo.a, 0.6) }
+    : responseTone === 'wary' ? { ...emo, v: -0.3, a: Math.min(emo.a, 0.5) }
+    : responseTone === 'firm' ? { ...emo, v: -0.1, a: Math.max(emo.a, 0.65) }
+    : emo;
+  const label = getEmotionLabel(responseEmotion);
+  const face = getEmotionFace(responseEmotion);
+  const reducedMotion = useUIStore(state => state.reducedMotion);
+  const systemReducedMotion = useReducedMotion();
+  const reduce = reducedMotion || systemReducedMotion;
 
   const dotStyle = {
     left: `${10 + emo.a * 80}%`,
@@ -183,13 +194,7 @@ function Seat({
     )
     .join(' ');
 
-  const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone));
-  const expression = lastEntry?.tone === 'warm' ? 'happy'
-    : lastEntry?.tone === 'wary' || lastEntry?.tone === 'pushy' ? 'concerned'
-    : lastEntry?.tone === 'firm' ? 'attentive'
-    : ['excited', 'content', 'eager'].includes(label) ? 'happy'
-    : ['neutral', 'calm'].includes(label) ? 'attentive' : 'concerned';
-  const tone = lastEntry?.tone ||
+  const tone = responseTone ||
     (agent.human
       ? 'neutral'
       : PERSONALITIES[agent.personality as keyof typeof PERSONALITIES]?.label
@@ -197,7 +202,7 @@ function Seat({
   const toneChipClass = `chipx stc ${tone}`;
 
   let decisionChip: React.ReactNode = null;
-  if (lastEntry && lastEntry.decision !== 'message') {
+  if (lastEntry?.decision && lastEntry.decision !== 'message') {
     decisionChip = (
       <span
         className={`chipx dec ${lastEntry.decision === 'open' ? 'open' : lastEntry.decision
@@ -229,9 +234,14 @@ function Seat({
           style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
         />
       )}
-      <div className="portrait" style={{ '--seat-color': agent.color } as React.CSSProperties} aria-hidden="true">
-        <span key={expression} data-expression={expression} data-energy={emo.a > 0.55 ? 'high' : 'low'}
-          style={{ backgroundPositionX: `${idx * 25}%` }} />
+      <div className="portrait" style={{ '--seat-color': agent.color } as React.CSSProperties}>
+        <m.span key={face} className="negotiator-emoji" role="img" aria-label={`${agent.name} is ${label}`}
+          data-energy={responseEmotion.a > 0.55 ? 'high' : 'low'}
+          initial={reduce ? false : { opacity: 0.65, scale: 0.94 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: reduce ? 0 : 0.18, ease: 'easeOut' }}>
+          {face}
+        </m.span>
       </div>
       <div className="plate">
         <div className="nm">
@@ -387,7 +397,7 @@ function ConcessionChart({ lines, agents }: {
       {series.some(item => item.last) ? (
         <svg id="chart" viewBox="0 0 272 148" role="img" aria-label="Offer scores from zero to 100 in chronological order">
           {[0, 25, 50, 75, 100].map(tick => (
-            <g key={tick}>
+            <g key={tick} className="chart-grid">
               <line x1="30" x2="264" y1={y(tick / 100)} y2={y(tick / 100)} stroke="#ffffff18" />
               <text x="22" textAnchor="end" y={y(tick / 100) + 4}>{tick}</text>
             </g>

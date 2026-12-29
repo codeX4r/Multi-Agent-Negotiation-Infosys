@@ -43,15 +43,16 @@
     transition: transform 240ms var(--ease-out);
     overflow: hidden;
   }
-  .portrait span {
-    display: block;
+  .portrait .negotiator-emoji {
+    display: grid;
+    place-items: center;
     width: 100%;
     height: 100%;
-    background: url('./expressions.png') 0 0 / 500% 300% no-repeat;
-    transform-origin: 50% 85%;
+    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+    font-size: 52px;
+    line-height: 1;
+    filter: drop-shadow(0 3px 3px #0003);
   }
-  .portrait [data-expression="happy"] { background-position-y: 50%; }
-  .portrait [data-expression="concerned"] { background-position-y: 100%; }
   .seat:is(.speaking, .waiting) .portrait {
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
@@ -116,10 +117,6 @@
   .metricline strong { font-size: 1rem; }
 }
 
-@keyframes mood-change {
-  from { opacity: 0.65; transform: translateY(3px) scale(0.97); }
-  to { opacity: 1; transform: none; }
-}
 @keyframes offer-change {
   from { color: var(--color-accent); transform: translateY(3px); }
   to { color: var(--color-text); transform: none; }
@@ -127,8 +124,6 @@
 @media (prefers-reduced-motion: no-preference) {
   body:not(.reduced) #arena {
     .speaking .portrait { transform: translateY(-4px) scale(1.045); }
-    .portrait span { animation: mood-change 320ms var(--ease-out); }
-    .portrait [data-energy="high"] { animation-duration: 180ms; }
     .offercard .tr b { animation: offer-change 360ms var(--ease-out); }
   }
 }
@@ -174,6 +169,7 @@
     width: min(175px, calc(50% - 5px));
   }
   #arena .portrait { width: 68px; }
+  #arena .portrait .negotiator-emoji { font-size: 42px; }
   #arena .seat .plate { min-width: 0; }
   #arena .seat .bubble { max-width: 100%; top: auto; bottom: 50%; overflow-wrap: anywhere; }
   #arena .bubble::after { display: none; }

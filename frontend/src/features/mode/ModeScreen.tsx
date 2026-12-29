@@ -1,8 +1,6 @@
 'use client';
 
-import Image from 'next/image';
 import { ArrowLeft, ArrowRight, Brain, ChartNoAxesCombined, MessageCircle, Play, SlidersHorizontal, MessagesSquare, AudioLines } from 'lucide-react';
-import negotiators from '../home/negotiators.png';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
@@ -41,8 +39,8 @@ export function ModeScreen() {
           onClick={() => handlePickMode('simulation')}
         >
           <span className="mode-art" aria-hidden="true">
-            <span className="mode-face vendor"><Image src={negotiators} alt="" sizes="264px" /></span>
-            <span className="mode-face finance"><Image src={negotiators} alt="" sizes="264px" /></span>
+            <span className="mode-face vendor">🤔</span>
+            <span className="mode-face finance">🙂</span>
             <Play size={24} fill="currentColor" />
           </span>
           <h2>Simulation <span>Watch</span></h2>
@@ -62,7 +60,7 @@ export function ModeScreen() {
           onClick={() => handlePickMode('practice')}
         >
           <span className="mode-art" aria-hidden="true">
-            <span className="mode-face buyer"><Image src={negotiators} alt="" sizes="264px" /></span>
+            <span className="mode-face buyer">😊</span>
             <MessageCircle size={24} fill="currentColor" />
           </span>
           <h2>Practice <span>You play</span></h2>
