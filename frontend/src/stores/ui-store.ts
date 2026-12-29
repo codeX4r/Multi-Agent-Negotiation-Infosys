@@ -68,7 +68,7 @@ const defaultState = {
   toasts: [],
   ambientEnabled: true,
   soundEnabled: true,
-  reducedMotion: false,
+  reducedMotion: typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
   tooltipsEnabled: true,
   confettiEnabled: true,
   mindReveal: false,

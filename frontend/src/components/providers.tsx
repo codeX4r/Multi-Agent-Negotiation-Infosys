@@ -1,6 +1,6 @@
 'use client';
 
-import { ReactNode } from 'react';
+import { ReactNode, useEffect } from 'react';
 import { ToastContainer } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
@@ -11,7 +11,11 @@ import { useConfigStore } from '@/stores/config-store';
 import { saveNegotiationSession } from '@/features/sessions/session-api';
 
 export function Providers({ children }: { children: ReactNode }) {
-  const { modal, drawer, reducedMotion, tooltipsEnabled } = useUIStore();
+  const { ambientEnabled, reducedMotion, tooltipsEnabled, setAmbientEnabled, setReducedMotion, setTooltipsEnabled } = useUIStore();
+  useEffect(() => {
+    document.body.classList.toggle('reduced', reducedMotion);
+    document.body.classList.toggle('notips', !tooltipsEnabled);
+  }, [reducedMotion, tooltipsEnabled]);
 
   return (
     <>
@@ -49,9 +53,9 @@ export function Providers({ children }: { children: ReactNode }) {
             <span className="pill live" id="enginepill" data-tip="Local negotiation engine and trained tone model">
               Engine ready
             </span>
-            <button className="ibtn" data-tip="Back" onClick={() => useUIStore.getState().go('home')}>←</button>
-            <button className="ibtn" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}>?</button>
-            <button className="ibtn" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
+            <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}>←</button>
+            <button className="ibtn" aria-label="Help" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}>?</button>
+            <button className="ibtn" aria-label="Settings" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <circle cx="12" cy="12" r="3"/>
                 <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
@@ -111,8 +115,14 @@ export function Providers({ children }: { children: ReactNode }) {
         <ToastContainer />
       </div>
 
-      <Modal children={null} />
-      <Drawer id="settings" children={null} />
+      <Modal />
+      <Drawer id="settings">
+        <div className="grid">
+          <label><input type="checkbox" checked={ambientEnabled} onChange={e => setAmbientEnabled(e.target.checked)} /> Ambient animation</label>
+          <label><input type="checkbox" checked={reducedMotion} onChange={e => setReducedMotion(e.target.checked)} /> Reduce motion</label>
+          <label><input type="checkbox" checked={tooltipsEnabled} onChange={e => setTooltipsEnabled(e.target.checked)} /> Show tooltips</label>
+        </div>
+      </Drawer>
 
       {/* Boot screen */}
       <BootScreen />

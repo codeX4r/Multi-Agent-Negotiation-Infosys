@@ -450,7 +450,7 @@ export function ArenaScreen() {
 
   const { initialize, togglePlay, stepOnce, togglePause, sendMessage,
     acceptOffer, walkAway, suggestConcession,
-    runLoop } = useSimulation();
+    backendPhase, runLoop } = useSimulation();
 
   const initializationPromiseRef = useRef<ReturnType<typeof initialize> | null>(null);
 
@@ -726,6 +726,7 @@ export function ArenaScreen() {
               <span className="pill" id="a-mode">
                 {isSim ? 'Simulation' : 'Practice'}
               </span>
+              <span role="status">{backendPhase}</span>
               {engineState.forkedFrom && (
                 <span className="pill info" id="a-fork">
                   Forked timeline

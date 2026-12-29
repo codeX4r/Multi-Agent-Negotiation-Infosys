@@ -9,7 +9,7 @@ import { getScenario } from '@/engine/scenarios';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { SEAT_COLORS } from '@/engine/types';
-import { listSessions, deleteSession, type StoredNegotiationSession } from '@/features/sessions/session-api';
+import { countSessions, getSessionSummaries, getSavedSession, type SessionSummary, deleteSession, type StoredNegotiationSession } from '@/features/sessions/session-api';
 import {
   downloadSavedSessionExport,
   formatSavedTermLabel,
@@ -45,20 +45,14 @@ const demoPrices    = [1200000, 1120000, 1120000, 1080000];
 const demoDeliveries = [30, 22, 22, 25];
 
 export function HomeScreen() {
-  const { setScreen, setAmbientEnabled } = useUIStore();
+  const { setScreen, reducedMotion } = useUIStore();
   const heroTableRef = useRef<HTMLDivElement>(null);
-  const [initialized, setInitialized] = useState(false);
-  const [savedCount, setSavedCount] = useState(0);
-
-  /* ── Keep ambient on while on home ── */
-  useEffect(() => {
-    setAmbientEnabled(true);
-  }, [setAmbientEnabled]);
+  const [savedCount, setSavedCount] = useState<number | null>(null);
 
   // Hero table animation (matches HTML prototype: 2300ms bubble, 2700ms turn interval)
   useEffect(() => {
     const container = heroTableRef.current;
-    if (!container) return;
+    if (!container || reducedMotion) return;
 
     let k = 0;
     let hideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -111,13 +105,12 @@ export function HomeScreen() {
       if (hideTimer) clearTimeout(hideTimer);
       if (nextTimer) clearTimeout(nextTimer);
     };
-  }, []);
+  }, [reducedMotion]);
 
   useEffect(() => {
     const loadCount = async () => {
       try {
-        const data = await listSessions({ limit: 50 });
-        setSavedCount(data.length);
+        setSavedCount(await countSessions());
       } catch { /* ignore */ }
     };
     void loadCount();
@@ -144,7 +137,7 @@ export function HomeScreen() {
   };
 
   const openSaved = () => {
-    useUIStore.getState().openModal(<SavedSessionsModal />, true);
+    useUIStore.getState().openModal(<SavedSessionsModal onDelete={() => setSavedCount(count => count === null ? null : Math.max(0, count - 1))} />, true);
   };
 
   return (
@@ -166,7 +159,7 @@ export function HomeScreen() {
             </Button>
             <Button onClick={quickDemo}>Quick demo</Button>
             <Button className="ghost" onClick={openSaved}>
-              Saved sessions <span className="pill" id="savedcount">{savedCount}</span>
+              Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
             </Button>
           </div>
           <div className="spacer"></div>
@@ -281,27 +274,35 @@ function getVisibleSavedTranscript(
   });
 }
 
-function SavedSessionsModal() {
+function SavedSessionsModal({ onDelete }: { onDelete: () => void }) {
   const { closeModal, showToast } = useUIStore();
-  const [sessions, setSessions] = useState<StoredNegotiationSession[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const active = useRef(false);
   const [selected, setSelected] = useState<StoredNegotiationSession | null>(null);
   const [view, setView] = useState<'list' | 'review' | 'transcript'>('list');
   const [exportTargetId, setExportTargetId] = useState<string | null>(null);
   const [showSystemLogs, setShowSystemLogs] = useState(false);
 
   useEffect(() => {
-    void loadSessions();
+    active.current = true;
+    void loadSessions(0);
+    return () => { active.current = false; };
   }, []);
 
-  async function loadSessions() {
+  async function loadSessions(skip: number) {
+    setOffset(skip);
+    setLoadError(false);
     setLoading(true);
     try {
-      const data = await listSessions({ limit: 50 });
-      setSessions(data);
+      const data = await getSessionSummaries(skip, 51);
+      setHasMore(data.length > 50);
+      setSessions(data.slice(0, 50));
     } catch {
-      showToast('Could not load saved sessions');
-      setSessions([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -312,11 +313,24 @@ function SavedSessionsModal() {
       await deleteSession(sessionId);
       if (exportTargetId === sessionId) setExportTargetId(null);
       showToast('Session deleted');
-      await loadSessions();
+      onDelete();
+      await loadSessions(sessions.length === 1 ? Math.max(0, offset - 50) : offset);
     } catch {
       showToast('Could not delete');
     }
   };
+
+  async function withSession(id: string, action: (session: StoredNegotiationSession) => void) {
+    setLoading(true);
+    try {
+      const session = await getSavedSession(id);
+      if (active.current) action(session);
+    } catch {
+      if (active.current) showToast('Could not open saved session. Try again.');
+    } finally {
+      if (active.current) setLoading(false);
+    }
+  }
 
   const openSessionView = (session: StoredNegotiationSession, nextView: 'review' | 'transcript') => {
     setSelected(session);
@@ -541,9 +555,11 @@ function SavedSessionsModal() {
       <h2>Saved sessions</h2>
       <p className="mini">Stored on the server.</p>
       <div className="savelist">
-        {sessions.length > 0 ? sessions.map((s) => {
+        {loadError ? (
+          <div role="alert">Could not load saved sessions. <Button onClick={() => loadSessions(offset)}>Retry</Button></div>
+        ) : sessions.length > 0 ? sessions.map((s) => {
           const isExportOpen = exportTargetId === s.id;
-          const visibleCount = getVisibleSavedTranscript(s.transcript ?? [], false).length;
+          const visibleCount = s.message_count;
           return (
             <div key={s.id} className="sv" style={{ flexWrap: 'wrap', gap: 8 }}>
               <div style={{ minWidth: 180, flex: 1 }}>
@@ -554,13 +570,13 @@ function SavedSessionsModal() {
                 </div>
               </div>
               <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                <Button className="btn sm primary" onClick={() => openSessionView(s, 'review')}>
+                <Button className="btn sm primary" onClick={() => withSession(s.id, session => openSessionView(session, 'review'))}>
                   Review
                 </Button>
-                <Button className="btn sm" onClick={() => openSessionView(s, 'transcript')}>
+                <Button className="btn sm" onClick={() => withSession(s.id, session => openSessionView(session, 'transcript'))}>
                   Transcript
                 </Button>
-                <Button className="btn sm" onClick={() => openReplay(s)}>
+                <Button className="btn sm" onClick={() => withSession(s.id, openReplay)}>
                   Replay
                 </Button>
                 <Button
@@ -575,7 +591,7 @@ function SavedSessionsModal() {
               </div>
               {isExportOpen && (
                 <SavedSessionExportStrip
-                  onPick={(fmt) => handleExport(s, fmt)}
+                  onPick={(fmt) => withSession(s.id, session => handleExport(session, fmt))}
                   onCancel={() => setExportTargetId(null)}
                 />
               )}
@@ -586,6 +602,8 @@ function SavedSessionsModal() {
         )}
       </div>
       <div className="actions">
+        {offset > 0 && <Button onClick={() => loadSessions(Math.max(0, offset - 50))}>Previous page</Button>}
+        {!loadError && hasMore && <Button onClick={() => loadSessions(offset + 50)}>Next page</Button>}
         <Button onClick={closeModal}>Close</Button>
       </div>
     </div>

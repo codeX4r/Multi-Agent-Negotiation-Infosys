@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, ReactNode } from 'react';
+import { useLayoutEffect, useRef, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useUIStore } from '@/stores/ui-store';
 
@@ -23,31 +23,38 @@ export function Modal({ children, onClose, closable = true, className = '', leve
     }
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && isClosable) {
-      closeModal();
-      onClose?.();
-    }
-  };
-
-  useEffect(() => {
-    if (!modal?.isOpen) return;
-    document.addEventListener('keydown', handleKeyDown);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const trigger = document.activeElement;
+    const overflow = document.body.style.overflow;
+    const heading = dialog.querySelector('h1, h2, h3');
+    if (heading?.textContent) dialog.setAttribute('aria-label', heading.textContent);
+    dialog.showModal();
     document.body.style.overflow = 'hidden';
     return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = '';
+      dialog.close();
+      document.body.style.overflow = overflow;
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
     };
-  }, [isClosable, modal?.isOpen, onClose, closeModal]);
+  }, [modal?.isOpen]);
 
   if (!modal?.isOpen) return null;
 
   const modalContent = (
-    <div className="overlay show" onClick={handleOverlayClick}>
+    <dialog ref={dialogRef} aria-label="Negotiation dialog" className="overlay show" onClick={handleOverlayClick}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (isClosable) {
+          closeModal();
+          onClose?.();
+        }
+      }}>
       <div className={`modal ${level === 'l2' ? 'l2' : ''} ${className}`}>
         {children ?? modal?.content}
       </div>
-    </div>
+    </dialog>
   );
 
   return createPortal(modalContent, document.body);

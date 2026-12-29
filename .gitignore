@@ -9,3 +9,5 @@ frontend/docs/ui-redesign-plan.md
 test-results/
 .vscode/settings.json
 Replay-Lab-Guide.pdf
+.agents
+AGENT.md

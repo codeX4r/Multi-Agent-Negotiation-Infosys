@@ -58,6 +58,22 @@ export function listSessions(params?: { scenario?: string; outcome?: string; lim
   return apiRequest<StoredNegotiationSession[]>(path);
 }
 
+export type SessionSummary = Pick<StoredNegotiationSession, 'id' | 'scenario' | 'outcome' | 'rounds' | 'created_at'> & {
+  message_count: number;
+};
+
+export function countSessions() {
+  return apiRequest<number>("/api/v1/sessions/count");
+}
+
+export function getSessionSummaries(skip: number, limit: number) {
+  return apiRequest<SessionSummary[]>(`/api/v1/sessions/summaries?skip=${skip}&limit=${limit}`);
+}
+
+export function getSavedSession(id: string) {
+  return apiRequest<StoredNegotiationSession>(`/api/v1/sessions/${encodeURIComponent(id)}`);
+}
+
 export function saveNegotiationSession(payload: {
   scenario: string;
   opener_personality: string;

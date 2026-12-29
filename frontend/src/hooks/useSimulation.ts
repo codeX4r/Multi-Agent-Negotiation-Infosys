@@ -72,6 +72,7 @@ function parseOfferKey(value: string | null | undefined): Record<string, number>
 export function useSimulation() {
   const simRef = useRef<Simulation | null>(activeSim);
   const isLoopingRef = useRef(false);
+  const [backendPhase, setBackendPhase] = useState('');
   const [isInitialized, setIsInitialized] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -696,7 +697,7 @@ export function useSimulation() {
       ui.setArenaPlaying(true);
       ui.setArenaPaused(false);
 
-      // Run full negotiation on backend
+      setBackendPhase('Generating negotiation…');
       const backendResult = await runBackendScenarioNegotiation(
         backendScenario,
         backendConfig
@@ -716,6 +717,7 @@ export function useSimulation() {
       }
       // Base state carries the UI scenario id; getScenario needs the canonical id
       update.state.scenario = backendScenario;
+      setBackendPhase('Playing replay');
       await playBackendTranscript(
         update,
         engineConfig.agents,
@@ -728,6 +730,7 @@ export function useSimulation() {
       ui.showToast(msg);
       console.error(err);
     } finally {
+      setBackendPhase('');
       isLoopingRef.current = false;
       useUIStore.getState().setArenaPlaying(false);
     }
@@ -1163,6 +1166,7 @@ export function useSimulation() {
     getCoachHints,
     getReplaySnapshots,
     forkAt,
+    backendPhase,
     runLoop,
   };
 }
