@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { m, useReducedMotion, useScroll, useTransform } from 'framer-motion';
-import { ArrowDown, ArrowRight, Pause, Play, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
+import { useReducedMotion } from 'framer-motion';
+import { ArrowDown, ArrowRight, Play, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
@@ -12,7 +12,7 @@ import { useConfigStore } from '@/stores/config-store';
 import { useSessionStore } from '@/stores/session-store';
 import { getScenario } from '@/engine/scenarios';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
+import { OfferPreview, type SeatCamera } from './OfferPreview';
 import { countSessions, getSessionSummaries, getSavedSession, type SessionSummary, deleteSession, type StoredNegotiationSession } from '@/features/sessions/session-api';
 import {
   downloadSavedSessionExport,
@@ -24,19 +24,6 @@ import {
   type ExportFormat,
 } from '@/lib/export';
 
-
-const demoSeats = ['Vendor', 'Buyer', 'Finance'];
-const demoSpeakers = [0, 1, 2, 0];
-
-const demoLines = [
-  'Our price is ₹12,00,000 for 30-day delivery.',
-  'We could do ₹11.2L if delivery is 22 days?',
-  'That fits the budget if payment is Net-45.',
-  '₹10.8L, 25 days, 12-month warranty. Deal?',
-];
-
-const demoPrices    = [1200000, 1120000, 1120000, 1080000];
-const demoDeliveries = [30, 22, 22, 25];
 
 export function HomeScreen() {
   const setScreen = useUIStore(state => state.setScreen);
@@ -77,7 +64,7 @@ export function HomeScreen() {
 
   return (
     <section id="home" className="screen active">
-      <div className="hero">
+      <OfferStory>
         <div className="home-intro depth-4" data-depth="4">
           <div className="eyebrow">
             AI negotiation simulator
@@ -97,9 +84,8 @@ export function HomeScreen() {
             <History size={17} aria-hidden="true" /> Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
           </Button>
         </div>
-        <OfferPreview />
-      </div>
-      <OfferStory />
+
+      </OfferStory>
       <FeatureGuide />
       <footer className="story-end">
         <h2>Your turn at the table.</h2>
@@ -127,212 +113,225 @@ const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, C
 
 function FeatureGuide() {
   const guide = useRef<HTMLElement>(null);
-  const { scrollYProgress } = useScroll({ target: guide, offset: ['start start', 'end end'] });
-  const position = useTransform(scrollYProgress, [0, 1], [0, features.length - 1]);
+  const scroll = useRef<ScrollTrigger | null>(null);
+  const reduced = useUIStore(state => state.reducedMotion);
+  const systemReduced = useReducedMotion();
+  const last = features.length - 1;
+
+  useEffect(() => {
+    if (!guide.current || reduced || systemReduced) return;
+    gsap.registerPlugin(ScrollTrigger);
+    const context = gsap.context(() => {
+      const stage = guide.current!.querySelector<HTMLElement>('.guide-stage')!;
+      const cards = gsap.utils.toArray<HTMLElement>('.guide-card');
+      const timeline = gsap.timeline({
+        defaults: { ease: 'none' },
+        scrollTrigger: {
+          trigger: guide.current, pin: stage, pinSpacing: false, scrub: 1,
+          start: 'top top', end: 'bottom bottom', invalidateOnRefresh: true,
+        },
+      });
+      scroll.current = timeline.scrollTrigger ?? null;
+      timeline.to('.guide-rail', { xPercent: -100 * last, duration: last }, 0);
+      const tilt = () => window.innerWidth <= 700 ? 5 : 18;
+      cards.forEach((card, i) => {
+        if (i) timeline.fromTo(card, { rotationY: () => -tilt(), z: -56, opacity: .56 },
+          { rotationY: 0, z: 0, opacity: 1, duration: 1 }, i - 1);
+        if (i < last) timeline.to(card, { rotationY: tilt, z: -56, opacity: .56, duration: 1 }, i);
+      });
+    }, guide);
+    return () => {
+      scroll.current = null;
+      context.revert();
+    };
+  }, [reduced, systemReduced, last]);
 
   return (
     <section ref={guide} className="feature-guide" aria-labelledby="guide-title"
-      style={{ '--steps': features.length - 1 } as React.CSSProperties}>
+      style={{ '--steps': last } as React.CSSProperties}>
       <div className="guide-stage">
         <h2 id="guide-title">Explore the arena</h2>
-        <m.div className="guide-rail" style={{ '--position': position } as import('framer-motion').MotionStyle}>
-        {features.map(([title, description], i) => {
-          const Icon = featureIcons[i];
-          return (
-            <article key={title} className="guide-slot"
-              style={{ '--index': i } as React.CSSProperties}>
-              <div className="guide-card">
-                <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /> 0{i + 1}</div>
-                <h3>{title}</h3>
-                <p>{description}</p>
-              </div>
-            </article>
-          );
-        })}
-        </m.div>
-      </div>
-    </section>
-  );
-}
-
-const chapters = [
-  ['AI vs AI', 'The opening bid', 'The vendor asks for ₹12 lakh with delivery in 30 days. Watch the buyer weigh two priorities. Which matters more, a lower price or an earlier delivery?'],
-  ['Human vs AI', 'Your counteroffer', 'You offer ₹11.2 lakh for delivery in 22 days. Finance agrees on one condition. The vendor must give you 45 days to pay.'],
-  ['Replay Lab', 'The turning point', 'The vendor drops to ₹10.8 lakh and adds a year of warranty, but needs 25 days to deliver. Replay the exchange. Was the saving worth three extra days?'],
-];
-
-function OfferStory() {
-  const root = useRef<HTMLElement>(null);
-  const reduced = useUIStore(state => state.reducedMotion);
-  const systemReduced = useReducedMotion();
-  const overlay = useUIStore(state => Boolean(state.modal || state.drawer));
-
-  useEffect(() => {
-    if (reduced || systemReduced || overlay || !root.current) return;
-    gsap.registerPlugin(ScrollTrigger);
-    const lenis = new Lenis({ lerp: 0.13, allowNestedScroll: true });
-    const tick = (seconds: number) => lenis.raf(seconds * 1000);
-    lenis.on('scroll', ScrollTrigger.update);
-    gsap.ticker.add(tick);
-    const context = gsap.context(() => {
-      const steps = gsap.utils.toArray<HTMLElement>('.story-step');
-      const segments = gsap.utils.toArray<SVGPathElement>('.price-line');
-      steps.forEach((step, i) => {
-        gsap.from(step, {
-          y: 22, opacity: 0.35, ease: 'none',
-          scrollTrigger: { trigger: step, start: 'top 98%', end: 'top 72%', scrub: true },
-        });
-        if (i > 0) {
-          gsap.from(segments[i - 1], {
-            strokeDashoffset: 1, ease: 'none',
-            scrollTrigger: { trigger: step, start: 'top 85%', end: 'center 56%', scrub: true },
-          });
-        }
-      });
-    }, root);
-    return () => {
-      context.revert();
-      gsap.ticker.remove(tick);
-      lenis.destroy();
-    };
-  }, [reduced, systemReduced, overlay]);
-
-  return (
-    <section ref={root} aria-labelledby="story-title">
-      <h2 id="story-title">
-        <ArrowDown size={17} aria-hidden="true" /> Inside a negotiation
-        <span>Vendor contract</span>
-      </h2>
-      <div className="offer-story">
-        <figure className="price-plot" aria-hidden="true">
-          <figcaption>Offer history <span>INR · lakh</span></figcaption>
-          <svg viewBox="0 0 480 285" fill="none">
-            {[64, 100, 136, 172, 208, 244].map(y => (
-              <path key={y} d={`M12 ${y}H468`} stroke="currentColor" opacity=".14" strokeDasharray="2 5" />
-            ))}
-            <path className="price-line" pathLength="1" d="M60 64 C140 64 160 160 240 160" />
-            <path className="price-line" pathLength="1" d="M240 160 C320 160 340 208 420 208" />
-            {[[60, 64, demoPrices[0]], [240, 160, demoPrices[1]], [420, 208, demoPrices[3]]].map(([x, y, price], i) => (
-              <g key={price} transform={`translate(${x} ${y})`}>
-                <circle r="15" fill="currentColor" opacity=".12" />
-                <circle r="5" fill="currentColor" />
-                <text y="-24">₹{price / 100000}</text>
-                <text y="39">{i === 1 ? 'Buyer' : 'Vendor'}</text>
-              </g>
-            ))}
-          </svg>
-        </figure>
-        <div>
-          {chapters.map(([mode, title, copy], i) => (
-            <article className="story-step" key={mode}>
-              <span>0{i + 1} &nbsp; / &nbsp; {mode}</span>
-              <h3>{title}</h3>
-              <p>{copy}</p>
-            </article>
-          ))}
+        <div className="guide-rail">
+          {features.map(([title, description], i) => {
+            const Icon = featureIcons[i];
+            return (
+              <article key={title} className="guide-slot" tabIndex={0} onFocus={event => {
+                const trigger = scroll.current;
+                if (!trigger || !event.currentTarget.matches(':focus-visible')) return;
+                window.scrollTo({ top: trigger.start + (trigger.end - trigger.start) * i / last, behavior: 'instant' });
+              }}>
+                <div className="guide-card">
+                  <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /> 0{i + 1}</div>
+                  <h3>{title}</h3>
+                  <p>{description}</p>
+                </div>
+              </article>
+            );
+          })}
         </div>
       </div>
     </section>
   );
 }
 
-function OfferPreview() {
-  const reducedMotion = useUIStore(state => state.reducedMotion);
-  const systemReducedMotion = useReducedMotion();
-  const [paused, setPaused] = useState(false);
-  const [visible, setVisible] = useState(false);
-  const [turn, setTurn] = useState(0);
-  const reduced = reducedMotion || systemReducedMotion;
-  const line = turn % demoLines.length;
-  const speaker = demoSpeakers[line];
-  const stage = useRef<HTMLDivElement>(null);
-  const { scrollYProgress } = useScroll({ target: stage, offset: ['start end', 'center center'] });
-  const tilt = useTransform(scrollYProgress, [0, 1], [24, 12]);
-  const price = demoPrices[line];
-  const delivery = demoDeliveries[line];
+const chapters = [
+  { mode: 'AI vs AI', title: 'The opening bid', price: 12, days: 30,
+    speaker: 'Vendor', line: '₹12 lakh. We can deliver in 30 days.',
+    copy: 'The vendor asks for ₹12 lakh with delivery in 30 days. Watch the buyer weigh two priorities. Which matters more, a lower price or an earlier delivery?' },
+  { mode: 'Human vs AI', title: 'Your counteroffer', price: 11.2, days: 22,
+    speaker: 'Finance', line: 'We need 45 days to pay.',
+    copy: 'You offer ₹11.2 lakh for delivery in 22 days. Finance agrees on one condition. The vendor must give you 45 days to pay.' },
+  { mode: 'Replay Lab', title: 'The turning point', price: 10.8, days: 25,
+    speaker: 'Vendor', line: '₹10.8 lakh in 25 days, with a one-year warranty.',
+    copy: 'The vendor drops to ₹10.8 lakh and adds a year of warranty, but needs 25 days to deliver. Replay the exchange. Was the saving worth three extra days?' },
+] as const;
+
+function OfferStory({ children }: { children: React.ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
+  const [chapter, setChapter] = useState(-1);
+  const [seat] = useState<SeatCamera>(() => ({ progress: 0 }));
+  const reduced = useUIStore(state => state.reducedMotion);
+  const systemReduced = useReducedMotion();
+  const overlay = useUIStore(state => Boolean(state.modal || state.drawer));
 
   useEffect(() => {
-    const element = stage.current;
-    if (!element) return;
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    if (reduced || systemReduced || overlay) return;
+    gsap.registerPlugin(ScrollTrigger);
+    gsap.ticker.lagSmoothing(0);
+    const lenis = new Lenis({ autoRaf: false, lerp: 0.13, allowNestedScroll: true });
+    const tick = (seconds: number) => lenis.raf(seconds * 1000);
+    lenis.on('scroll', ScrollTrigger.update);
+    gsap.ticker.add(tick);
+    return () => {
+      gsap.ticker.remove(tick);
+      lenis.destroy();
+    };
+  }, [reduced, systemReduced, overlay]);
 
   useEffect(() => {
-    const element = stage.current;
-    if (reduced || paused || !visible || !element) return;
+    if (!root.current || reduced || systemReduced) return;
+    gsap.registerPlugin(ScrollTrigger);
     const context = gsap.context(() => {
-      gsap.fromTo('.offer-value',
-        { y: 4, opacity: 0.55 },
-        { y: 0, opacity: 1, duration: 0.24, stagger: 0.045, ease: 'power2.out' },
-      );
-    }, element);
-    return () => context.revert();
-  }, [price, delivery, reduced, paused, visible]);
-
-  useEffect(() => {
-    if (reduced || paused || !visible) return;
-    const timer = setInterval(() => setTurn(current => current + 1), 2700);
-    return () => clearInterval(timer);
-  }, [paused, reduced, visible]);
+      const stage = root.current!.querySelector<HTMLElement>('.table-stage')!;
+      const steps = gsap.utils.toArray<HTMLElement>('.story-step');
+      const bubbles = gsap.utils.toArray<HTMLElement>('.table-speech');
+      const lines = gsap.utils.toArray<SVGPathElement>('.price-line');
+      const points = gsap.utils.toArray<SVGGElement>('.price-point');
+      const price = stage.querySelector<HTMLElement>('.bid-price')!;
+      const days = stage.querySelector<HTMLElement>('.bid-days')!;
+      const terms = { price: chapters[0].price, days: chapters[0].days };
+      gsap.set('.story-step, .table-speech, .limit-reveal, #story-title, .price-plot', { autoAlpha: 1 });
+      let active = -1;
+      const timeline = gsap.timeline({
+        defaults: { ease: 'none' },
+        scrollTrigger: {
+          trigger: root.current, pin: stage, pinSpacing: false, scrub: 1,
+          start: 'top top', end: 'bottom bottom', refreshPriority: 1,
+        },
+        onUpdate() {
+          const next = Math.min(chapters.length - 1, Math.floor(this.time() - .26));
+          if (active !== next) {
+            active = next;
+            setChapter(next);
+          }
+        },
+      });
+      timeline.addLabel('seat', 0)
+        .to('.bid-slip', { opacity: 0, duration: .14 }, .12)
+        .to(seat, { progress: 1, duration: .78, onUpdate: () => seat.invalidate?.() }, 0)
+        .to('.home-intro, .table-role', { autoAlpha: 0, y: -16, duration: .26 }, 0)
+        .from('#story-title, .price-plot', { autoAlpha: 0, duration: .28 }, .24);
+      chapters.forEach((beat, i) => {
+        const start = i + .26;
+        timeline.addLabel(beat.title, start)
+          .from(steps[i], { autoAlpha: 0, y: 16, duration: .24 }, start)
+          .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .2 }, start + .12)
+          .fromTo('.bid-slip', { yPercent: i === 1 ? 95 : -65, opacity: 0 },
+            { yPercent: 0, opacity: 1, duration: .32, immediateRender: false }, start)
+          .from(points[i], { opacity: 0, duration: .14 }, start + .31)
+          .to(steps[i], { autoAlpha: 0, y: -12, duration: .2 }, i + 1.04)
+          .to(bubbles[i], { autoAlpha: 0, duration: .18 }, i + 1.04);
+        if (i) {
+          timeline.from(lines[i - 1], { strokeDashoffset: 1, duration: .4 }, start)
+            .to(terms, {
+              price: beat.price, days: beat.days, duration: .36,
+              onUpdate: () => {
+                price.textContent = String(Math.round(terms.price * 10) / 10);
+                days.textContent = String(Math.round(terms.days));
+              },
+            }, start);
+        }
+        if (i < 2) timeline.to('.bid-slip', { opacity: 0, duration: .12 }, i + 1.14);
+      });
+      timeline.addLabel('walk-away', 3.24)
+        .from('.limit-reveal', { autoAlpha: 0, y: 12, duration: .21 }, 3.23)
+        .from('.limit-card', { rotationY: -180, duration: .42, stagger: .08 }, 3.46)
+        .to('.hero', { yPercent: -70, autoAlpha: 0, duration: .82 }, 4.18);
+      return () => {
+        price.textContent = String(chapters[0].price);
+        days.textContent = String(chapters[0].days);
+      };
+    }, root);
+    return () => {
+      context.revert();
+      setChapter(-1);
+    };
+  }, [reduced, systemReduced, seat]);
 
   return (
-    <Card className="herotable">
-      <div className="demo-heading">
-        <span>Offer on table</span>
-        <span className="demo-status" data-live={!reduced && !paused}>{reduced ? 'Preview' : paused ? 'Paused' : 'Live preview'}</span>
-      </div>
-      <div id="herotable" className="demo-stage scene" ref={stage} data-speaker={speaker}>
-        <div className="demo-floor depth-0" data-depth="0" aria-hidden="true" />
-        <div className="demo-light depth-1" data-depth="1" aria-hidden="true" />
-        <m.div className="demo-table-plane depth-2" data-depth="2" aria-hidden="true" style={{ rotateX: reduced || paused || !visible ? 12 : tilt }}>
-          <div className="bigtable" />
-        </m.div>
-        <dl className="demo-offer depth-4" data-depth="4" id="herooffer">
-          <div>
-            <dt>Price</dt>
-            <dd className="offer-value" id="hp">₹{price.toLocaleString('en-IN')}</dd>
-          </div>
-          <div>
-            <dt>Delivery</dt>
-            <dd className="offer-value" id="hd">{delivery} days</dd>
-          </div>
-        </dl>
-        {demoSeats.map((name, i) => (
-          <div key={name} id={`hs${i}`} className="demo-seat depth-3" data-depth="3" data-speaking={i === speaker}>
-            <span className="demo-portrait" aria-hidden="true">
-              {i === speaker ? ['🙂', '🤔', '😊'][i] : ['😌', '😐', '🙂'][i]}
-            </span>
-            {name}
-          </div>
+    <div ref={root} className="story-track">
+      <div className="table-stage">
+        <div className="hero">
+          {children}
+          <OfferPreview beats={chapters} chapter={chapter} seat={seat}>
+        <figure className="price-plot" aria-hidden="true">
+          <figcaption>Offer history <span>INR · lakh</span></figcaption>
+          <svg viewBox="0 0 480 126" fill="none">
+            <path d="M52 36H428 M52 68H428 M52 84H428" stroke="currentColor" opacity=".18" strokeDasharray="2 5" />
+            <path className="price-line" pathLength="1" d="M52 36 C144 36 148 68 240 68" />
+            <path className="price-line" pathLength="1" d="M240 68 C332 68 336 84 428 84" />
+            {chapters.map(({ price }, i) => (
+              <g className="price-point" key={price} transform={`translate(${52 + i * 188} ${36 + (12 - price) * 40})`}>
+                <circle r="10" fill="currentColor" opacity=".16" />
+                <circle r="4" fill="currentColor" />
+                <text y="-14">₹{price}</text>
+                <text y="27">{i === 1 ? 'Buyer' : 'Vendor'}</text>
+              </g>
+            ))}
+          </svg>
+        </figure>
+      </OfferPreview>
+      <section className="offer-story" aria-labelledby="story-title">
+        <h2 id="story-title"><ArrowDown size={17} aria-hidden="true" /> Inside a negotiation <span>Vendor contract</span></h2>
+        {chapters.map(({ mode, title, copy }, i) => (
+          <article className="story-step" key={mode} aria-current={chapter === i ? 'step' : undefined}>
+            <span>0{i + 1} &nbsp; / &nbsp; {mode}</span>
+            <h3>{title}</h3>
+            <p>{copy}</p>
+          </article>
         ))}
-        <div className="demo-vignette depth-5" data-depth="5" aria-hidden="true" />
+        <article className="limit-reveal">
+          <h3>Their walk-away points</h3>
+          <p>Demo limits for this negotiation</p>
+          <div className="limit-pair">
+            {['Vendor minimum', 'Buyer maximum'].map((role, i) => (
+              <div className="limit-slot" key={role}>
+                <div className="limit-card">
+                  <div className="limit-back" aria-hidden="true">N</div>
+                  <div className="limit-face"><span>{role}</span><strong>{i ? '₹11.5L' : '₹10.5L'}</strong></div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p>At ₹10.8 lakh, the price works for both sides. Would you accept the extra three days?</p>
+        </article>
+      </section>
+        </div>
       </div>
-      <div className="demo-dialogue depth-4" data-depth="4">
-        <m.p
-          key={turn}
-          initial={reduced || !turn ? false : { opacity: 0, y: 3 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: reduced ? 0 : 0.16, ease: 'easeOut' }}
-        >
-          <strong>{demoSeats[speaker]}</strong> {demoLines[line]}
-        </m.p>
-        {!reduced && (
-          <Button
-            variant="ghost"
-            onClick={() => setPaused(value => !value)}
-            aria-label={paused ? 'Resume offer preview' : 'Pause offer preview'}
-          >
-            {paused ? <Play size={16} /> : <Pause size={16} />}
-          </Button>
-        )}
-      </div>
-    </Card>
+    </div>
   );
 }
 
-/* ── Saved Sessions Modal ── */
 function SavedSessionExportStrip({
   onPick,
   onCancel,
