@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import './arena.css';
 import { Scale } from 'lucide-react';
+import { m } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -22,7 +24,7 @@ import {
 } from '@/lib/backendResultPresentation';
 import {
   PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
-  getEmotionFace, getEmotionLabel,
+  getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
 import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
@@ -126,7 +128,7 @@ function OfferForm({
       <div className="of">
         <label>
           Value to you{' '}
-          <b style={{ color: u < human.batnaU ? 'var(--red)' : 'var(--green)' }}>
+          <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
             {Math.round(u * 100)} / 100
           </b>
         </label>
@@ -165,7 +167,6 @@ function Seat({
   })[(idx - rotation + n) % n];
 
   const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const face = getEmotionFace(emo);
   const label = getEmotionLabel(emo);
 
   const dotStyle = {
@@ -182,9 +183,12 @@ function Seat({
     )
     .join(' ');
 
-  const lastEntry = [...state.transcript]
-    .reverse()
-    .find((t) => t.by === agent.id && t.decision);
+  const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone));
+  const expression = lastEntry?.tone === 'warm' ? 'happy'
+    : lastEntry?.tone === 'wary' || lastEntry?.tone === 'pushy' ? 'concerned'
+    : lastEntry?.tone === 'firm' ? 'attentive'
+    : ['excited', 'content', 'eager'].includes(label) ? 'happy'
+    : ['neutral', 'calm'].includes(label) ? 'attentive' : 'concerned';
   const tone = lastEntry?.tone ||
     (agent.human
       ? 'neutral'
@@ -215,23 +219,19 @@ function Seat({
     >
       <div className="bubble"></div>
       <div className="thought hidden"></div>
-      <div className="fig">
-        <div className="ring"></div>
-        <svg viewBox="0 0 92 96" style={{ width: '100%', height: '100%' }}>
-          <defs>
-            <linearGradient id={`fg${agent.id}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor={agent.color} />
-              <stop offset="1" stopColor={agent.color + '88'} />
-            </linearGradient>
-          </defs>
-          <rect x="12" y="34" width="68" height="58" rx="16" fill="#0b1426" stroke="#ffffff18" />
-          <path d="M14 94 C14 66 28 54 46 54 C64 54 78 66 78 94 Z" fill={`url(#fg${agent.id})`} />
-          <path d="M38 56 L46 70 L54 56" fill="#ffffff30" />
-          <circle cx="46" cy="24" r="21" fill={agent.color} opacity="0.95" />
-          <circle cx="46" cy="24" r="21" fill={`url(#fg${agent.id})`} opacity="0.4" />
-        </svg>
-        {/* Emotion emoji face — always visible on the avatar */}
-        <div className="face">{face}</div>
+      {isSpeaking && (
+        <m.span
+          className="speaker-light"
+          aria-hidden="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 0.35 }}
+          transition={{ duration: 0.24 }}
+          style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
+        />
+      )}
+      <div className="portrait" style={{ '--seat-color': agent.color } as React.CSSProperties} aria-hidden="true">
+        <span key={expression} data-expression={expression} data-energy={emo.a > 0.55 ? 'high' : 'low'}
+          style={{ backgroundPositionX: `${idx * 25}%` }} />
       </div>
       <div className="plate">
         <div className="nm">
@@ -242,7 +242,7 @@ function Seat({
           <span className={toneChipClass}>{tone}</span>
           {decisionChip}
         </div>
-        <div className="emo">
+        <div className="emo" title="Mood history. The dot shows mood vertically and energy horizontally.">
           <div className="orb">
             <i style={dotStyle as React.CSSProperties}></i>
           </div>
@@ -284,14 +284,14 @@ function OfferCard({
     <div className="offercard" id="offercard">
       <div className="hd">
         <span>OFFER ON TABLE</span>
-        <span style={{ color: 'var(--text)' }}>
+        <span style={{ color: 'var(--color-text)' }}>
           by {agents.find((a) => a.id === offer.by)?.name || offer.by}
         </span>
       </div>
       {scenario?.issues.map((is: any) => (
         <div key={is.id} className="tr">
           <span>{is.label}</span>
-          <b>
+          <b key={offer.x[is.id]}>
             {offer.x[is.id] == null
               ? 'Not provided by backend'
               : fmtVal(is, offer.x[is.id])}
@@ -334,69 +334,93 @@ function TrustThreads({ state }: { state: SimulationState }) {
     seatXY[agent.id] = pos;
   });
 
-  let html = '';
+  const connections = [];
   for (let i = 0; i < state.agents.length; i++) {
     for (let j = i + 1; j < state.agents.length; j++) {
       const a = state.agents[i].id;
       const b = state.agents[j].id;
-      const t = ((state.trust[a]?.[b] || 0.5) + (state.trust[b]?.[a] || 0.5)) / 2;
+      const t = ((state.trust[a]?.[b] ?? 0.5) + (state.trust[b]?.[a] ?? 0.5)) / 2;
       const p = seatXY[a];
       const q = seatXY[b];
       if (!p || !q) continue;
       const col = t > 0.6 ? '#67d6a3' : t > 0.4 ? '#7aa7ff' : '#f08b91';
-      html += `<line x1="${(p.x / 100) * W}" y1="${(p.y / 100) * H}" x2="${(q.x / 100) * W}" y2="${(q.y / 100) * H}" stroke="${col}" stroke-opacity=".55" stroke-width="${(1 + t * 7).toFixed(1)}" stroke-linecap="round"${t < 0.38 ? ' stroke-dasharray="6 7"' : ''}><title>Trust ${Math.round(t * 100)}</title></line>`;
+      connections.push({ a: state.agents[i], b: state.agents[j], p, q, t, col });
     }
   }
   return (
-    <svg
-      id="threads"
-      viewBox={`0 0 ${W} ${H}`}
-      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <>
+      <svg id="threads" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+        {connections.map(({ a, b, p, q, t, col }) => (
+          <line key={`${a.id}-${b.id}`} x1={p.x * W / 100} y1={p.y * H / 100}
+            x2={q.x * W / 100} y2={q.y * H / 100} stroke={col} strokeOpacity=".55"
+            strokeWidth={1 + t * 7} strokeLinecap="round" strokeDasharray={t < 0.38 ? '6 7' : undefined} />
+        ))}
+      </svg>
+      <details className="trust-list">
+        <summary>Trust between participants</summary>
+        {connections.map(({ a, b, t, col }) => (
+          <div key={`${a.id}-${b.id}`}>{a.name} &amp; {b.name} <b style={{ color: col }}>{Math.round(t * 100)}%</b></div>
+        ))}
+      </details>
+    </>
   );
 }
 
 /* ── Concession chart ── */
-function ConcessionChart({ lines, agents }: { lines: any[]; agents: any[] }) {
-  const w = 270, ht = 150, pad = 22;
-  const xs = (i: number) =>
-    pad + (i / Math.max(1, (lines[0]?.values?.length || 1) - 1)) * (w - pad - 6);
-  const ys = (v: number) => ht - 18 - v * (ht - 30);
-
-  let g = `<rect x="${pad}" y="${ys(1)}" width="${w - pad - 6}" height="${ys(0) - ys(1)}" fill="#ffffff05"/>`;
-  [0, 0.5, 1].forEach(
-    (v) =>
-      (g += `<line x1="${pad}" x2="${w - 6}" y1="${ys(v)}" y2="${ys(v)}" stroke="#ffffff12"/><text x="2" y="${ys(v) + 3}" fill="#9aa9c2" font-size="8">${v * 100}</text>`),
-  );
-  agents.forEach((a) => {
-    const line = lines.find((l) => l.agentId === a.id);
-    if (!line) return;
-    const poly = line.values
-      .map((v: number | null, i: number) =>
-        v == null ? '' : `${i === 0 ? 'M' : 'L'} ${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`,
-      )
-      .filter(Boolean)
-      .join(' ');
-    if (!poly) return;
-    g += `<path d="${poly}" fill="none" stroke="${a.color}" stroke-width="${a.human ? 2.6 : 1.9}" stroke-linejoin="round"/>`;
-    const li = line.values.length - 1;
-    if (li >= 0 && line.values[li] != null) {
-      g += `<circle cx="${xs(li)}" cy="${ys(line.values[li])}" r="3" fill="${a.color}"/>`;
-    }
-    g += `<line x1="${pad}" x2="${w - 6}" y1="${ys(a.batnaU)}" y2="${ys(a.batnaU)}" stroke="${a.color}" stroke-dasharray="4 4" stroke-opacity=".7"/>`;
+function ConcessionChart({ lines, agents }: {
+  lines: { agentId: string; values: (number | null)[] }[];
+  agents: Agent[];
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const count = Math.max(0, ...lines.map(line => line.values.length));
+  const x = (i: number) => 30 + 234 * i / Math.max(1, count - 1);
+  const y = (v: number) => 124 - 112 * v;
+  const series = agents.map(agent => {
+    const values = lines.find(line => line.agentId === agent.id)?.values ?? [];
+    const points = values.flatMap((value, i) => value == null ? [] : [{ value, i }]);
+    return { agent, points, last: points.at(-1) };
   });
+  const practice = agents.some(agent => agent.human);
   return (
-    <svg
-      id="chart"
-      viewBox={`0 0 ${w} ${ht}`}
-      style={{ width: '100%' }}
-      dangerouslySetInnerHTML={{ __html: g }}
-    />
+    <>
+      {series.some(item => item.last) ? (
+        <svg id="chart" viewBox="0 0 272 148" role="img" aria-label="Offer scores from zero to 100 in chronological order">
+          {[0, 25, 50, 75, 100].map(tick => (
+            <g key={tick}>
+              <line x1="30" x2="264" y1={y(tick / 100)} y2={y(tick / 100)} stroke="#ffffff18" />
+              <text x="22" textAnchor="end" y={y(tick / 100) + 4}>{tick}</text>
+            </g>
+          ))}
+          {series.map(({ agent, points, last }) => last && (
+            <g key={agent.id} stroke={agent.color} opacity={selected && selected !== agent.id ? 0.15 : 1}>
+              {(!practice || agent.human) && (
+                <line x1="30" x2="264" y1={y(agent.batnaU)} y2={y(agent.batnaU)} strokeDasharray="4 4" opacity=".65" />
+              )}
+              <polyline points={points.map(({ value, i }) => `${x(i)},${y(value)}`).join(' ')}
+                fill="none" strokeWidth={agent.human || selected === agent.id ? 2.6 : 1.8} strokeLinejoin="round" />
+              <circle cx={x(last.i)} cy={y(last.value)} r="3.5" fill={agent.color} stroke="#10232b" />
+            </g>
+          ))}
+          <text x="30" y="143">Start</text>
+          <text x="264" textAnchor="end" y="143">Latest</text>
+        </svg>
+      ) : <p className="mini">Scores appear with the first offer.</p>}
+      <div id="chartleg" role="group" aria-label="Highlight a participant's score history">
+        {series.map(({ agent, last }) => (
+          <button key={agent.id} type="button" aria-pressed={selected === agent.id}
+            onClick={() => setSelected(selected === agent.id ? null : agent.id)}>
+            <i style={{ background: agent.color }} />
+            {agent.human ? 'You' : agent.name}
+            <b>{last ? Math.round(last.value * 100) : '--'}</b>
+          </button>
+        ))}
+      </div>
+      <p className="chart-key">Dashed lines show {practice ? 'your walk-away score' : 'walk-away scores'}.</p>
+    </>
   );
 }
 
-/* ── ZOPA gauge ── */
 function ZOPAGauge({ value }: { value: number }) {
   const v = Math.max(0, Math.min(1, value));
   const a = Math.PI * (1 - v);
@@ -406,7 +430,7 @@ function ZOPAGauge({ value }: { value: number }) {
   // Avoid degenerate zero-length arc (at v=0 needle is already at left edge M18,82)
   const showArc = v > 0.005;
   return (
-    <svg className="gauge" viewBox="0 0 160 92" width="160" style={{ display: 'block', margin: 'auto' }}>
+    <svg className="gauge" viewBox="0 0 160 92" width="160" role="img" aria-label={`Estimated deal zone overlap: ${Math.round(v * 100)}%`}>
       {/* Full background semicircle: left (18,82) → right (142,82) */}
       <path d="M18 82 A62 62 0 0 1 142 82" stroke="#25324c" strokeWidth="12" fill="none" strokeLinecap="round" />
       {/* Active arc from left edge to current needle position */}
@@ -528,29 +552,19 @@ export function ArenaScreen() {
         entry.kind === 'deadlock'
       ),
   );
-  const interventionCount = publicTranscript.filter(
-    (entry) =>
-      entry.kind === 'mediator' ||
-      entry.kind === 'mediator_analysis' ||
-      entry.kind === 'mediator_recommendation' ||
-      entry.kind === 'deadlock',
-  ).length;
-  const transcriptPanelRef = useRef<HTMLElement | null>(null);
-  const previousInterventionCountRef = useRef(0);
+  const transcriptPanelRef = useRef<HTMLDivElement>(null);
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const latestMessage = publicTranscript.at(-1)?.text;
 
   useEffect(() => {
-    if (interventionCount > previousInterventionCountRef.current) {
-      const panel = transcriptPanelRef.current;
-      panel?.scrollTo({ top: panel.scrollHeight, behavior: 'smooth' });
-    }
-    previousInterventionCountRef.current = interventionCount;
-  }, [interventionCount]);
+    const panel = transcriptPanelRef.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  }, [publicTranscript.length, latestMessage, leftCollapsed]);
 
   const msgInputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState('');
   const [showOfferForm, setShowOfferForm] = useState(false);
   const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
   /* ── Start the simulation loop once initialised (simulation mode only) ──
@@ -869,11 +883,12 @@ export function ArenaScreen() {
         <aside
           className={`card side${leftCollapsed ? ' collapsed' : ''}`}
           id="leftside"
-          ref={transcriptPanelRef}
         >
           <button
             className="colbtn"
             onClick={() => setLeftCollapsed((v) => !v)}
+            aria-expanded={!leftCollapsed}
+            aria-label={leftCollapsed ? "Expand transcript" : "Collapse transcript"}
             title={leftCollapsed ? 'Expand' : 'Collapse'}
           >
             {leftCollapsed ? '⟩' : '⟨'}
@@ -882,9 +897,9 @@ export function ArenaScreen() {
             <>
               <h3>Transcript</h3>
               <p className="mini" style={{ marginBottom: 8 }}>
-                Public voice, offers, decisions
+                Public messages, offers and decisions
               </p>
-              <div className="transcript" id="transcript">
+              <div className="transcript" id="transcript" ref={transcriptPanelRef} role="log" aria-label="Public negotiation transcript" tabIndex={0}>
                 {publicTranscript.length === 0 && (
                   <div className="msg sys">
                     {engineState.status === 'idle'
@@ -909,7 +924,7 @@ export function ArenaScreen() {
         {/* ── Centre: Round table ── */}
         <main className="card stage">
           {/* Table wrap: seats + offer card */}
-          <div className="tablewrap" id="tablewrap">
+          <div className="tablewrap" id="tablewrap" data-count={engineState.agents.length}>
             <div className="floor"></div>
             <TrustThreads state={engineState} />
             <div className="bigtable" id="bigtable"></div>
@@ -1063,6 +1078,8 @@ export function ArenaScreen() {
           <button
             className="colbtn"
             onClick={() => setRightCollapsed((v) => !v)}
+            aria-expanded={!rightCollapsed}
+            aria-label={rightCollapsed ? "Expand metrics" : "Collapse metrics"}
             title={rightCollapsed ? 'Expand' : 'Collapse'}
           >
             {rightCollapsed ? '⟨' : '⟩'}
@@ -1071,19 +1088,11 @@ export function ArenaScreen() {
           {!rightCollapsed && (
             <>
               <h3>Metrics</h3>
-              <p className="mini">Live from the state store</p>
-
+              <p className="mini">Round {Math.min(engineState.round, engineState.maxRounds)} &middot; {engineState.agents.length} participants</p>
               <div className="sect">
                 <h4>Concession lines</h4>
+                <p className="mini">Offer scores out of 100. Select a name to highlight its line.</p>
                 <ConcessionChart lines={concessionLines} agents={engineState.agents} />
-                <div className="legend" id="chartleg">
-                  {engineState.agents.map((agent) => (
-                    <span key={agent.id}>
-                      <i style={{ background: agent.color }}></i>
-                      {agent.human ? 'You' : agent.name}
-                    </span>
-                  ))}
-                </div>
               </div>
 
               <div className="sect">
@@ -1106,6 +1115,7 @@ export function ArenaScreen() {
                           ></span>
                         </div>
                       </div>
+                      <b>{Math.round(target * 100)}%</b>
                     </div>
                   );
                 })}
@@ -1117,7 +1127,7 @@ export function ArenaScreen() {
 
               <div className="sect">
                 <h4>ZOPA overlap</h4>
-                <ZOPAGauge value={zopaOverlap} />
+                {tableOffer ? <ZOPAGauge value={zopaOverlap} /> : <p className="mini">Waiting for an offer</p>}
                 <div className="mini" style={{ textAlign: 'center', marginTop: 4 }}>
                   {prac ? 'estimated, opponents hidden' : 'deal zone overlap'}
                 </div>

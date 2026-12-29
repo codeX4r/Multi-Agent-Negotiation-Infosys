@@ -137,7 +137,7 @@ export function OutcomeScreen() {
       <div id="outcomebody">
         <div className={`banner ${report.deal ? 'ok' : 'bad'} ${exportOpen ? 'dropdown-open' : ''}`}>
           <div>
-            <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
+            <div className="eyebrow" style={{ color: report.deal ? 'var(--color-green)' : 'var(--color-red)' }}>
               Session completed, {scenario.name}
             </div>
             <div className="big">
@@ -249,7 +249,7 @@ export function OutcomeScreen() {
               <p className="mini">
                 Joint: {report.pareto.agreement_joint_utility.toFixed(2)} / {report.pareto.best_feasible_joint_utility.toFixed(2)}
                 {report.pareto.value_left_on_table > 0 && (
-                  <span style={{ color: 'var(--amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
+                  <span style={{ color: 'var(--color-amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
                 )}
               </p>
             </Card>
@@ -329,7 +329,7 @@ export function OutcomeScreen() {
                     return (
                       <tr key={is.id}>
                         <td>{is.label}</td>
-                        <td style={{ color: report.deal ? 'var(--text)' : 'var(--red)', fontWeight: 700 }}>
+                        <td style={{ color: report.deal ? 'var(--color-text)' : 'var(--color-red)', fontWeight: 700 }}>
                           {fmtVal(is, report.terms?.[is.id] ?? 0)}
                         </td>
                         <td>

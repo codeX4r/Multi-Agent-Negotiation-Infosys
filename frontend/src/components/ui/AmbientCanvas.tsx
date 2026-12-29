@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 
 const BACKDROPS: Record<string, { fx: string; accent: string; c1: string; c2: string; table: [string, string] }> = {
@@ -13,7 +14,9 @@ const BACKDROPS: Record<string, { fx: string; accent: string; c1: string; c2: st
 };
 
 export function AmbientCanvas() {
-  const { ambientEnabled, reducedMotion } = useUIStore();
+  const ambientEnabled = useUIStore(state => state.ambientEnabled);
+  const reducedMotion = useUIStore(state => state.reducedMotion);
+  const systemReduced = useReducedMotion();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const partsRef = useRef<any[]>([]);
   const fxRef = useRef('stars');
@@ -50,13 +53,16 @@ export function AmbientCanvas() {
 
   // Animation loop
   useEffect(() => {
-    if (!ambientEnabled || reducedMotion) return;
-
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    if (!ambientEnabled || reducedMotion || systemReduced) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
 
     let animationId: number;
 
@@ -66,11 +72,6 @@ export function AmbientCanvas() {
 
       const W = canvas.width, H = canvas.height;
       ctx.clearRect(0, 0, W, H);
-
-      if (!ambientEnabled || reducedMotion) {
-        animationId = requestAnimationFrame(frame);
-        return;
-      }
 
       const sp = speedRef.current;
       const A = accentRef.current;
@@ -216,7 +217,7 @@ export function AmbientCanvas() {
 
     animationId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(animationId);
-  }, [ambientEnabled, reducedMotion]);
+  }, [ambientEnabled, reducedMotion, systemReduced]);
 
   // Expose methods for external control
   useEffect(() => {
@@ -252,7 +253,7 @@ export function AmbientCanvas() {
         inset: 0,
         zIndex: 0,
         pointerEvents: 'none',
-        opacity: 0.75
+        opacity: 0.28
       }}
     />
   );

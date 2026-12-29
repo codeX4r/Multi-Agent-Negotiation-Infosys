@@ -1,6 +1,7 @@
 'use client';
 
 import { ReactNode, useEffect } from 'react';
+import { ArrowLeft, CircleHelp, Save, Settings2 } from 'lucide-react';
 import { ToastContainer } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
@@ -19,49 +20,27 @@ export function Providers({ children }: { children: ReactNode }) {
 
   return (
     <>
-      {typeof window !== 'undefined' && (
-        <>
-          <style jsx global>{`
-            body.reduced * {
-              animation: none !important;
-              transition: none !important;
-            }
-            body.notips [data-tip]:hover::after {
-              display: none;
-            }
-          `}</style>
-        </>
-      )}
       <AmbientCanvas />
-      <div className="app" style={{
-        position: 'relative',
-        zIndex: 1,
-        maxWidth: '1480px',
-        margin: 'auto',
-        padding: '18px 22px 40px'
-      }}>
+      <div className="app">
         <header className="top">
-          <div className="brand" onClick={() => useUIStore.getState().setScreen('home')}>
-            <div className="logo">N</div>
-            <div>
+          <button type="button" className="brand" onClick={() => useUIStore.getState().setScreen('home')}>
+            <span className="logo">N</span>
+            <span>
               <strong>NEGOTIATION ARENA</strong>
               <small>Multi-agent negotiation simulator</small>
-            </div>
-          </div>
+            </span>
+          </button>
           <div className="stepper" id="stepper"></div>
           <div className="topright">
             <span className="pill live" id="enginepill" data-tip="Local negotiation engine and trained tone model">
               Engine ready
             </span>
-            <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}>←</button>
-            <button className="ibtn" aria-label="Help" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}>?</button>
+            <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}><ArrowLeft size={18} aria-hidden="true" /></button>
+            <button className="ibtn" aria-label="Help" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}><CircleHelp size={18} aria-hidden="true" /></button>
             <button className="ibtn" aria-label="Settings" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
-              </svg>
+              <Settings2 size={18} aria-hidden="true" />
             </button>
-            <button className="ibtn" data-tip="Save and exit" onClick={async () => {
+            <button className="ibtn" aria-label="Save and exit" data-tip="Save and exit" onClick={async () => {
               const ui = useUIStore.getState();
               const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
               const { buildEngineConfig } = useConfigStore.getState();
@@ -102,10 +81,7 @@ export function Providers({ children }: { children: ReactNode }) {
                 ui.showToast('Could not save session');
               }
             }}>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                <path d="M17 21v-8H7v8M7 3v5h8"/>
-              </svg>
+              <Save size={18} aria-hidden="true" />
             </button>
           </div>
         </header>

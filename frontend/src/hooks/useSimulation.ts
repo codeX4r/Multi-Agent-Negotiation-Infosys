@@ -698,10 +698,62 @@ export function useSimulation() {
       ui.setArenaPaused(false);
 
       setBackendPhase('Generating negotiation…');
-      const backendResult = await runBackendScenarioNegotiation(
-        backendScenario,
-        backendConfig
-      );
+      let backendResult: Awaited<ReturnType<typeof runBackendScenarioNegotiation>>;
+      try {
+        backendResult = await runBackendScenarioNegotiation(
+          backendScenario,
+          backendConfig
+        );
+      } catch (error) {
+        if (!(error instanceof BackendUnavailableError)) throw error;
+
+        ui.showToast('FastAPI is unavailable. Continuing with the local simulation.');
+        setBackendPhase('Running local simulation…');
+        session.setBackendAnalytics(null);
+        session.setTokenUsage(null);
+
+        while (true) {
+          const currentState = sim?.getState();
+          if (!currentState || currentState.status !== 'running' || currentState.blocked) break;
+          if (useUIStore.getState().arenaPaused) {
+            await new Promise((resolve) => {
+              const timer = setInterval(() => {
+                if (!useUIStore.getState().arenaPaused) {
+                  clearInterval(timer);
+                  resolve(true);
+                }
+              }, 100);
+            });
+          }
+          if (!useUIStore.getState().arenaPlaying) break;
+          if (!sim) break;
+
+          const stepped = await sim.step();
+          const nextState = sim.getState();
+          if (nextState) {
+            session.setTranscript([...nextState.transcript]);
+            session.setEngineState({ ...nextState });
+            session.setTableOffer(nextState.table);
+            session.setCurrentSpeaker(nextState.transcript.at(-1)?.by ?? null);
+
+            const scenario = getScenario(nextState.scenario);
+            session.setConcessionLines(computeConcessionLines(nextState, scenario));
+            session.setStanceBars(computeStanceBars(nextState, scenario));
+            session.setZopaOverlap(computeZopaOverlap(nextState, scenario));
+            session.setDeadlockRisk(nextState.deadlock.risk);
+            session.setDeadlockStalled(nextState.deadlock.stalled);
+            session.setAgreementLikelihood(computeAgreementLikelihood(nextState, scenario));
+
+            if (nextState.status !== 'running') {
+              session.setBackendAnalytics(computeFrontendAnalytics(nextState, scenario));
+            }
+          }
+          if (!stepped || !nextState || nextState.status !== 'running') break;
+          const speed = useUIStore.getState().simulationSpeed || 1;
+          await new Promise((resolve) => setTimeout(resolve, Math.max(200, 750 / speed)));
+        }
+        return;
+      }
 
       // Play back the transcript progressively
       const update = adaptBackendResult(backendResult, state, engineConfig.agents);
@@ -787,9 +839,11 @@ export function useSimulation() {
         ...update.state,
         transcript: [],
         offers: [],
+        uHist: [],
         accepts: [],
         table: null,
       });
+      sessionStore.setConcessionLines([]);
       sessionStore.setTranscript([]);
       sessionStore.setTableOffer(null);
       sessionStore.setCurrentSpeaker(null);
@@ -797,6 +851,9 @@ export function useSimulation() {
       uiStore.setArenaPlaying(true);
       uiStore.setArenaPaused(false);
 
+      // The backend returns the entire history before playback starts.
+      let visibleOffers = 0;
+      const moodHistory = new Map<string, { hist: number[]; ahist: number[] }>();
       // Play each transcript entry with delay
       for (let i = 0; i < update.transcript.length; i++) {
         const entry = update.transcript[i];
@@ -840,6 +897,7 @@ export function useSimulation() {
 
         // Update table offer if this entry has one
         if (entry.x) {
+          visibleOffers++;
           sessionStore.setTableOffer({
             by: entry.by,
             x: entry.x,
@@ -890,8 +948,13 @@ export function useSimulation() {
             const u = lastSelf?.uSelf ?? 0.45;
             const v = clamp((u - 0.45) / 0.55 * 1.2 - 0.45, -1, 1) * 0.8;
             const a = clamp(0.3 + Math.abs(u - 0.45) * 0.9, 0, 1);
-            const hv = clamp(r2(v), -1, 1);
-            emo[p.id] = { v, a, hist: [hv], ahist: [r2(a)] };
+            const history = moodHistory.get(p.id) ?? { hist: [], ahist: [] };
+            if (entry.by === p.id || !history.hist.length) {
+              history.hist = [...history.hist.slice(-19), r2(v)];
+              history.ahist = [...history.ahist.slice(-19), r2(a)];
+              moodHistory.set(p.id, history);
+            }
+            emo[p.id] = { v, a, ...history };
           });
 
           currentState = {
@@ -902,6 +965,7 @@ export function useSimulation() {
             endReason: '',
             transcript: slice,
             offers: progressiveState.offers,
+            uHist: update.state.uHist.slice(0, visibleOffers),
             turnCount: i + 1,
             table: progressiveState.table,
             accepts: progressiveState.accepts,

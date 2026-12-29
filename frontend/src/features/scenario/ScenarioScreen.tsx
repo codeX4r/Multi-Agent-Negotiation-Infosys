@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Building2, BriefcaseBusiness, Wallet, Sparkles, ArrowLeft, ArrowRight } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Users, SlidersHorizontal } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
@@ -10,12 +10,9 @@ import { Select } from '@/components/ui/Input';
 import { getAllScenarios } from '@/engine/scenarios';
 import { BACKDROPS } from '@/engine/types';
 
-const scenarioIcons = {
-  vendor: Building2,
-  job: BriefcaseBusiness,
-  budget: Wallet,
-  custom: Sparkles,
-};
+import './scenario.css';
+
+import { ScenarioArt } from './ScenarioArt';
 
 const difficultyOrder = ['Easy', 'Medium', 'Hard', 'Custom'];
 
@@ -40,21 +37,21 @@ export function ScenarioScreen() {
   };
 
   const renderScenarioCard = (scenario: any) => {
-    const Icon = scenarioIcons[scenario.id as keyof typeof scenarioIcons] || Building2;
     const backdrop = BACKDROPS[scenario.backdrop];
     const isSelected = draft.scenarioId === scenario.id;
 
     return (
       <Card
         key={scenario.id}
-        className="scard selectable"
+        variant="scenario"
+        selectable
+        aria-pressed={isSelected}
         selected={isSelected}
         onClick={() => { setScenario(scenario.id); }}
       >
         <div className={`thumb fx-${backdrop?.fx || 'stars'}`}>
-          <div className="shine"></div>
-          <span className="em num">{scenario.custom ? 'C' : scenarios.indexOf(scenario) + 1}</span>
-          <span className="pill solid envname">{backdrop?.name || scenario.backdrop}</span>
+          <ScenarioArt id={scenario.id} />
+          <span className="scene-label">{scenario.custom ? 'C' : scenarios.indexOf(scenario) + 1} · {backdrop?.name || scenario.backdrop}</span>
         </div>
         <div className="body">
           <h3>{scenario.name}</h3>
@@ -63,8 +60,8 @@ export function ScenarioScreen() {
             <span className={`pill ${difficultyOrder.indexOf(scenario.diff) === 1 ? 'warn' : difficultyOrder.indexOf(scenario.diff) === 2 ? 'bad' : difficultyOrder.indexOf(scenario.diff) === 0 ? 'live' : 'info'}`}>
               {scenario.diff}
             </span>
-            <span className="pill">{scenario.custom ? '2–5' : scenario.roles.length} seats</span>
-            <span className="pill">{scenario.issues.length} issues</span>
+            <span><Users size={14} aria-hidden="true" />{scenario.custom ? '2–5' : scenario.roles.length} seats</span>
+            <span><SlidersHorizontal size={14} aria-hidden="true" />{scenario.issues.length} issues</span>
           </div>
         </div>
       </Card>
@@ -83,9 +80,9 @@ export function ScenarioScreen() {
           <h1 className="heading">Choose a scenario</h1>
         </div>
         <Select
+          label="Difficulty"
           value={diffFilter}
           onChange={(e) => setDiffFilter(e.target.value as any)}
-          style={{ minWidth: 170 }}
         >
           <option value="All">All</option>
           <option value="Easy">Easy</option>
@@ -106,20 +103,18 @@ export function ScenarioScreen() {
       </div>
 
       {selectedScenario && (
-        <div id="scdetail" className="detail">
+        <section id="scdetail" className="detail card" aria-labelledby="preview-title">
           <div className="row between">
             <div>
               <span className="eyebrow">Template preview</span>
-              <h3 style={{ marginTop: 4 }}>
-                {selectedScenario.name}, {backdrop?.name}
-              </h3>
+              <h2 id="preview-title">{selectedScenario.name} <span>· {backdrop?.name}</span></h2>
             </div>
             <span className="mini">
               Opening move: <b>{selectedScenario.opener ? (selectedScenario.roles.find((r: any) => r.id === selectedScenario.opener) || {}).name : 'Seat 1'}</b>
             </span>
           </div>
 
-          <div className="grid g2" style={{ marginTop: 10 }}>
+          <div className="grid g2">
             <div>
               <div className="lbl" style={{ marginBottom: 6 }}>Participants</div>
               <p className="mini">{selectedScenario.blurb}</p>
@@ -139,7 +134,7 @@ export function ScenarioScreen() {
 
             <div>
               <div className="lbl" style={{ marginBottom: 6 }}>Issues on the table</div>
-              <table className="table">
+              <table className="table" aria-label="Issues on the table">
                 <thead>
                   <tr><th>Issue</th><th>Range</th><th>Step</th></tr>
                 </thead>
@@ -169,7 +164,7 @@ export function ScenarioScreen() {
               Custom: you will define seats (2–5), issues, limits and pick one of 3 backdrops on the next screen.
             </div>
           )}
-        </div>
+        </section>
       )}
 
       <div className="actions">

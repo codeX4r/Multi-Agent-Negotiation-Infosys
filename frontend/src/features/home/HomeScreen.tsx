@@ -1,14 +1,18 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Brain, Bot, Users, Clock } from 'lucide-react';
+import { m, useReducedMotion, useScroll, useTransform } from 'framer-motion';
+import { ArrowRight, Bot, Users, Clock, Pause, Play, History } from 'lucide-react';
+import { gsap } from 'gsap';
+import Image from 'next/image';
+import negotiators from './negotiators.png';
+import './home.css';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
 import { useSessionStore } from '@/stores/session-store';
 import { getScenario } from '@/engine/scenarios';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
-import { SEAT_COLORS } from '@/engine/types';
 import { countSessions, getSessionSummaries, getSavedSession, type SessionSummary, deleteSession, type StoredNegotiationSession } from '@/features/sessions/session-api';
 import {
   downloadSavedSessionExport,
@@ -21,91 +25,21 @@ import {
 } from '@/lib/export';
 
 
-interface SeatDemo {
-  n: string;
-  c: string;
-  x: number;
-  y: number;
-}
-
-const demoSeats: SeatDemo[] = [
-  { n: 'Buyer',   c: SEAT_COLORS[0], x: 50, y: 84 },
-  { n: 'Vendor',  c: SEAT_COLORS[1], x: 18, y: 26 },
-  { n: 'Finance', c: SEAT_COLORS[2], x: 82, y: 26 },
-];
+const demoSeats = ['Buyer', 'Vendor', 'Finance'];
 
 const demoLines = [
-  ['Our price is ₹12,00,000 for 30-day delivery.', '😤'],
-  ['We could do ₹11.2L if delivery is 22 days?',   '🙂'],
-  ['That fits the budget if payment is Net-45.',    '😌'],
-  ['₹10.8L, 25 days, 12-month warranty. Deal?',    '😊'],
+  'Our price is ₹12,00,000 for 30-day delivery.',
+  'We could do ₹11.2L if delivery is 22 days?',
+  'That fits the budget if payment is Net-45.',
+  '₹10.8L, 25 days, 12-month warranty. Deal?',
 ];
 
 const demoPrices    = [1200000, 1120000, 1120000, 1080000];
 const demoDeliveries = [30, 22, 22, 25];
 
 export function HomeScreen() {
-  const { setScreen, reducedMotion } = useUIStore();
-  const heroTableRef = useRef<HTMLDivElement>(null);
+  const setScreen = useUIStore(state => state.setScreen);
   const [savedCount, setSavedCount] = useState<number | null>(null);
-
-  // Hero table animation (matches HTML prototype: 2300ms bubble, 2700ms turn interval)
-  useEffect(() => {
-    const container = heroTableRef.current;
-    if (!container || reducedMotion) return;
-
-    let k = 0;
-    let hideTimer: ReturnType<typeof setTimeout> | null = null;
-    let nextTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = () => {
-      const i = k % 3;
-      const seatEl = container.querySelector(`#hs${i}`);
-      if (!seatEl) return;
-
-      // Remove speaking from all seats
-      container.querySelectorAll('.seat').forEach((s) => s.classList.remove('speaking'));
-      seatEl.classList.add('speaking');
-
-      // Update speech bubble and emoji face
-      const bubble = seatEl.querySelector('.bubble');
-      const face = seatEl.querySelector('.face');
-      if (bubble && face) {
-        bubble.textContent = demoLines[k % 4][0];
-        bubble.classList.add('show');
-        face.textContent = demoLines[k % 4][1];
-      }
-
-      // Update central offer card with bump animation
-      const priceEl = container.querySelector('#hp');
-      const deliveryEl = container.querySelector('#hd');
-      const offerCard = container.querySelector('#herooffer') as HTMLElement | null;
-      if (priceEl && deliveryEl && offerCard) {
-        priceEl.textContent    = '₹' + demoPrices[k % 4].toLocaleString('en-IN');
-        deliveryEl.textContent = demoDeliveries[k % 4] + ' days';
-        offerCard.classList.remove('bump');
-        void offerCard.offsetWidth;
-        offerCard.classList.add('bump');
-      }
-
-      // Hide bubble after 2300ms
-      hideTimer = setTimeout(() => {
-        if (bubble) bubble.classList.remove('show');
-      }, 2300);
-
-      // Schedule next turn after 2700ms
-      k++;
-      nextTimer = setTimeout(tick, 2700);
-    };
-
-    // Initial delay of 800ms before first turn
-    nextTimer = setTimeout(tick, 800);
-
-    return () => {
-      if (hideTimer) clearTimeout(hideTimer);
-      if (nextTimer) clearTimeout(nextTimer);
-    };
-  }, [reducedMotion]);
 
   useEffect(() => {
     const loadCount = async () => {
@@ -143,92 +77,147 @@ export function HomeScreen() {
   return (
     <section id="home" className="screen active">
       <div className="hero">
-        <div>
+        <div className="home-intro depth-4" data-depth="4">
           <div className="eyebrow">
-            <Brain size={14} style={{ marginRight: 8 }} />
             Negotiation training environment
           </div>
-          <h1 className="heading" style={{ fontSize: 40 }}>Enter the arena</h1>
+          <h1 className="heading">Enter the <span>arena</span></h1>
           <p className="sub">
             Set up a table of AI negotiators, each with their own goals, a private walk-away
             point and a personality. Watch them bargain, or take one of the seats yourself.
           </p>
-          <div className="actions" style={{ marginTop: 6 }}>
-            <Button className="primary" onClick={() => setScreen('mode')}>
-              Start new negotiation
+          <div className="actions">
+            <Button variant="primary" onClick={() => setScreen('mode')}>
+              Start new negotiation <ArrowRight size={18} aria-hidden="true" />
             </Button>
-            <Button onClick={quickDemo}>Quick demo</Button>
-            <Button className="ghost" onClick={openSaved}>
-              Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
-            </Button>
+            <Button onClick={quickDemo}><Play size={15} aria-hidden="true" /> Quick demo</Button>
           </div>
-          <div className="spacer"></div>
-          <div className="grid g3">
-            <Card className="feat">
-              <div>
-                <Bot size={26} color="var(--cyan)" />
-                <h3>AI vs AI</h3>
-                <p className="mini">Watch agents trade, bluff and concede.</p>
-              </div>
-            </Card>
-            <Card className="feat">
-              <div>
-                <Users size={26} color="var(--cyan)" />
-                <h3>Human vs AI</h3>
-                <p className="mini">Take a seat; your tone matters.</p>
-              </div>
-            </Card>
-            <Card className="feat">
-              <div>
-                <Clock size={26} color="var(--cyan)" />
-                <h3>Replay Lab</h3>
-                <p className="mini">Scrub, fork and see their mind.</p>
-              </div>
-            </Card>
-          </div>
+          <Button variant="ghost" className="saved-link" onClick={openSaved}>
+            <History size={17} aria-hidden="true" /> Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
+          </Button>
         </div>
-
-        {/* ── Hero table (animated preview — no dummy engine data) ── */}
-        <Card className="card herotable" ref={heroTableRef} id="herotable">
-          <div className="bigtable"></div>
-          <div className="offercard" id="herooffer">
-            <div className="hd"><span>OFFER ON TABLE</span><span>LIVE</span></div>
-            <div className="tr"><span>Price</span><b id="hp">₹12,00,000</b></div>
-            <div className="tr"><span>Delivery</span><b id="hd">30 days</b></div>
+        <OfferPreview />
+      </div>
+      <div className="grid g3 features">
+        <Card className="feat">
+          <Bot aria-hidden="true" />
+          <div>
+            <h2>AI vs AI</h2>
+            <p className="mini">Watch agents trade, bluff and concede.</p>
           </div>
-          {demoSeats.map((d, i) => (
-            <div
-              key={i}
-              className={`seat ${d.y < 40 ? 'top' : ''}`}
-              id={`hs${i}`}
-              style={{ left: `${d.x}%`, top: `${d.y}%` }}
-            >
-              <div className="bubble"></div>
-              <div className="fig">
-                <div className="ring"></div>
-                <svg viewBox="0 0 92 96" style={{ width: '100%', height: '100%' }}>
-                  <defs>
-                    <linearGradient id={`fg${i}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0" stopColor={d.c} />
-                      <stop offset="1" stopColor={d.c + '88'} />
-                    </linearGradient>
-                  </defs>
-                  <rect x="12" y="34" width="68" height="58" rx="16" fill="#0b1426" stroke="#ffffff18" />
-                  <path d="M14 94 C14 66 28 54 46 54 C64 54 78 66 78 94 Z" fill={`url(#fg${i})`} />
-                  <path d="M38 56 L46 70 L54 56" fill="#ffffff30" />
-                  <circle cx="46" cy="24" r="21" fill={d.c} opacity="0.95" />
-                  <circle cx="46" cy="24" r="21" fill={`url(#fg${i})`} opacity="0.4" />
-                </svg>
-                <div className="face">😐</div>
-              </div>
-              <div className="plate">
-                <div className="nm">{d.n}</div>
-              </div>
-            </div>
-          ))}
+        </Card>
+        <Card className="feat">
+          <Users aria-hidden="true" />
+          <div>
+            <h2>Human vs AI</h2>
+            <p className="mini">Take a seat; your tone matters.</p>
+          </div>
+        </Card>
+        <Card className="feat">
+          <Clock aria-hidden="true" />
+          <div>
+            <h2>Replay Lab</h2>
+            <p className="mini">Scrub, fork and see their mind.</p>
+          </div>
         </Card>
       </div>
     </section>
+  );
+}
+
+function OfferPreview() {
+  const reducedMotion = useUIStore(state => state.reducedMotion);
+  const systemReducedMotion = useReducedMotion();
+  const [paused, setPaused] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [turn, setTurn] = useState(0);
+  const reduced = reducedMotion || systemReducedMotion;
+  const line = turn % demoLines.length;
+  const speaker = turn % demoSeats.length;
+  const stage = useRef<HTMLDivElement>(null);
+  const { scrollYProgress } = useScroll({ target: stage, offset: ['start end', 'center center'] });
+  const tilt = useTransform(scrollYProgress, [0, 1], [24, 12]);
+  const price = demoPrices[line];
+  const delivery = demoDeliveries[line];
+
+  useEffect(() => {
+    const element = stage.current;
+    if (!element) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const element = stage.current;
+    if (reduced || paused || !visible || !element) return;
+    const context = gsap.context(() => {
+      gsap.fromTo('.offer-value',
+        { y: 4, opacity: 0.55 },
+        { y: 0, opacity: 1, duration: 0.24, stagger: 0.045, ease: 'power2.out' },
+      );
+    }, element);
+    return () => context.revert();
+  }, [price, delivery, reduced, paused, visible]);
+
+  useEffect(() => {
+    if (reduced || paused || !visible) return;
+    const timer = setInterval(() => setTurn(current => current + 1), 2700);
+    return () => clearInterval(timer);
+  }, [paused, reduced, visible]);
+
+  return (
+    <Card className="herotable">
+      <div className="demo-heading">
+        <span>Offer on table</span>
+        <span className="demo-status" data-live={!reduced && !paused}>{reduced ? 'Preview' : paused ? 'Paused' : 'Live preview'}</span>
+      </div>
+      <div id="herotable" className="demo-stage scene" ref={stage} data-speaker={speaker}>
+        <div className="demo-floor depth-0" data-depth="0" aria-hidden="true" />
+        <div className="demo-light depth-1" data-depth="1" aria-hidden="true" />
+        <m.div className="demo-table-plane depth-2" data-depth="2" aria-hidden="true" style={{ rotateX: reduced || paused || !visible ? 12 : tilt }}>
+          <div className="bigtable" />
+        </m.div>
+        <dl className="demo-offer depth-4" data-depth="4" id="herooffer">
+          <div>
+            <dt>Price</dt>
+            <dd className="offer-value" id="hp">₹{price.toLocaleString('en-IN')}</dd>
+          </div>
+          <div>
+            <dt>Delivery</dt>
+            <dd className="offer-value" id="hd">{delivery} days</dd>
+          </div>
+        </dl>
+        {demoSeats.map((name, i) => (
+          <div key={name} id={`hs${i}`} className="demo-seat depth-3" data-depth="3" data-speaking={i === speaker}>
+            <span className="demo-portrait" aria-hidden="true">
+              <Image src={negotiators} alt="" sizes="264px" loading="eager" />
+            </span>
+            {name}
+          </div>
+        ))}
+        <div className="demo-vignette depth-5" data-depth="5" aria-hidden="true" />
+      </div>
+      <div className="demo-dialogue depth-4" data-depth="4">
+        <m.p
+          key={turn}
+          initial={reduced || !turn ? false : { opacity: 0, y: 3 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: reduced ? 0 : 0.16, ease: 'easeOut' }}
+        >
+          <strong>{demoSeats[speaker]}</strong> {demoLines[line]}
+        </m.p>
+        {!reduced && (
+          <Button
+            variant="ghost"
+            onClick={() => setPaused(value => !value)}
+            aria-label={paused ? 'Resume offer preview' : 'Pause offer preview'}
+          >
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+          </Button>
+        )}
+      </div>
+    </Card>
   );
 }
 

@@ -29,6 +29,7 @@ export const Slider = forwardRef<HTMLInputElement, SliderProps>(
           max={max}
           step={step}
           value={value}
+          aria-valuetext={labels?.[(value - min) / step]}
           style={{ '--p': `${p}%` } as React.CSSProperties}
           onChange={(e) => {
             const newValue = Number(e.target.value);
