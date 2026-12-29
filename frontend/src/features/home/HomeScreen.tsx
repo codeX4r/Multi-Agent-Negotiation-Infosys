@@ -2,8 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { m, useReducedMotion, useScroll, useTransform } from 'framer-motion';
-import { ArrowRight, Bot, Users, Clock, Pause, Play, History } from 'lucide-react';
+import { ArrowDown, ArrowRight, Pause, Play, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
 import { gsap } from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import Lenis from 'lenis';
 import './home.css';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -23,7 +25,8 @@ import {
 } from '@/lib/export';
 
 
-const demoSeats = ['Buyer', 'Vendor', 'Finance'];
+const demoSeats = ['Vendor', 'Buyer', 'Finance'];
+const demoSpeakers = [0, 1, 2, 0];
 
 const demoLines = [
   'Our price is ₹12,00,000 for 30-day delivery.',
@@ -77,12 +80,12 @@ export function HomeScreen() {
       <div className="hero">
         <div className="home-intro depth-4" data-depth="4">
           <div className="eyebrow">
-            Negotiation training environment
+            AI negotiation simulator
           </div>
-          <h1 className="heading">Enter the <span>arena</span></h1>
+          <h1 className="heading">What would you <span>offer?</span></h1>
           <p className="sub">
-            Set up a table of AI negotiators, each with their own goals, a private walk-away
-            point and a personality. Watch them bargain, or take one of the seats yourself.
+            Take a seat across from AI negotiators or watch them bargain.
+            Each has a personality, a goal and a private walk-away point.
           </p>
           <div className="actions">
             <Button variant="primary" onClick={() => setScreen('mode')}>
@@ -96,28 +99,138 @@ export function HomeScreen() {
         </div>
         <OfferPreview />
       </div>
-      <div className="grid g3 features">
-        <Card className="feat">
-          <Bot aria-hidden="true" />
-          <div>
-            <h2>AI vs AI</h2>
-            <p className="mini">Watch agents trade, bluff and concede.</p>
-          </div>
-        </Card>
-        <Card className="feat">
-          <Users aria-hidden="true" />
-          <div>
-            <h2>Human vs AI</h2>
-            <p className="mini">Take a seat; your tone matters.</p>
-          </div>
-        </Card>
-        <Card className="feat">
-          <Clock aria-hidden="true" />
-          <div>
-            <h2>Replay Lab</h2>
-            <p className="mini">Scrub, fork and see their mind.</p>
-          </div>
-        </Card>
+      <OfferStory />
+      <FeatureGuide />
+      <footer className="story-end">
+        <h2>Your turn at the table.</h2>
+        <Button variant="primary" onClick={() => setScreen('mode')}>
+          Start new negotiation <ArrowRight size={18} aria-hidden="true" />
+        </Button>
+      </footer>
+    </section>
+  );
+}
+
+const features = [
+  ['Quick demo, AI vs AI and Human vs AI', 'Jump into a vendor negotiation, watch AI agents bargain or take a seat. Use Mind Reveal in observer mode or get guidance from the Inner Voice coach as you play.'],
+  ['Scenarios and custom tables', 'Negotiate vendor pricing, a job offer or a project budget. Filter by difficulty or design a custom scenario with 2–5 seats, up to five issues, limits and a backdrop.'],
+  ['Roles, priorities and opening offers', 'Assign seats, tune personalities and skill levels, then choose who opens and set the terms. Check the briefing for your goals, constraints and best alternative to a deal.'],
+  ['Events, pressure and mediation', 'Set the climate, event frequency, round limit and deadlock rules. Choose how much autonomy the orchestrator has to manage turns, introduce events, audit moves and mediate.'],
+  ['Live offers and coaching', 'Follow the transcript and changing expressions. Make an offer, counter, accept or walk away. Track concessions, agreement likelihood and deadlock risk as the terms change.'],
+  ['Outcome and deal analysis', 'Compare final terms, individual goals and joint scores. See where acceptable ranges overlap (ZOPA), whether both sides could do better (Pareto efficiency) and how your messages shaped the outcome.'],
+  ['Replay Lab and alternate decisions', 'Scrub through rounds, switch perspectives and trace concessions. Fork a running local snapshot to try another move. Saved sessions and backend replays are read-only.'],
+  ['Saved sessions and exports', 'Open previous negotiations, review transcripts and results, or delete old sessions. Download a PDF report, CSV files or structured JSON data.'],
+  ['Appearance, motion and sound', 'Switch between light and dark themes, reduce motion or turn off expression sounds. Pause the live preview whenever you like.'],
+];
+
+const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings];
+
+function FeatureGuide() {
+  const guide = useRef<HTMLElement>(null);
+  const { scrollYProgress } = useScroll({ target: guide, offset: ['start start', 'end end'] });
+  const position = useTransform(scrollYProgress, [0, 1], [0, features.length - 1]);
+
+  return (
+    <section ref={guide} className="feature-guide" aria-labelledby="guide-title"
+      style={{ '--steps': features.length - 1 } as React.CSSProperties}>
+      <div className="guide-stage">
+        <h2 id="guide-title">Explore the arena</h2>
+        <m.div className="guide-rail" style={{ '--position': position } as import('framer-motion').MotionStyle}>
+        {features.map(([title, description], i) => {
+          const Icon = featureIcons[i];
+          return (
+            <article key={title} className="guide-slot"
+              style={{ '--index': i } as React.CSSProperties}>
+              <div className="guide-card">
+                <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /> 0{i + 1}</div>
+                <h3>{title}</h3>
+                <p>{description}</p>
+              </div>
+            </article>
+          );
+        })}
+        </m.div>
+      </div>
+    </section>
+  );
+}
+
+const chapters = [
+  ['AI vs AI', 'The opening bid', 'The vendor asks for ₹12 lakh with delivery in 30 days. Watch the buyer weigh two priorities. Which matters more, a lower price or an earlier delivery?'],
+  ['Human vs AI', 'Your counteroffer', 'You offer ₹11.2 lakh for delivery in 22 days. Finance agrees on one condition. The vendor must give you 45 days to pay.'],
+  ['Replay Lab', 'The turning point', 'The vendor drops to ₹10.8 lakh and adds a year of warranty, but needs 25 days to deliver. Replay the exchange. Was the saving worth three extra days?'],
+];
+
+function OfferStory() {
+  const root = useRef<HTMLElement>(null);
+  const reduced = useUIStore(state => state.reducedMotion);
+  const systemReduced = useReducedMotion();
+  const overlay = useUIStore(state => Boolean(state.modal || state.drawer));
+
+  useEffect(() => {
+    if (reduced || systemReduced || overlay || !root.current) return;
+    gsap.registerPlugin(ScrollTrigger);
+    const lenis = new Lenis({ lerp: 0.13, allowNestedScroll: true });
+    const tick = (seconds: number) => lenis.raf(seconds * 1000);
+    lenis.on('scroll', ScrollTrigger.update);
+    gsap.ticker.add(tick);
+    const context = gsap.context(() => {
+      const steps = gsap.utils.toArray<HTMLElement>('.story-step');
+      const segments = gsap.utils.toArray<SVGPathElement>('.price-line');
+      steps.forEach((step, i) => {
+        gsap.from(step, {
+          y: 22, opacity: 0.35, ease: 'none',
+          scrollTrigger: { trigger: step, start: 'top 98%', end: 'top 72%', scrub: true },
+        });
+        if (i > 0) {
+          gsap.from(segments[i - 1], {
+            strokeDashoffset: 1, ease: 'none',
+            scrollTrigger: { trigger: step, start: 'top 85%', end: 'center 56%', scrub: true },
+          });
+        }
+      });
+    }, root);
+    return () => {
+      context.revert();
+      gsap.ticker.remove(tick);
+      lenis.destroy();
+    };
+  }, [reduced, systemReduced, overlay]);
+
+  return (
+    <section ref={root} aria-labelledby="story-title">
+      <h2 id="story-title">
+        <ArrowDown size={17} aria-hidden="true" /> Inside a negotiation
+        <span>Vendor contract</span>
+      </h2>
+      <div className="offer-story">
+        <figure className="price-plot" aria-hidden="true">
+          <figcaption>Offer history <span>INR · lakh</span></figcaption>
+          <svg viewBox="0 0 480 285" fill="none">
+            {[64, 100, 136, 172, 208, 244].map(y => (
+              <path key={y} d={`M12 ${y}H468`} stroke="currentColor" opacity=".14" strokeDasharray="2 5" />
+            ))}
+            <path className="price-line" pathLength="1" d="M60 64 C140 64 160 160 240 160" />
+            <path className="price-line" pathLength="1" d="M240 160 C320 160 340 208 420 208" />
+            {[[60, 64, demoPrices[0]], [240, 160, demoPrices[1]], [420, 208, demoPrices[3]]].map(([x, y, price], i) => (
+              <g key={price} transform={`translate(${x} ${y})`}>
+                <circle r="15" fill="currentColor" opacity=".12" />
+                <circle r="5" fill="currentColor" />
+                <text y="-24">₹{price / 100000}</text>
+                <text y="39">{i === 1 ? 'Buyer' : 'Vendor'}</text>
+              </g>
+            ))}
+          </svg>
+        </figure>
+        <div>
+          {chapters.map(([mode, title, copy], i) => (
+            <article className="story-step" key={mode}>
+              <span>0{i + 1} &nbsp; / &nbsp; {mode}</span>
+              <h3>{title}</h3>
+              <p>{copy}</p>
+            </article>
+          ))}
+        </div>
       </div>
     </section>
   );
@@ -131,7 +244,7 @@ function OfferPreview() {
   const [turn, setTurn] = useState(0);
   const reduced = reducedMotion || systemReducedMotion;
   const line = turn % demoLines.length;
-  const speaker = turn % demoSeats.length;
+  const speaker = demoSpeakers[line];
   const stage = useRef<HTMLDivElement>(null);
   const { scrollYProgress } = useScroll({ target: stage, offset: ['start end', 'center center'] });
   const tilt = useTransform(scrollYProgress, [0, 1], [24, 12]);

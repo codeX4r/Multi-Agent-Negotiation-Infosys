@@ -1,4 +1,4 @@
-﻿#home {
+#home {
   max-width: 1240px;
   margin-inline: auto;
 
@@ -176,16 +176,122 @@
   .demo-dialogue p { color: #cadfe1; line-height: 1.5; }
   .demo-dialogue strong { display: block; color: var(--color-accent); font-size: 13px; margin-bottom: 3px; }
   .demo-dialogue button { width: 44px; height: 44px; justify-content: center; padding: 0; flex: none; }
-  .features { padding-top: 28px; border-top: 1px solid var(--color-line); gap: 28px; }
-  .feat { display: flex; align-items: flex-start; gap: 14px; padding: 0; background: none; border: 0; box-shadow: none; }
-  .feat svg { flex: none; color: var(--color-accent); margin-top: 2px; width: 21px; }
-  .feat h2 { font-size: 1.0625rem; font-weight: 650; letter-spacing: -0.02em; margin-bottom: 5px; }
-  .feat .mini { color: var(--color-muted); font-size: 14px; }
+  #story-title, .price-plot figcaption, .story-step span {
+    font: 650 .75rem/1.5 var(--font-display);
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--color-accent);
+  }
+  #story-title, .price-plot figcaption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    span { margin-left: auto; color: var(--color-muted); }
+  }
+  #story-title { padding-block: 24px; }
+  .offer-story {
+    display: grid;
+    grid-template-columns: 1.18fr 1fr;
+    align-items: start;
+    gap: 8%;
+    padding-block: 5vh 10vh;
+  }
+  .price-plot {
+    position: sticky;
+    top: max(24px, 50svh - 210px);
+    margin: 0;
+    padding: clamp(16px, 3vw, 36px);
+    border: 1px solid var(--color-line);
+    border-radius: 24px;
+    background: radial-gradient(ellipse at 50% 60%, color-mix(in srgb, var(--color-accent) 9%, transparent), transparent 75%), var(--color-panel);
+    color: var(--color-accent);
+    svg { display: block; width: 100%; margin-top: 20px; }
+    text { fill: var(--color-text); text-anchor: middle; font-weight: 650; font-size: 34px; }
+    text + text { fill: var(--color-muted); font-size: 19px; font-weight: 500; }
+  }
+  .price-line { stroke: currentColor; stroke-width: 3; stroke-dasharray: 1 1; }
+  .story-step {
+    min-height: 54svh;
+    display: grid;
+    align-content: center;
+    padding-block: 40px;
+    p { max-width: 40ch; color: var(--color-muted); font-size: 1.0625rem; line-height: 1.65; }
+  }
+  .feature-guide {
+    container-type: inline-size;
+  }
+  .guide-stage { padding-block: 32px; }
+  #guide-title { text-align: center; }
+  .guide-card > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .guide-rail {
+    scrollbar-width: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    gap: 16px;
+  }
+  .guide-slot { display: grid; min-width: 0; }
+  .guide-card {
+    padding: clamp(22px, 4cqi, 42px);
+    border-radius: 26px;
+    border: 1px solid var(--color-line);
+    background: linear-gradient(135deg, color-mix(in srgb, var(--color-accent) 9%, transparent), transparent 65%), var(--color-panel);
+    > div { color: var(--color-accent); font-weight: 650; letter-spacing: .08em; }
+    h3 { margin: 40px 0 16px; font-size: clamp(1.4rem, 3cqi, 2rem); letter-spacing: -.035em; line-height: 1.15; text-wrap: balance; }
+    p { color: var(--color-muted); line-height: 1.62; }
+  }
+  .feature-guide h2, .story-step h3, .story-end h2 {
+    font: 650 clamp(2rem, 3.6vw, 3.5rem)/1.08 var(--font-display);
+    letter-spacing: -.045em;
+    margin: 14px 0 20px;
+    text-wrap: balance;
+  }
+  .story-end {
+    text-align: center;
+    padding: clamp(52px, 9vw, 116px) 0;
+    background: radial-gradient(ellipse at top, color-mix(in srgb, var(--color-accent) 10%, transparent), transparent 68%);
+    .btn { min-height: 48px; gap: 10px; margin-top: 10px; }
+  }
 }
 
 @keyframes arena-title-in {
   from { clip-path: inset(0 0 100%); transform: translateY(8px); }
   to { clip-path: inset(0 0 -12%); transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) and (min-height: 40rem) and (min-width: 22rem) {
+  body:not(.reduced) #home .feature-guide {
+    height: calc(100svh + var(--steps) * 52svh);
+    .guide-stage {
+      position: sticky;
+      top: 0;
+      height: 100svh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      align-content: center;
+      overflow: clip;
+      padding: 0;
+    }
+    .guide-rail {
+      --width: min(480px, 90cqi);
+      display: flex;
+      gap: 0;
+      margin-top: 16px;
+      transform: translateX(calc(50cqi - (var(--position, 0) + .5) * var(--width)));
+    }
+    .guide-slot { flex: 0 0 var(--width); padding-inline: 6px; }
+    .guide-card {
+      --offset: clamp(-1, var(--position, 0) - var(--index), 1);
+      --depth: max(var(--offset), -1 * var(--offset));
+      transform: perspective(1000px) translateZ(calc(var(--depth) * -80px))
+        rotateY(calc(var(--offset) * 23deg));
+      border-color: color-mix(in srgb, var(--color-accent) calc(55% - var(--depth) * 55%), var(--color-line));
+      box-shadow: 0 16px 34px color-mix(in srgb, var(--color-accent) 10%, transparent);
+    }
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) and (pointer: fine) {
@@ -200,15 +306,30 @@
   #home .demo-table-plane { transform: rotateX(12deg) !important; }
 }
 
+html:has(#home.active) { scrollbar-width: none; }
+html:has(#home.active)::-webkit-scrollbar,
+#home .guide-rail::-webkit-scrollbar { display: none; }
+
+/* Keep the viewport as the scroll container for the sticky Home sections. */
+body:has(#home.active) { overflow-x: clip; }
+
 @media (max-width: 940px) {
-  #home {
+#home {
     max-width: 700px;
     .hero { grid-template-columns: 1fr; gap: 22px; margin-block: 30px; }
     .heading { max-width: none; font-size: clamp(2.5rem, 7vw, 3.5rem); margin: 8px 0 12px; }
     .sub { max-width: 60ch; font-size: 16px; }
     .actions { margin: 20px 0 4px; }
-    .features { grid-template-columns: 1fr; gap: 20px; }
+    .offer-story { display: block; padding-block: 0 28px; }
+    .price-plot { z-index: 1; top: 12px; padding: 16px; }
+    .price-plot svg { margin: 8px auto 0; max-width: 48svh; }
+    .story-step { min-height: 48svh; }
+    #story-title span { display: none; }
   }
+}
+
+@media (max-height: 580px) {
+  #home .price-plot { position: static; }
 }
 
 @media (max-width: 520px) {
