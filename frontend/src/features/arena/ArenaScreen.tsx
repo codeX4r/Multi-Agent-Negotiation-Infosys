@@ -1259,7 +1259,7 @@ function TranscriptMsg({
         </div>
       )}
       <div className="msghead">
-        <strong style={{ color: isMediator ? '#ffd779' : agent?.color || '#9aa9c2' }}>
+        <strong style={{ color: `color-mix(in srgb, ${isMediator ? '#ffd779' : agent?.color || '#9aa9c2'}, black var(--participant-ink, 0%))` }}>
           {isMediator ? 'Mediator' : agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
         </strong>
         {entry.tone && <span className={`chipx stc ${entry.tone}`}>{entry.tone}</span>}

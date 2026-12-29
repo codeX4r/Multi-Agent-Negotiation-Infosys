@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./theme.css";
 import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
@@ -9,7 +10,14 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" data-scroll-behavior="smooth">
+    <html lang="en" data-scroll-behavior="smooth" suppressHydrationWarning>
+      <head>
+        {/* Apply the saved preference before first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: `try {
+          if (JSON.parse(localStorage.getItem('na.ui'))?.state?.lightMode === true)
+            document.documentElement.dataset.theme = 'light'
+        } catch {}` }} />
+      </head>
       <body>
         <Providers>{children}</Providers>
       </body>

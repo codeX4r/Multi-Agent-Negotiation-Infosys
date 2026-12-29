@@ -1,7 +1,7 @@
 'use client';
 
 import { ReactNode, useEffect } from 'react';
-import { ArrowLeft, CircleHelp, Save, Settings2 } from 'lucide-react';
+import { ArrowLeft, CircleHelp, Moon, Save, Settings2, Sun } from 'lucide-react';
 import { ToastContainer } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
@@ -12,6 +12,10 @@ import { useConfigStore } from '@/stores/config-store';
 import { saveNegotiationSession } from '@/features/sessions/session-api';
 
 export function Providers({ children }: { children: ReactNode }) {
+  const lightMode = useUIStore(state => state.lightMode);
+  useEffect(() => {
+    document.documentElement.dataset.theme = lightMode ? 'light' : 'dark';
+  }, [lightMode]);
   const { ambientEnabled, reducedMotion, tooltipsEnabled, setAmbientEnabled, setReducedMotion, setTooltipsEnabled } = useUIStore();
   useEffect(() => {
     document.body.classList.toggle('reduced', reducedMotion);
@@ -37,6 +41,12 @@ export function Providers({ children }: { children: ReactNode }) {
             </span>
             <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}><ArrowLeft size={18} aria-hidden="true" /></button>
             <button className="ibtn" aria-label="Help" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}><CircleHelp size={18} aria-hidden="true" /></button>
+            <button type="button" role="switch" className="theme-switch" aria-label="Light mode"
+              aria-checked={lightMode} data-tip={lightMode ? 'Switch to dark mode' : 'Switch to light mode'}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+              onClick={() => useUIStore.getState().setLightMode(!lightMode)}>
+              <span aria-hidden="true"><Moon size={15} /><Sun size={16} /></span>
+            </button>
             <button className="ibtn" aria-label="Settings" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
               <Settings2 size={18} aria-hidden="true" />
             </button>

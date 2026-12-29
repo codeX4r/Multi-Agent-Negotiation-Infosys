@@ -420,7 +420,7 @@ function SavedSessionsModal({ onDelete }: { onDelete: () => void }) {
                   border: '1px solid rgba(148, 163, 184, 0.22)',
                   borderRadius: 10,
                   padding: '10px 12px',
-                  background: 'rgba(15, 23, 42, 0.55)',
+                  background: 'var(--saved-entry, rgba(15, 23, 42, 0.55))',
                 }}
               >
                 <div

@@ -335,7 +335,7 @@ export function OutcomeScreen() {
                         <td>
                           {bestAgents.length > 0 ? (
                             bestAgents.map((bestAgent: any, i: number) => (
-                              <span key={bestAgent.id} style={{ color: bestAgent.color }}>
+                              <span key={bestAgent.id} style={{ color: `color-mix(in srgb, ${bestAgent.color}, black var(--participant-ink, 0%))` }}>
                                 {i > 0 ? ' / ' : ''}● {bestAgent.human ? 'You' : bestAgent.name}
                               </span>
                             ))
@@ -358,7 +358,7 @@ export function OutcomeScreen() {
               {report.per.map((p: any) => (
                 <div key={p.id} className="gaugebox">
                   <svg viewBox="0 0 160 112" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
-                  <div style={{ fontWeight: 800, color: p.color }}>{p.human ? 'You' : p.name}</div>
+                  <div style={{ fontWeight: 800, color: `color-mix(in srgb, ${p.color}, black var(--participant-ink, 0%))` }}>{p.human ? 'You' : p.name}</div>
                   <div className="mini">
                     {report.deal
                       ? (p.aboveBatna ? '✓ above walk-away' : 'below walk-away')
@@ -393,7 +393,7 @@ export function OutcomeScreen() {
             {report.per.map((p: any) => (
               <div key={p.id}>
                 <div className="metricline">
-                  <span style={{ color: p.color }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
+                  <span style={{ color: `color-mix(in srgb, ${p.color}, black var(--participant-ink, 0%))` }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
                   <strong>{Math.round(p.moved * 100)} pts moved</strong>
                 </div>
                 <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 100)}%`, background: p.color }}></span></div>

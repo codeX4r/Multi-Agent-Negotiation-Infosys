@@ -30,6 +30,8 @@ interface UIState {
   dismissToast: (id: string) => void;
 
   // Ambient settings (persisted)
+  lightMode: boolean;
+  setLightMode: (enabled: boolean) => void;
   ambientEnabled: boolean;
   setAmbientEnabled: (enabled: boolean) => void;
   soundEnabled: boolean;
@@ -66,6 +68,7 @@ const defaultState = {
   modal: null,
   drawer: null,
   toasts: [],
+  lightMode: false,
   ambientEnabled: true,
   soundEnabled: true,
   reducedMotion: typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
@@ -156,6 +159,7 @@ export const useUIStore = create<UIState>()(
         set({ toasts: get().toasts.filter(t => t.id !== id) });
       },
 
+      setLightMode: (lightMode) => set({ lightMode }),
       setAmbientEnabled: (enabled) => set({ ambientEnabled: enabled }),
       setSoundEnabled: (enabled) => set({ soundEnabled: enabled }),
       setReducedMotion: (enabled) => {
@@ -198,6 +202,7 @@ export const useUIStore = create<UIState>()(
         };
       }),
       partialize: (state) => ({
+        lightMode: state.lightMode,
         ambientEnabled: state.ambientEnabled,
         soundEnabled: state.soundEnabled,
         reducedMotion: state.reducedMotion,

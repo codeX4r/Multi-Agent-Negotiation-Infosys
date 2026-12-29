@@ -418,7 +418,7 @@ function TranscriptMessage({
         border: `1px solid ${isMediator ? 'rgba(130, 95, 238, 0.65)' : selected ? 'rgba(45, 212, 191, 0.65)' : 'rgba(148, 163, 184, 0.22)'}`,
         borderRadius: 10,
         padding: '10px 12px',
-        background: isMediator ? 'rgba(91, 61, 168, 0.18)' : 'rgba(15, 23, 42, 0.42)',
+        background: isMediator ? 'var(--mediator-entry, rgba(91, 61, 168, 0.18))' : 'var(--saved-entry, rgba(15, 23, 42, 0.42))',
       }}
     >
       <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 5 }}>
