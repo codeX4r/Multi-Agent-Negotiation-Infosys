@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import './arena.css';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
@@ -168,7 +169,9 @@ function Seat({
 
   const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
   const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone || t.text.trim()));
-  const responseTone = lastEntry?.tone || (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined);
+  const responseTone = useMemo(() => lastEntry?.tone ||
+    (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined),
+  [lastEntry?.tone, lastEntry?.text]);
   const responseEmotion = responseTone === 'warm' ? { ...emo, v: Math.max(emo.v, 0.36) }
     : responseTone === 'pushy' ? { ...emo, v: -0.6, a: Math.max(emo.a, 0.6) }
     : responseTone === 'wary' ? { ...emo, v: -0.3, a: Math.min(emo.a, 0.5) }
@@ -477,10 +480,24 @@ export function ArenaScreen() {
     arenaPlaying, setArenaPlaying,
     simulationSpeed, setSimulationSpeed,
     showToast,
-  } = useUIStore();
+  } = useUIStore(useShallow(state => ({
+    setScreen: state.setScreen,
+    mindReveal: state.mindReveal, setMindReveal: state.setMindReveal,
+    arenaPaused: state.arenaPaused, setArenaPaused: state.setArenaPaused,
+    arenaPlaying: state.arenaPlaying, setArenaPlaying: state.setArenaPlaying,
+    simulationSpeed: state.simulationSpeed, setSimulationSpeed: state.setSimulationSpeed,
+    showToast: state.showToast,
+  })));
 
   const { engineState, transcript, tableOffer, concessionLines, stanceBars,
-    zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore();
+    zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore(useShallow(state => ({
+      engineState: state.engineState, transcript: state.transcript, tableOffer: state.tableOffer,
+      concessionLines: state.concessionLines, stanceBars: state.stanceBars,
+      zopaOverlap: state.zopaOverlap, deadlockRisk: state.deadlockRisk,
+      agreementLikelihood: state.agreementLikelihood, currentSpeaker: state.currentSpeaker,
+      replayPlaying: state.replayPlaying,
+    })));
+  const configDraft = useConfigStore(state => state.draft);
 
   const { initialize, togglePlay, stepOnce, togglePause, sendMessage,
     acceptOffer, walkAway, suggestConcession,
@@ -544,13 +561,17 @@ export function ArenaScreen() {
   }, []);
 
   /* Derived values */
-  const scenario = engineState ? useConfigStore.getState().getResolvedScenario(engineState.scenario) : null;
+  const scenarioId = engineState?.scenario;
+  const scenario = useMemo(() => scenarioId
+    ? useConfigStore.getState().getResolvedScenario(scenarioId) : null, [scenarioId, configDraft]);
   const isSim = !engineState?.agents.some((a) => a.human);
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
-  const participantIds = new Set(engineState?.agents.map((agent) => agent.id) ?? []);
-  const publicTranscript = transcript.filter(
+  const agents = engineState?.agents;
+  const publicTranscript = useMemo(() => {
+    const participantIds = new Set(agents?.map(agent => agent.id) ?? []);
+    return transcript.filter(
     (entry) =>
       entry.kind !== 'turn_assignment' &&
       (
@@ -561,7 +582,8 @@ export function ArenaScreen() {
         entry.kind === 'mediator_recommendation' ||
         entry.kind === 'deadlock'
       ),
-  );
+    );
+  }, [transcript, agents]);
   const transcriptPanelRef = useRef<HTMLDivElement>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const latestMessage = publicTranscript.at(-1)?.text;
@@ -1209,7 +1231,7 @@ export function ArenaScreen() {
 }
 
 /* ── Transcript message bubble ── */
-function TranscriptMsg({
+const TranscriptMsg = memo(function TranscriptMsg({
   entry,
   agents,
   scenario,
@@ -1325,4 +1347,4 @@ function TranscriptMsg({
       )}
     </div>
   );
-}
+});

@@ -43,8 +43,10 @@ export function getReplayRoundAtTurn(
   turn: number,
   initialRound = 1,
 ): number {
-  const visible = getReplayEntriesAtTurn(entries, turn);
-  return visible.length ? visible[visible.length - 1].round : initialRound;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (entries[index].turn <= turn) return entries[index].round;
+  }
+  return initialRound;
 }
 
 export function getReplayRoundMarkers(entries: TranscriptEntry[]): ReplayRoundMarker[] {
@@ -67,12 +69,15 @@ export function getPerspectiveEntry(
   perspective: string,
   turn: number,
 ): TranscriptEntry | null {
-  const visible = getReplayEntriesAtTurn(entries, turn);
   const isMatch = (entry: TranscriptEntry) =>
     perspective === 'you'
       ? entry.human === true || entry.name === 'You' || entry.by === 'you'
       : entry.by === perspective;
-  return [...visible].reverse().find(isMatch) ?? null;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const entry = entries[index];
+    if (entry.turn <= turn && isMatch(entry)) return entry;
+  }
+  return null;
 }
 
 export function getConcessionChanges(

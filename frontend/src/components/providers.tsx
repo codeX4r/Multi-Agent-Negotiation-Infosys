@@ -1,11 +1,13 @@
 'use client';
 
 import { ReactNode, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeft, CircleHelp, Moon, Save, Settings2, Sun } from 'lucide-react';
 import { ToastContainer } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
 import { AmbientCanvas } from '@/components/ui/AmbientCanvas';
+import { NegotiationSounds } from '@/components/ui/NegotiationSounds';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -16,7 +18,16 @@ export function Providers({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = lightMode ? 'light' : 'dark';
   }, [lightMode]);
-  const { ambientEnabled, reducedMotion, tooltipsEnabled, setAmbientEnabled, setReducedMotion, setTooltipsEnabled } = useUIStore();
+  const { ambientEnabled, soundEnabled, reducedMotion, tooltipsEnabled, setAmbientEnabled, setSoundEnabled, setReducedMotion, setTooltipsEnabled } = useUIStore(useShallow(state => ({
+    ambientEnabled: state.ambientEnabled,
+    soundEnabled: state.soundEnabled,
+    reducedMotion: state.reducedMotion,
+    tooltipsEnabled: state.tooltipsEnabled,
+    setAmbientEnabled: state.setAmbientEnabled,
+    setSoundEnabled: state.setSoundEnabled,
+    setReducedMotion: state.setReducedMotion,
+    setTooltipsEnabled: state.setTooltipsEnabled,
+  })));
   useEffect(() => {
     document.body.classList.toggle('reduced', reducedMotion);
     document.body.classList.toggle('notips', !tooltipsEnabled);
@@ -25,6 +36,7 @@ export function Providers({ children }: { children: ReactNode }) {
   return (
     <>
       <AmbientCanvas />
+      <NegotiationSounds />
       <div className="app">
         <header className="top">
           <button type="button" className="brand" onClick={() => useUIStore.getState().setScreen('home')}>
@@ -105,6 +117,7 @@ export function Providers({ children }: { children: ReactNode }) {
       <Drawer id="settings">
         <div className="grid">
           <label><input type="checkbox" checked={ambientEnabled} onChange={e => setAmbientEnabled(e.target.checked)} /> Ambient animation</label>
+          <label><input type="checkbox" checked={soundEnabled} onChange={e => setSoundEnabled(e.target.checked)} /> Sound effects</label>
           <label><input type="checkbox" checked={reducedMotion} onChange={e => setReducedMotion(e.target.checked)} /> Reduce motion</label>
           <label><input type="checkbox" checked={tooltipsEnabled} onChange={e => setTooltipsEnabled(e.target.checked)} /> Show tooltips</label>
         </div>

@@ -4,7 +4,8 @@ import { useEffect } from 'react';
 import { useUIStore } from '@/stores/ui-store';
 
 export function ToastContainer() {
-  const { toasts, dismissToast } = useUIStore();
+  const toasts = useUIStore(state => state.toasts);
+  const dismissToast = useUIStore(state => state.dismissToast);
 
   useEffect(() => {
     const timers = toasts.map(t =>

@@ -89,7 +89,6 @@ export function useSimulation() {
     }))
   );
 
-  const config = useConfigStore((s) => s.draft);
   const buildEngineConfig = useConfigStore((s) => s.buildEngineConfig);
 
   const session = useSessionStore(
@@ -985,7 +984,7 @@ export function useSimulation() {
         sessionStore.setAgreementLikelihood(computeAgreementLikelihood(currentState, scenario));
 
         // Delay based on simulation speed
-        const speed = uiStore.simulationSpeed;
+        const speed = useUIStore.getState().simulationSpeed;
         const delay = speed > 0 ? 800 / speed : 400;
         await new Promise((resolve) => setTimeout(resolve, delay));
       }

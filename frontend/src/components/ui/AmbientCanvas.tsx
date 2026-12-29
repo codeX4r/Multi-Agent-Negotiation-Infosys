@@ -65,15 +65,22 @@ export function AmbientCanvas() {
     }
 
     let animationId: number;
+    let lastDraw = 0;
 
-    const frame = () => {
+    const frame = (timestamp: number) => {
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      if (!canvas || document.hidden) return;
+      if (timestamp - lastDraw < 1000 / 30) {
+        animationId = requestAnimationFrame(frame);
+        return;
+      }
+      const elapsedFrames = lastDraw ? Math.min(3, (timestamp - lastDraw) / (1000 / 60)) : 1;
+      lastDraw = timestamp;
 
       const W = canvas.width, H = canvas.height;
       ctx.clearRect(0, 0, W, H);
 
-      const sp = speedRef.current;
+      const sp = speedRef.current * elapsedFrames;
       const A = accentRef.current;
       tRef.current += 0.016 * sp;
 
@@ -215,8 +222,17 @@ export function AmbientCanvas() {
       animationId = requestAnimationFrame(frame);
     };
 
-    animationId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(animationId);
+    const onVisibilityChange = () => {
+      cancelAnimationFrame(animationId);
+      lastDraw = 0;
+      if (!document.hidden) animationId = requestAnimationFrame(frame);
+    };
+    onVisibilityChange();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelAnimationFrame(animationId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [ambientEnabled, reducedMotion, systemReduced]);
 
   // Expose methods for external control

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Play, Pause, RotateCcw, ChevronLeft, ChevronRight, GitFork, LockKeyhole, MessagesSquare, UserRound, ChartNoAxesCombined } from 'lucide-react';
 import './replay.css';
 import { useUIStore } from '@/stores/ui-store';
@@ -33,18 +33,22 @@ export function ReplayScreen() {
   const setReplayTurn = session.setReplayTurn;
   const setReplayPlaying = session.setReplayPlaying;
   const { getReplaySnapshots, forkAt } = useSimulation();
-  const savedReplay = session.replaySession ? buildSavedReplay(session.replaySession) : null;
-  const scenario = savedReplay?.scenario ?? (session.engineState
-    ? useConfigStore.getState().getResolvedScenario(session.engineState.scenario)
-    : null);
+  const savedReplay = useMemo(() => session.replaySession ? buildSavedReplay(session.replaySession) : null,
+    [session.replaySession]);
+  const configDraft = useConfigStore(state => state.draft);
+  const scenarioId = session.engineState?.scenario;
+  const scenario = useMemo(() => savedReplay?.scenario ?? (scenarioId
+    ? useConfigStore.getState().getResolvedScenario(scenarioId) : null),
+  [savedReplay, scenarioId, configDraft]);
   const entries = savedReplay?.entries ?? session.transcript;
-  const maxTurn = savedReplay
-    ? Math.max(0, ...entries.map((entry) => entry.turn))
-    : Math.max(session.engineState?.turnCount ?? 0, ...entries.map((entry) => entry.turn));
+  const turnCount = savedReplay ? 0 : session.engineState?.turnCount ?? 0;
+  const maxTurn = useMemo(() => entries.reduce((max, entry) => Math.max(max, entry.turn), turnCount),
+    [entries, turnCount]);
   const turn = clampReplayTurn(session.replayTurn, maxTurn);
-  const visibleEntries = getReplayEntriesAtTurn(entries, turn);
+  const visibleEntries = useMemo(() => getReplayEntriesAtTurn(entries, turn), [entries, turn]);
   const currentRound = getReplayRoundAtTurn(entries, turn);
-  const roundMarkers = getReplayRoundMarkers(entries).sort((a, b) => a.turn - b.turn || a.round - b.round);
+  const roundMarkers = useMemo(() => getReplayRoundMarkers(entries).sort((a, b) => a.turn - b.turn || a.round - b.round),
+    [entries]);
   const transcriptRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const panel = transcriptRef.current;
@@ -72,7 +76,7 @@ export function ReplayScreen() {
   const perspectiveEntry = currentPerspective
     ? getPerspectiveEntry(entries, currentPerspective, turn)
     : null;
-  const concessions = scenario ? getConcessionChanges(entries, scenario, turn) : [];
+  const concessions = useMemo(() => scenario ? getConcessionChanges(entries, scenario, turn) : [], [entries, scenario, turn]);
 
   useEffect(() => {
     if (turn !== session.replayTurn) setReplayTurn(turn);

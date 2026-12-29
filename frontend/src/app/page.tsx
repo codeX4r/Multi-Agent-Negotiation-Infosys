@@ -1,17 +1,20 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import { LazyMotion, MotionConfig, domAnimation, m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 import { HomeScreen } from '@/features/home/HomeScreen';
-import { ModeScreen } from '@/features/mode/ModeScreen';
-import { ScenarioScreen } from '@/features/scenario/ScenarioScreen';
-import { SetupScreen } from '@/features/setup/SetupScreen';
-import { BriefingScreen } from '@/features/briefing/BriefingScreen';
-import { ArenaScreen } from '@/features/arena/ArenaScreen';
-import { OutcomeScreen } from '@/features/outcome/OutcomeScreen';
-import { ReplayScreen } from '@/features/replay/ReplayScreen';
-import { BackendSimulationScreen } from '@/features/arena/BackendSimulationScreen';
+
+const loading = () => <p role="status" className="mini">Loading screen…</p>;
+const ModeScreen = dynamic(() => import('@/features/mode/ModeScreen').then(module => module.ModeScreen), { loading });
+const ScenarioScreen = dynamic(() => import('@/features/scenario/ScenarioScreen').then(module => module.ScenarioScreen), { loading });
+const SetupScreen = dynamic(() => import('@/features/setup/SetupScreen').then(module => module.SetupScreen), { loading });
+const BriefingScreen = dynamic(() => import('@/features/briefing/BriefingScreen').then(module => module.BriefingScreen), { loading });
+const ArenaScreen = dynamic(() => import('@/features/arena/ArenaScreen').then(module => module.ArenaScreen), { loading });
+const OutcomeScreen = dynamic(() => import('@/features/outcome/OutcomeScreen').then(module => module.OutcomeScreen), { loading });
+const ReplayScreen = dynamic(() => import('@/features/replay/ReplayScreen').then(module => module.ReplayScreen), { loading });
+const BackendSimulationScreen = dynamic(() => import('@/features/arena/BackendSimulationScreen').then(module => module.BackendSimulationScreen), { loading });
 
 export default function Page() {
   const currentScreen = useUIStore(state => state.currentScreen);

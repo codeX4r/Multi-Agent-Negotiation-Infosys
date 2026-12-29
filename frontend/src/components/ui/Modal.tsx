@@ -13,7 +13,8 @@ export interface ModalProps {
 }
 
 export function Modal({ children, onClose, closable = true, className = '', level = 'default' }: ModalProps) {
-  const { modal, closeModal } = useUIStore();
+  const modal = useUIStore(state => state.modal);
+  const closeModal = useUIStore(state => state.closeModal);
   const isClosable = modal?.closable ?? closable;
 
   const handleOverlayClick = (e: React.MouseEvent) => {
@@ -61,7 +62,8 @@ export function Modal({ children, onClose, closable = true, className = '', leve
 }
 
 export function useModal() {
-  const { openModal, closeModal } = useUIStore();
+  const openModal = useUIStore(state => state.openModal);
+  const closeModal = useUIStore(state => state.closeModal);
 
   return {
     open: (content: ReactNode, closable?: boolean) => openModal(content, closable),
