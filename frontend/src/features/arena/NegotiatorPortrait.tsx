@@ -71,13 +71,16 @@ export function NegotiatorPortrait({ seat, mood, emotion, speaking, thinking, au
     if (reduced || !statement || !face.current) return;
     const wary = mood === 'anxious' || mood === 'discouraged';
     const emphatic = mood === 'angry' || mood === 'tense' || mood === 'irritated';
+    const movement = 1 + 2 * energy;
     const reaction = face.current.animate([
       { transform: 'none' },
-      { transform: wary ? 'translateY(2px) rotate(-4deg)' : emphatic ? 'translateY(2px) scale(1.03)' : 'translateY(-2px) rotate(2deg)' },
+      { transform: wary ? `translateY(${movement}px) rotate(${-2 * movement}deg)`
+        : emphatic ? `translateY(${movement}px) scale(${1 + .035 * energy})`
+        : `translateY(${-movement}px) rotate(${movement}deg)` },
       { transform: 'none' },
     ], { duration: emphatic ? 410 : 640, easing: 'ease-in-out' });
     return () => reaction.cancel();
-  }, [reduced, statement, mood]);
+  }, [reduced, statement, mood, energy]);
 
   useEffect(() => {
     const path = lips.current;
@@ -115,7 +118,7 @@ export function NegotiatorPortrait({ seat, mood, emotion, speaking, thinking, au
         for (const sample of samples) energy += sample * sample;
         level = Math.min(1, Math.sqrt(energy / samples.length) * 8);
       }
-      opening += (level - opening) * .48;
+      opening += (level * (.78 + .34 * energy) - opening) * .48;
       const width = 9 - opening * 2;
       path?.setAttribute('d', `M${50-width} ${corner}Q50 ${center-opening*4} ${50+width} ${corner}Q50 ${center+opening*13} ${50-width} ${corner}Z`);
       frame = requestAnimationFrame(speak);
@@ -126,7 +129,7 @@ export function NegotiatorPortrait({ seat, mood, emotion, speaking, thinking, au
       stream?.getTracks().forEach(track => track.stop());
       void context?.close().catch(() => undefined);
     };
-  }, [speaking, reduced, audio, mood, valence]);
+  }, [speaking, reduced, audio, mood, valence, energy]);
   return (
     <svg viewBox="0 0 100 100" aria-hidden="true">
       <defs>

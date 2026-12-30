@@ -14,12 +14,13 @@ import {
 interface VoiceListenButtonProps {
   text: string;
   speakerId?: string;
+  rate?: number;
   onSpeakerChange: (audio: HTMLAudioElement | null) => void;
 }
 
 let stopActivePlayback: (() => void) | null = null;
 
-export function VoiceListenButton({ text, speakerId, onSpeakerChange }: VoiceListenButtonProps) {
+export function VoiceListenButton({ text, speakerId, rate = 1, onSpeakerChange }: VoiceListenButtonProps) {
   const [enabled, setEnabled] = useState(false);
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
@@ -108,6 +109,8 @@ export function VoiceListenButton({ text, speakerId, onSpeakerChange }: VoiceLis
     const audio = new Audio();
     audio.preload = 'auto';
     audio.src = targetUrl;
+    audio.preservesPitch = rate === 1;
+    audio.defaultPlaybackRate = audio.playbackRate = rate;
     audioRef.current = audio;
 
     audio.onplaying = () => {
@@ -143,7 +146,7 @@ export function VoiceListenButton({ text, speakerId, onSpeakerChange }: VoiceLis
       setErrorMsg(err instanceof Error ? err.message : 'Could not start playback.');
       setState('error');
     }
-  }, [state, text, speakerId, cleanup, onSpeakerChange]);
+  }, [state, text, speakerId, rate, cleanup, onSpeakerChange]);
 
   if (!enabled || !text.trim()) return null;
 

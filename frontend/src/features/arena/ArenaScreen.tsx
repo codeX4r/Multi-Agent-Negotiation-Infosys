@@ -6,7 +6,7 @@ import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
 import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
 import './arena.css';
 import { NegotiatorPortrait, portraitForSeat } from './NegotiatorPortrait';
-import { trackStatements, type Statement } from './statementEmotion';
+import { expressionFor, speechRate, trackStatements, type Statement } from './statementEmotion';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
@@ -166,7 +166,7 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking, latest,
+  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking, latest, preview,
 }: {
   agent: Agent;
   state: SimulationState;
@@ -176,6 +176,7 @@ function Seat({
   thinking: boolean;
   playback?: Playback;
   latest?: Statement;
+  preview?: Pick<Statement, 'tone' | 'emotion'>;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -187,7 +188,8 @@ function Seat({
   })[(idx - rotation + n) % n];
 
   const lastEntry = playback?.entry ?? latest;
-  const responseEmotion = lastEntry?.emotion;
+  const expression = playback?.entry ?? preview ?? latest;
+  const responseEmotion = expression?.emotion;
   const label = getEmotionLabel(responseEmotion);
   const reducedMotion = useUIStore(state => state.reducedMotion);
   const systemReducedMotion = useReducedMotion();
@@ -200,14 +202,14 @@ function Seat({
       responseEmotion.v > 0.1 ? '#67d6a3' : responseEmotion.v > -0.2 ? '#f4c66a' : '#f08b91',
   };
 
-  const hist = responseEmotion?.hist ?? [];
+  const hist = lastEntry?.emotion?.hist ?? [];
   const points = hist
     .map((v, i) =>
       `${((i / Math.max(1, hist.length - 1)) * 62 + 1).toFixed(1)},${(12 - v * 10).toFixed(1)}`,
     )
     .join(' ');
 
-  const tone = lastEntry?.tone;
+  const tone = expression?.tone;
   const toneChipClass = `chipx stc ${tone}`;
 
   let decisionChip: React.ReactNode = null;
@@ -245,7 +247,8 @@ function Seat({
       <div className="portrait" data-voice={voiceActive} data-thinking={thinking} style={{ '--seat-color': agent.color } as React.CSSProperties}>
         <span className="negotiator-character" role="img" aria-label={`${agent.name} is ${label}`}>
           <NegotiatorPortrait seat={idx} mood={label} speaking={voiceActive} thinking={thinking} audio={playback?.audio}
-            emotion={responseEmotion} reduced={!!reduce} statement={lastEntry && `${lastEntry.turn}:${lastEntry.text}`} />
+            emotion={responseEmotion} reduced={!!reduce}
+            statement={lastEntry && (playback || !preview) ? `${lastEntry.turn}:${lastEntry.text}` : undefined} />
         </span>
         {thinking && (
           <span className="thought-bubble" role="status">
@@ -642,6 +645,12 @@ export function ArenaScreen() {
 
   const msgInputRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
+  const lastHumanEmotion = human && latest.get(human.id)?.emotion;
+  const preview = useMemo(() => {
+    if (!myTurn || !draft.trim()) return;
+    const result = toneModel.classify(draft);
+    return { tone: result.label, emotion: expressionFor(draft, result, lastHumanEmotion ?? undefined) };
+  }, [myTurn, draft, lastHumanEmotion]);
   const [showOfferForm, setShowOfferForm] = useState(false);
   const sendOfferRef = useRef<HTMLButtonElement>(null);
   const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
@@ -788,12 +797,6 @@ export function ArenaScreen() {
   const backendOutcome = engineState.backendOutcome;
   const showBackendResult = Boolean(backendOutcome && engineState.status !== 'running');
   const backendOutcomeTitle = backendOutcome ? getOutcomeTitle(backendOutcome) : null;
-
-  /* ── Tone preview (practice only) ── */
-  let tonePreview: { label: string; p: Record<string, number> } | null = null;
-  if (prac && draft) {
-    tonePreview = toneModel.classify(draft);
-  }
 
   /* ───────────────────── JSX ───────────────────── */
   return (
@@ -1041,6 +1044,7 @@ export function ArenaScreen() {
                   key={agent.id}
                   agent={agent}
                   latest={latest.get(agent.id)}
+                  preview={agent.human ? preview : undefined}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
                   thinking={pendingAgent === agent.id && !agent.human && voiceSpeaker !== agent.id && engineState.status === 'running'}
@@ -1136,21 +1140,21 @@ export function ArenaScreen() {
                     className="toneorb"
                     id="toneorb"
                     style={{
-                      background: tonePreview
-                        ? ({ warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' } as any)[tonePreview.label] || '#556'
+                      background: preview
+                        ? { warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' }[preview.tone]
                         : '#556',
                     }}
                   ></div>
                   <div>
                     <div className="mini" id="tonelbl">
-                      tone {tonePreview ? tonePreview.label : '—'}
+                      {preview ? `${preview.tone} · ${Math.round(preview.emotion.a * 100)}%` : 'tone —'}
                     </div>
-                    <div className="meter">
+                    <div className="meter" title="Estimated emotional intensity">
                       <span
                         id="tonemeter"
                         style={{
-                          width: tonePreview
-                            ? `${Math.min(100, (tonePreview.p.pushy || 0) * 100)}%`
+                          width: preview
+                            ? `${preview.emotion.a * 100}%`
                             : '0%',
                         }}
                       ></span>
@@ -1430,7 +1434,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
           </span>
         )}
         {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
-          <VoiceListenButton text={entry.text} speakerId={voicePreset} onSpeakerChange={handlePlayback} />
+          <VoiceListenButton text={entry.text} speakerId={voicePreset} rate={speechRate(entry)} onSpeakerChange={handlePlayback} />
         )}
       </div>
       <div className="msgbody">
