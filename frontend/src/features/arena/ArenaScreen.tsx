@@ -3,6 +3,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
+import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
 import './arena.css';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
@@ -592,7 +593,7 @@ export function ArenaScreen() {
     if (panel) panel.scrollTop = panel.scrollHeight;
   }, [publicTranscript.length, latestMessage, leftCollapsed]);
 
-  const msgInputRef = useRef<HTMLInputElement>(null);
+  const msgInputRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const [showOfferForm, setShowOfferForm] = useState(false);
   const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
@@ -622,6 +623,17 @@ export function ArenaScreen() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [isSim, togglePlay, stepOnce]);
+
+  useEffect(() => {
+    const el = msgInputRef.current;
+    if (!el) return;
+    const prevScrollTop = el.scrollTop;
+    const wasAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 40), 132);
+    el.style.height = `${nextHeight}px`;
+    el.scrollTop = wasAtBottom ? el.scrollHeight : prevScrollTop;
+  }, [draft]);
 
   /* ── Practice mode: message handlers ── */
   const handleSend = useCallback(async () => {
@@ -1006,26 +1018,56 @@ export function ArenaScreen() {
                 />
               )}
 
-              <div className="line">
-                <input
+              <div className="line" style={{ alignItems: 'flex-end' }}>
+                <textarea
                   ref={msgInputRef}
                   className="msg"
                   id="msginput"
+                  rows={1}
                   placeholder="Write a message to the other parties"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleSend();
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
+                  style={{
+                    flex: 1,
+                    width: '100%',
+                    minWidth: 0,
+                    minHeight: 40,
+                    maxHeight: 132,
+                    resize: 'none',
+                    overflowX: 'hidden',
+                    overflowY: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    lineHeight: 1.45,
+                    fontFamily: 'inherit',
+                    boxSizing: 'border-box',
                   }}
                 />
 
                 <VoiceMicButton
                   scenarioId={scenario.id}
+                  currentText={draft}
                   disabled={!myTurn}
-                  onTranscript={(spoken) => {
-                    setDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
-                    msgInputRef.current?.focus();
+                  onTranscriptChange={(nextText) => {
+                    const el = msgInputRef.current;
+                    const nearBottom = el
+                      ? el.scrollHeight - el.scrollTop - el.clientHeight < 36
+                      : true;
+                    setDraft(nextText);
+                    if (nearBottom) {
+                      requestAnimationFrame(() => {
+                        const target = msgInputRef.current;
+                        if (target) target.scrollTop = target.scrollHeight;
+                      });
+                    }
                   }}
+                  onFinish={() => msgInputRef.current?.focus()}
                   onError={(msg) => showToast(msg)}
                 />
 
@@ -1315,6 +1357,9 @@ const TranscriptMsg = memo(function TranscriptMsg({
               failed: 'mediation failed',
             }[entry.mediationStatus]}
           </span>
+        )}
+        {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
+          <VoiceListenButton text={entry.text} speakerId={isMediator ? 'mediator' : entry.by} />
         )}
       </div>
       <div className="msgbody">

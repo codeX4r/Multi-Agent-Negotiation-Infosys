@@ -2,45 +2,156 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
-import { getVoiceStatus, transcribeAudioClip, type VoiceScenario } from './voice-api';
+import { buildVoiceStreamWsUrl, getVoiceStatus, type VoiceScenario } from './voice-api';
 
 interface VoiceMicButtonProps {
   scenarioId: string;
+  currentText?: string;
   disabled?: boolean;
-  onTranscript: (text: string) => void;
+  onTranscriptChange?: (text: string) => void;
+  onTranscript?: (text: string) => void;
+  onFinish?: () => void;
   onError: (message: string) => void;
 }
-
-const MIME_CANDIDATES = [
-  'audio/webm;codecs=opus',
-  'audio/webm',
-  'audio/mp4;codecs=mp4a.40.2',
-  'audio/mp4',
-  'audio/ogg;codecs=opus',
-];
 
 function normalizeScenario(id: string): VoiceScenario {
   return id === 'job' || id === 'budget' ? id : 'vendor';
 }
 
+function floatTo16BitPCM(input: Float32Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(input.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < input.length; i += 1) {
+    const sample = Math.max(-1, Math.min(1, input[i]));
+    view.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+  }
+  return buffer;
+}
+
+function joinParts(...parts: string[]): string {
+  return parts
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
 export function VoiceMicButton({
   scenarioId,
+  currentText = '',
   disabled = false,
+  onTranscriptChange,
   onTranscript,
+  onFinish,
   onError,
 }: VoiceMicButtonProps) {
   const [enabled, setEnabled] = useState(false);
-  const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
-  const recorderRef = useRef<MediaRecorder | null>(null);
+  const [state, setState] = useState<'idle' | 'connecting' | 'recording' | 'finishing'>('idle');
+
+  // Keep latest callbacks in refs so ArenaScreen re-renders never tear down an active stream.
+  const onTranscriptChangeRef = useRef(onTranscriptChange);
+  const onTranscriptRef = useRef(onTranscript);
+  const onFinishRef = useRef(onFinish);
+  const onErrorRef = useRef(onError);
+
+  useEffect(() => {
+    onTranscriptChangeRef.current = onTranscriptChange;
+    onTranscriptRef.current = onTranscript;
+    onFinishRef.current = onFinish;
+    onErrorRef.current = onError;
+  }, [onTranscriptChange, onTranscript, onFinish, onError]);
+
+  const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const gainRef = useRef<GainNode | null>(null);
+  const finishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const baseTextRef = useRef('');
+  const finalizedRef = useRef('');
+  const interimRef = useRef('');
+  const sessionIdRef = useRef(0);
+  const closingByUserRef = useRef(false);
   const mountedRef = useRef(true);
 
-  const stopTracks = useCallback(() => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
+  const stopAudioCapture = useCallback(() => {
+    if (processorRef.current) {
+      processorRef.current.onaudioprocess = null;
+      try {
+        processorRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      processorRef.current = null;
+    }
+    if (sourceRef.current) {
+      try {
+        sourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      sourceRef.current = null;
+    }
+    if (gainRef.current) {
+      try {
+        gainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      gainRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined);
+      audioCtxRef.current = null;
+    }
   }, []);
 
+  const clearFinishTimer = useCallback(() => {
+    if (finishTimerRef.current !== null) {
+      clearTimeout(finishTimerRef.current);
+      finishTimerRef.current = null;
+    }
+  }, []);
+
+  const emitDraft = useCallback((finalOnly = false) => {
+    const spoken = joinParts(finalizedRef.current, interimRef.current);
+    const combined = joinParts(baseTextRef.current, spoken);
+    if (onTranscriptChangeRef.current) {
+      onTranscriptChangeRef.current(combined);
+    } else if (finalOnly && spoken && onTranscriptRef.current) {
+      onTranscriptRef.current(spoken);
+    }
+  }, []);
+
+  const finalizeSession = useCallback(
+    (focusInput: boolean) => {
+      clearFinishTimer();
+      stopAudioCapture();
+      if (wsRef.current) {
+        const ws = wsRef.current;
+        wsRef.current = null;
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      }
+      if (mountedRef.current) {
+        setState('idle');
+        if (focusInput) onFinishRef.current?.();
+      }
+    },
+    [clearFinishTimer, stopAudioCapture],
+  );
+
+  // Mount/unmount only — never tied to inline parent callback props.
   useEffect(() => {
     mountedRef.current = true;
     void getVoiceStatus().then((status) => {
@@ -48,92 +159,165 @@ export function VoiceMicButton({
     });
     return () => {
       mountedRef.current = false;
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
-      stopTracks();
+      sessionIdRef.current += 1;
+      finalizeSession(false);
     };
-  }, [stopTracks]);
+  }, [finalizeSession]);
 
   const handleClick = useCallback(async () => {
-    if (state === 'transcribing') return;
+    if (state === 'finishing') return;
 
-    if (state === 'recording') {
-      recorderRef.current?.stop();
+    if (state === 'connecting' || state === 'recording') {
+      closingByUserRef.current = true;
+      const ws = wsRef.current;
+      stopAudioCapture();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        setState('finishing');
+        try {
+          ws.send(JSON.stringify({ type: 'CloseStream' }));
+        } catch {
+          // ignore
+        }
+        clearFinishTimer();
+        finishTimerRef.current = setTimeout(() => {
+          emitDraft(true);
+          finalizeSession(true);
+        }, 1200);
+      } else {
+        emitDraft(true);
+        finalizeSession(true);
+      }
       return;
     }
 
-    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      onError('Voice recording is not supported in this browser.');
+    if (
+      typeof window === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof WebSocket === 'undefined'
+    ) {
+      onErrorRef.current('Live voice input is not supported in this browser.');
       return;
     }
+
+    const mySessionId = sessionIdRef.current + 1;
+    sessionIdRef.current = mySessionId;
+    closingByUserRef.current = false;
+    baseTextRef.current = currentText;
+    finalizedRef.current = '';
+    interimRef.current = '';
+    setState('connecting');
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (!mountedRef.current || sessionIdRef.current !== mySessionId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
-      chunksRef.current = [];
 
-      const mimeType = MIME_CANDIDATES.find(
-        (type) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(type),
-      );
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      recorderRef.current = recorder;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume();
+      }
+      audioCtxRef.current = audioCtx;
 
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
+      const wsUrl = buildVoiceStreamWsUrl(normalizeScenario(scenarioId), audioCtx.sampleRate);
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      wsRef.current = ws;
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+      const muteGain = audioCtx.createGain();
+      muteGain.gain.value = 0;
+
+      sourceRef.current = source;
+      processorRef.current = processor;
+      gainRef.current = muteGain;
+
+      processor.onaudioprocess = (event) => {
+        if (ws.readyState !== WebSocket.OPEN || sessionIdRef.current !== mySessionId) return;
+        const channelData = event.inputBuffer.getChannelData(0);
+        if (channelData.length === 0) return;
+        ws.send(floatTo16BitPCM(channelData));
       };
 
-      recorder.onstop = () => {
-        stopTracks();
-        const blobType = recorder.mimeType || mimeType || 'audio/webm';
-        const blob = new Blob(chunksRef.current, { type: blobType });
-        chunksRef.current = [];
-        recorderRef.current = null;
+      ws.onopen = () => {
+        if (!mountedRef.current || sessionIdRef.current !== mySessionId) return;
+        source.connect(processor);
+        processor.connect(muteGain);
+        muteGain.connect(audioCtx.destination);
+        setState('recording');
+      };
 
-        if (!mountedRef.current) return;
-        if (blob.size < 256) {
-          setState('idle');
-          onError('Recording was too short. Try holding a bit longer.');
-          return;
-        }
-
-        setState('transcribing');
-        void transcribeAudioClip(blob, normalizeScenario(scenarioId))
-          .then((text) => {
-            if (!mountedRef.current) return;
-            if (text) {
-              onTranscript(text);
+      ws.onmessage = (event) => {
+        if (!mountedRef.current || sessionIdRef.current !== mySessionId) return;
+        if (typeof event.data !== 'string') return;
+        try {
+          const payload = JSON.parse(event.data) as {
+            type?: string;
+            text?: string;
+            is_final?: boolean;
+            message?: string;
+          };
+          if (payload.type === 'transcript') {
+            const snippet = (payload.text ?? '').trim();
+            if (payload.is_final) {
+              if (snippet) {
+                finalizedRef.current = joinParts(finalizedRef.current, snippet);
+              }
+              interimRef.current = '';
             } else {
-              onError('No speech detected. Try again closer to the mic.');
+              interimRef.current = snippet;
             }
-          })
-          .catch((err: unknown) => {
-            if (!mountedRef.current) return;
-            onError(err instanceof Error ? err.message : 'Voice transcription failed.');
-          })
-          .finally(() => {
-            if (mountedRef.current) setState('idle');
-          });
+            emitDraft(false);
+          } else if (payload.type === 'error') {
+            onErrorRef.current(payload.message || 'Live voice transcription error.');
+          }
+        } catch {
+          // ignore malformed frames
+        }
       };
 
-      recorder.start();
-      setState('recording');
+      ws.onerror = () => {
+        if (!mountedRef.current || sessionIdRef.current !== mySessionId) return;
+        onErrorRef.current('Could not connect to live voice stream.');
+        finalizeSession(false);
+      };
+
+      ws.onclose = (event) => {
+        if (!mountedRef.current || sessionIdRef.current !== mySessionId) return;
+        if (!closingByUserRef.current && event.code !== 1000) {
+          onErrorRef.current('Live voice stream ended unexpectedly.');
+        }
+        emitDraft(true);
+        finalizeSession(true);
+      };
     } catch (err: unknown) {
-      stopTracks();
+      stopAudioCapture();
       const name = err instanceof DOMException ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        onError('Microphone permission denied. Allow mic access in browser settings.');
+        onErrorRef.current('Microphone permission denied. Allow mic access in browser settings.');
       } else {
-        onError('Could not start microphone recording.');
+        onErrorRef.current('Could not start live microphone streaming.');
       }
-      setState('idle');
+      finalizeSession(false);
     }
-  }, [state, scenarioId, onTranscript, onError, stopTracks]);
+  }, [state, currentText, scenarioId, stopAudioCapture, clearFinishTimer, emitDraft, finalizeSession]);
 
   if (!enabled) return null;
 
   const isRecording = state === 'recording';
-  const isBusy = state === 'transcribing';
+  const isBusy = state === 'connecting' || state === 'finishing';
 
   return (
     <button
@@ -143,16 +327,18 @@ export function VoiceMicButton({
       disabled={disabled || isBusy}
       aria-label={
         isRecording
-          ? 'Stop recording and transcribe'
-          : isBusy
-            ? 'Transcribing audio'
-            : 'Start voice input'
+          ? 'Stop live voice input'
+          : state === 'connecting'
+            ? 'Connecting microphone'
+            : state === 'finishing'
+              ? 'Finalizing transcript'
+              : 'Start live voice input'
       }
       aria-pressed={isRecording}
       title={
         isRecording
-          ? 'Click to stop and transcribe'
-          : 'Push to talk (text goes into input box to review before sending)'
+          ? 'Listening live — words appear in the box as you speak. Click to stop.'
+          : 'Speak live into the message box (review before hitting Send)'
       }
       style={
         isRecording
