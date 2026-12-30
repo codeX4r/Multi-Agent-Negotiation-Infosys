@@ -231,6 +231,7 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
       const steps = gsap.utils.toArray<HTMLElement>('.story-step');
       const bubbles = gsap.utils.toArray<HTMLElement>('.table-speech');
       const lines = gsap.utils.toArray<SVGPathElement>('.price-line');
+      const tips = gsap.utils.toArray<SVGPathElement>('.price-tip');
       const points = gsap.utils.toArray<SVGGElement>('.price-point');
       const price = stage.querySelector<HTMLElement>('.bid-price')!;
       const days = stage.querySelector<HTMLElement>('.bid-days')!;
@@ -264,13 +265,18 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
           .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .2 }, start + .12)
           .fromTo('.bid-slip', { yPercent: i === 1 ? 95 : -65, opacity: 0 },
             { yPercent: 0, opacity: 1, duration: .32, immediateRender: false }, start)
-          .from(points[i], { opacity: 0, duration: .14 }, start + .31)
+          .from(points[i], { opacity: 0, duration: .14 }, start + (i ? .49 : .31))
           .to(steps[i], { autoAlpha: 0, y: -12, duration: .2 }, i + 1.04)
           .to(bubbles[i], { autoAlpha: 0, duration: .18 }, i + 1.04);
         if (i) {
-          timeline.from(lines[i - 1], { strokeDashoffset: 1, duration: .4 }, start)
+          const draw = { duration: .56, ease: 'sine.inOut' };
+          timeline.fromTo(lines[i - 1], { attr: { 'stroke-dashoffset': 1 } },
+            { attr: { 'stroke-dashoffset': 0 }, ...draw }, start)
+            .from(tips[i - 1], { opacity: 0, duration: .04 }, start)
+            .fromTo(tips[i - 1], { attr: { 'stroke-dashoffset': 0 } },
+              { attr: { 'stroke-dashoffset': -1 }, ...draw }, start)
             .to(terms, {
-              price: beat.price, days: beat.days, duration: .36,
+              price: beat.price, days: beat.days, ...draw,
               onUpdate: () => {
                 price.textContent = String(Math.round(terms.price * 10) / 10);
                 days.textContent = String(Math.round(terms.days));
@@ -304,14 +310,20 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
               <figcaption>Offer history <span>INR · lakh</span></figcaption>
               <svg viewBox="0 0 480 126" fill="none">
                 <path d="M52 36H428 M52 68H428 M52 84H428" stroke="currentColor" opacity=".18" strokeDasharray="2 5" />
-                <path className="price-line" pathLength="1" d="M52 36 C144 36 148 68 240 68" />
-                <path className="price-line" pathLength="1" d="M240 68 C332 68 336 84 428 84" />
-                {chapters.map(({ price }, i) => (
+                {['M52 36 C144 36 148 68 240 68', 'M240 68 C332 68 336 84 428 84'].map(d => (
+                  <g key={d} stroke="currentColor" strokeLinecap="round">
+                    <path className="price-line" pathLength="1" d={d} strokeWidth="3" strokeDasharray="1 2" />
+                    <path className="price-tip" pathLength="1" d={d} strokeWidth="8" strokeDasharray="0 2" />
+                  </g>
+                ))}
+                {chapters.map(({ price, days }, i) => (
                   <g className="price-point" key={price} transform={`translate(${52 + i * 188} ${36 + (12 - price) * 40})`}>
                     <circle r="10" fill="currentColor" opacity=".16" />
                     <circle r="4" fill="currentColor" />
                     <text y="-14">₹{price}</text>
-                    <text y="27">{i === 1 ? 'Buyer' : 'Vendor'}</text>
+                    <text x={(1 - i) * 10} y="25">
+                      {i === 1 ? 'Buyer' : 'Vendor'} · {days} days
+                    </text>
                   </g>
                 ))}
               </svg>

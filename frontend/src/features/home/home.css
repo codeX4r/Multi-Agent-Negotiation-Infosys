@@ -123,8 +123,9 @@
     justify-self: center;
     color: var(--color-accent);
     svg { display: block; width: 100%; }
-    text { fill: var(--color-text); text-anchor: middle; font-weight: 650; font-size: 23px; }
-    text + text { fill: var(--color-muted); font-size: 17px; font-weight: 500; }
+    figcaption { font-size: .6875rem; letter-spacing: .08em; }
+    text { fill: var(--color-text); text-anchor: middle; font-weight: 600; font-size: 19px; font-variant-numeric: tabular-nums; }
+    text + text { fill: var(--color-muted); font-size: 14px; font-weight: 500; }
   }
   .table-speech {
     position: absolute;
@@ -141,7 +142,6 @@
     strong { display: block; color: var(--color-accent); margin-bottom: 3px; }
     &[data-speaker=Finance] { right: 18%; top: -8%; width: max-content; max-width: 65%; }
   }
-  .price-line { stroke: currentColor; stroke-width: 3; stroke-dasharray: 1 1; }
   .story-step, .limit-reveal {
     padding-block: 20px;
     p { max-width: 40ch; color: var(--color-muted); font-size: 1.0625rem; line-height: 1.6; }

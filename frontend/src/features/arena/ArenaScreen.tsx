@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
 import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
 import './arena.css';
+import { NegotiatorPortrait, portraitForSeat } from './NegotiatorPortrait';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
@@ -26,7 +27,7 @@ import {
 } from '@/lib/backendResultPresentation';
 import {
   PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
-  getEmotionFace, getEmotionLabel,
+  getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
 import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
@@ -164,13 +165,15 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking, voiceActive,
+  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking,
 }: {
   agent: Agent;
   state: SimulationState;
   isHumanTurn: boolean;
   isSpeaking: boolean;
   voiceActive: boolean;
+  thinking: boolean;
+  playback?: Playback;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -182,7 +185,8 @@ function Seat({
   })[(idx - rotation + n) % n];
 
   const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone || t.text.trim()));
+  const lastEntry = playback ?? state.transcript.findLast(t =>
+    t.by === agent.id && t.kind !== 'turn_assignment' && (t.decision || t.tone || t.text.trim()));
   const responseTone = useMemo(() => lastEntry?.tone ||
     (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined),
   [lastEntry?.tone, lastEntry?.text]);
@@ -190,18 +194,18 @@ function Seat({
     : responseTone === 'pushy' ? { ...emo, v: -0.6, a: Math.max(emo.a, 0.6) }
     : responseTone === 'wary' ? { ...emo, v: -0.3, a: Math.min(emo.a, 0.5) }
     : responseTone === 'firm' ? { ...emo, v: -0.1, a: Math.max(emo.a, 0.65) }
+    : playback && responseTone === 'neutral' ? { ...emo, v: 0, a: 0.3 }
     : emo;
   const label = getEmotionLabel(responseEmotion);
-  const face = getEmotionFace(responseEmotion);
   const reducedMotion = useUIStore(state => state.reducedMotion);
   const systemReducedMotion = useReducedMotion();
   const reduce = reducedMotion || systemReducedMotion;
 
   const dotStyle = {
-    left: `${10 + emo.a * 80}%`,
-    top: `${50 - emo.v * 40}%`,
+    left: `${10 + responseEmotion.a * 80}%`,
+    top: `${50 - responseEmotion.v * 40}%`,
     background:
-      emo.v > 0.1 ? '#67d6a3' : emo.v > -0.2 ? '#f4c66a' : '#f08b91',
+      responseEmotion.v > 0.1 ? '#67d6a3' : responseEmotion.v > -0.2 ? '#f4c66a' : '#f08b91',
   };
 
   const hist = emo.hist.slice(-20);
@@ -250,14 +254,17 @@ function Seat({
           style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
         />
       )}
-      <div className="portrait" data-voice={voiceActive} style={{ '--seat-color': agent.color } as React.CSSProperties}>
-        <m.span key={face} className="negotiator-emoji" role="img" aria-label={`${agent.name} is ${label}`}
-          data-energy={responseEmotion.a > 0.55 ? 'high' : 'low'}
-          initial={reduce ? false : { opacity: 0.65, scale: 0.94 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: reduce ? 0 : 0.18, ease: 'easeOut' }}>
-          {face}
-        </m.span>
+      <div className="portrait" data-voice={voiceActive} data-thinking={thinking} style={{ '--seat-color': agent.color } as React.CSSProperties}>
+        <span className="negotiator-character" role="img" aria-label={`${agent.name} is ${label}`}>
+          <NegotiatorPortrait seat={idx} mood={label} speaking={voiceActive} thinking={thinking} audio={playback?.audio}
+            reduced={!!reduce} statement={lastEntry && `${'turn' in lastEntry ? lastEntry.turn : 'play'}:${lastEntry.text}`} />
+        </span>
+        {thinking && (
+          <span className="thought-bubble" role="status">
+            <span className="sr-only">{agent.name} is thinking</span>
+            <i /><i /><i />
+          </span>
+        )}
         {voiceActive && (
           <span className="voice-badge" role="img" aria-label={agent.human ? 'You are speaking' : `${agent.name} is speaking`}>
             <i /><i /><i /><i /><i />
@@ -586,9 +593,40 @@ export function ArenaScreen() {
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
   const [micSpeaking, setMicSpeaking] = useState(false);
-  const [playbackSpeaker, setPlaybackSpeaker] = useState<string | null>(null);
-  const voiceSpeaker = micSpeaking && human ? human.id : playbackSpeaker;
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const voiceSpeaker = micSpeaking && human ? human.id : playback?.by;
+  const pendingAgent = useSessionStore(state => {
+    const id = state.currentSpeaker;
+    return id && state.agentStates.get(id)?.lastDecision === 'thinking' ? id : null;
+  });
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
+  const seatsRef = useRef<HTMLDivElement>(null);
+  const attention = voiceSpeaker ?? pendingAgent ?? (myTurn ? human?.id : currentSpeaker);
+  const seatCount = scenario ? engineState?.agents.length : 0;
+  useEffect(() => {
+    const seats = seatsRef.current;
+    if (!seats) return;
+    // The compact table wraps seats into rows instead of using the desktop ellipse.
+    const portraits = Array.from(seats.querySelectorAll<HTMLElement>('.portrait'));
+    const lookAtSpeaker = () => {
+      const positions = portraits.map(portrait => {
+        const rect = portrait.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      const target = positions[portraits.findIndex(p => p.closest('.seat')?.id === `seat-${attention}`)];
+      portraits.forEach((portrait, i) => {
+        const dx = target ? target.x - positions[i].x : 0;
+        const dy = target ? target.y - positions[i].y : 0;
+        const length = Math.hypot(dx, dy) || 1;
+        portrait.style.setProperty('--gaze-x', `${2.6 * dx / length}px`);
+        portrait.style.setProperty('--gaze-y', `${1.8 * dy / length}px`);
+      });
+    };
+    const observer = new ResizeObserver(lookAtSpeaker);
+    observer.observe(seats.parentElement ?? seats);
+    portraits.forEach(portrait => observer.observe(portrait));
+    return () => observer.disconnect();
+  }, [attention, seatCount]);
   const agents = engineState?.agents;
   const publicTranscript = useMemo(() => {
     const participantIds = new Set(agents?.map(agent => agent.id) ?? []);
@@ -979,7 +1017,7 @@ export function ArenaScreen() {
                     agents={engineState.agents}
                     scenario={scenario}
                     showMindReveal={isSim && mindReveal}
-                    onSpeakerChange={setPlaybackSpeaker}
+                    onSpeakerChange={setPlayback}
                   />
                 ))}
               </div>
@@ -1007,6 +1045,7 @@ export function ArenaScreen() {
 
             <div
               id="seats"
+              ref={seatsRef}
               className={engineState.agents.length >= 4 ? 'many' : ''}
             >
               {engineState.agents.map((agent) => (
@@ -1015,8 +1054,10 @@ export function ArenaScreen() {
                   agent={agent}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
-                  isSpeaking={(voiceSpeaker ?? currentSpeaker) === agent.id}
+                  thinking={pendingAgent === agent.id && !agent.human && voiceSpeaker !== agent.id && engineState.status === 'running'}
+                  isSpeaking={voiceSpeaker ? voiceSpeaker === agent.id : !pendingAgent && currentSpeaker === agent.id}
                   voiceActive={voiceSpeaker === agent.id}
+                  playback={!micSpeaking && playback?.by === agent.id ? playback : undefined}
                 />
               ))}
             </div>
@@ -1311,6 +1352,8 @@ export function ArenaScreen() {
 }
 
 /* ── Transcript message bubble ── */
+type Playback = Pick<TranscriptEntry, 'by' | 'tone' | 'text'> & { audio: HTMLAudioElement };
+
 const TranscriptMsg = memo(function TranscriptMsg({
   onSpeakerChange,
   entry,
@@ -1319,17 +1362,23 @@ const TranscriptMsg = memo(function TranscriptMsg({
   showMindReveal,
 }: {
   entry: TranscriptEntry;
-  onSpeakerChange: (id: string | null) => void;
+  onSpeakerChange: (playback: Playback | null) => void;
   agents: Agent[];
   scenario: Scenario | null;
   showMindReveal: boolean;
 }) {
-  const agent = agents.find((item) => item.id === entry.by);
+  const seat = agents.findIndex(item => item.id === entry.by);
+  const agent = agents[seat];
   const isMe = Boolean(agent?.human);
   const isOrchestrator = entry.by === 'orchestrator';
   const isMediatorAnalysis = entry.kind === 'mediator_analysis';
   const isMediatorRecommendation = entry.kind === 'mediator_recommendation';
   const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
+  const speakerId = isMediator ? 'mediator' : entry.by;
+  const voicePreset = isMediator || seat < 0 ? speakerId : portraitForSeat(seat).voicePreset;
+  const handlePlayback = useCallback((audio: HTMLAudioElement | null) => {
+    onSpeakerChange(audio ? { by: speakerId, text: entry.text, tone: entry.tone, audio } : null);
+  }, [onSpeakerChange, speakerId, entry.text, entry.tone]);
   const isDeadlock = entry.kind === 'deadlock';
   const isDeadlockMonitor = entry.kind === 'system' && Boolean(entry.deadlockStatus);
   const isEvent = entry.kind === 'event';
@@ -1390,7 +1439,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
           </span>
         )}
         {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
-          <VoiceListenButton text={entry.text} speakerId={isMediator ? 'mediator' : entry.by} onSpeakerChange={onSpeakerChange} />
+          <VoiceListenButton text={entry.text} speakerId={voicePreset} onSpeakerChange={handlePlayback} />
         )}
       </div>
       <div className="msgbody">

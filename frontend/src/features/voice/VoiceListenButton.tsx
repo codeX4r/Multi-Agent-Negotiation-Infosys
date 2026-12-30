@@ -14,7 +14,7 @@ import {
 interface VoiceListenButtonProps {
   text: string;
   speakerId?: string;
-  onSpeakerChange: (id: string | null) => void;
+  onSpeakerChange: (audio: HTMLAudioElement | null) => void;
 }
 
 let stopActivePlayback: (() => void) | null = null;
@@ -112,7 +112,7 @@ export function VoiceListenButton({ text, speakerId, onSpeakerChange }: VoiceLis
 
     audio.onplaying = () => {
       if (!mountedRef.current || reqIdRef.current !== myReqId) return;
-      onSpeakerChange(speakerId ?? null);
+      onSpeakerChange(audio);
       setState('playing');
     };
     audio.onwaiting = audio.onpause = () => {

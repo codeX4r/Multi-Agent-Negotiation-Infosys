@@ -86,6 +86,15 @@ function parseOfferKey(value: string | null | undefined): Record<string, number>
   return parsed as Record<string, number>;
 }
 
+function clearPendingTurn() {
+  const session = useSessionStore.getState();
+  const id = session.currentSpeaker;
+  if (id && session.agentStates.get(id)?.lastDecision === 'thinking') {
+    session.updateAgentState(id, { lastDecision: null });
+    session.setCurrentSpeaker(null);
+  }
+}
+
 export function useSimulation() {
   const simRef = useRef<Simulation | null>(activeSim);
   const isLoopingRef = useRef(false);
@@ -209,18 +218,7 @@ export function useSimulation() {
             if (isSimMode) return; // Backend handles thinking display
             session.setCurrentSpeaker(agent.id);
             session.updateAgentState(agent.id, { lastDecision: "thinking" });
-            const seatEl = document.getElementById(`seat-${agent.id}`);
-            const bubble = seatEl?.querySelector('.bubble');
-            if (seatEl && bubble) {
-              seatEl.classList.add('speaking');
-              bubble.className = 'bubble typing show';
-              bubble.innerHTML = '<b></b><b></b><b></b>';
-            }
-            const speed = useUIStore.getState().simulationSpeed;
-            await new Promise((r) => setTimeout(r, 300 / (speed || 1)));
-            if (bubble) {
-              bubble.classList.remove('show', 'typing');
-            }
+            document.getElementById(`seat-${agent.id}`)?.querySelector('.bubble')?.classList.remove('show');
           },
           onTurn: (entry: TranscriptEntry) => {
             if (isSimMode) return; // Backend transcript played by playBackendTranscript
@@ -853,6 +851,7 @@ export function useSimulation() {
                 (agent) => agent.id === entry.assignedPartyId,
               );
               session.setCurrentSpeaker(entry.assignedPartyId);
+              session.updateAgentState(entry.assignedPartyId, { lastDecision: 'thinking' });
               setBackendPhase(`Thinking: ${assigned?.name ?? entry.name}`);
             } else if (entry.kind === 'round') {
               session.setCurrentSpeaker(null);
@@ -864,7 +863,7 @@ export function useSimulation() {
               setBackendPhase(`Last turn: ${entry.name}`);
             }
             updateProgressiveState();
-            if (entry.by !== 'orchestrator') {
+            if (entry.kind !== 'turn_assignment' && entry.by !== 'orchestrator') {
               session.updateAgentState(entry.by, {
                 lastDecision: entry.decision || 'message',
               });
@@ -901,6 +900,7 @@ export function useSimulation() {
 
         ui.showToast('FastAPI is unavailable. Continuing with the local simulation.');
         setBackendPhase('Running local simulation…');
+        clearPendingTurn();
         session.setTranscript([]);
         session.setTableOffer(null);
         session.setCurrentSpeaker(null);
@@ -976,6 +976,7 @@ export function useSimulation() {
       ui.showToast(msg);
       console.error(err);
     } finally {
+      clearPendingTurn();
       if (useConfigStore.getState().draft.mode === 'simulation') {
         document.querySelectorAll('.seat .bubble.show').forEach((bubble) => {
           bubble.classList.remove('show');
@@ -1243,8 +1244,14 @@ export function useSimulation() {
     useUIStore.getState().setArenaPlaying(false);
     useUIStore.getState().setArenaPaused(false);
     if (!sim) return;
-    await sim.step();
-    session.setEngineState(sim.getState());
+    const { currentSpeaker, agentStates } = useSessionStore.getState();
+    if (currentSpeaker && agentStates.get(currentSpeaker)?.lastDecision === 'thinking') return;
+    try {
+      await sim.step();
+      session.setEngineState(sim.getState());
+    } finally {
+      clearPendingTurn();
+    }
   }, [session, ui, runLoop]);
 
   const togglePause = useCallback(() => {
