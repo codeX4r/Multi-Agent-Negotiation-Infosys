@@ -1380,7 +1380,9 @@ const TranscriptMsg = memo(function TranscriptMsg({
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
   const isBreakdown = entry.kind === 'breakdown';
-  const why = agent && showMindReveal ? safeWhy(entry.rationale) : null;
+  const why = agent && showMindReveal
+    ? safeWhy(entry.rationale, entry.decision ?? entry.kind, scenario)
+    : null;
   let className = 'msg';
   if (isMe) className += ' me';
   else if (isMediator) {
@@ -1476,13 +1478,66 @@ const TranscriptMsg = memo(function TranscriptMsg({
   );
 });
 
-function safeWhy(reason?: string): string {
+function safeWhy(
+  reason: string | undefined,
+  action: string,
+  scenario: Scenario | null,
+): string {
   const text = reason?.trim();
   const privateDetail =
-    /[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b/i;
-  if (!text || privateDetail.test(text)) {
-    return 'I am weighing the current proposal against my priorities.';
+    /[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b|\b(?:my|our)\s+(?:private\s+|hidden\s+)?target\b|\b(?:system prompt|chain of thought|(?:private|internal|confidential|hidden)\s+(?:instructions?|objectives?|strategy))\b/i;
+  const firstSentence = text?.split(/(?<=[.!?])\s+/)[0].trim();
+  const actionPatterns: Record<string, RegExp> = {
+    open: /\b(?:open(?:ed|ing)?|start(?:ed|ing)?|propos(?:e|ed|ing|al)|anchor(?:ed|ing)?)\b/i,
+    counter: /\b(?:counter(?:ed|ing|offer)?|revis(?:e|ed|ing)|adjust(?:ed|ing)|conced(?:e|ed|ing)|mov(?:e|ed|ing))\b/i,
+    accept: /\b(?:accept(?:ed|ing)?|agree(?:d|ing)?|approv(?:e|ed|ing)|workable|suitable|works?)\b/i,
+    reject: /\b(?:reject(?:ed|ing)?|declin(?:e|ed|ing)|unacceptable|did not meet|does not meet|failed to meet)\b/i,
+    message: /\b(?:address(?:ed|ing)?|respond(?:ed|ing)?|answer(?:ed|ing)?|clarif(?:y|ied|ying)|discuss(?:ed|ing)?)\b/i,
+    walk: /\b(?:walk(?:ed|ing)? away|leave|left|withdraw(?:ing)?)\b/i,
+    offer: /\b(?:open(?:ed|ing)?|propos(?:e|ed|ing|al))\b/i,
+  };
+  const factorTerms = (scenario?.issues ?? []).flatMap((issue) => [
+    issue.label,
+    issue.id.replace(/_/g, ' '),
+    ...(issue.aliases ?? []),
+  ]);
+  const hasFactor = (value: string) => factorTerms.some((factor) => {
+    const escaped = factor.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escaped && new RegExp(`(^|[^\\w])${escaped}($|[^\\w])`, 'i').test(value);
+  });
+  const pattern = actionPatterns[action];
+  const contradictory =
+    (action === 'accept' && /\b(?:reject|decline|cannot accept|won't accept|not acceptable)\b/i.test(firstSentence ?? '')) ||
+    (action !== 'accept' && /\b(?:i|we)\s+(?:accept|agree|approve)(?:ed|s|d)?\b/i.test(firstSentence ?? ''));
+  if (
+    firstSentence &&
+    firstSentence.length <= 180 &&
+    !privateDetail.test(text ?? '') &&
+    pattern?.test(firstSentence) &&
+    !contradictory &&
+    hasFactor(firstSentence)
+  ) {
+    return firstSentence;
   }
-  const firstSentence = text.split(/(?<=[.!?])\s+/)[0].trim();
-  return firstSentence.length > 160 ? `${firstSentence.slice(0, 157).trimEnd()}...` : firstSentence;
+
+  const factors = (scenario?.issues ?? []).slice(0, 2).map((issue) => issue.label.toLowerCase());
+  const factorText = factors.length > 1
+    ? `${factors[0]} and ${factors[1]}`
+    : factors[0] ?? 'the current terms';
+  if (action === 'open' || action === 'offer') {
+    return `I opened by putting ${factorText} on the table for discussion.`;
+  }
+  if (action === 'counter') {
+    return `I countered to keep ${factorText} under discussion against the current offer.`;
+  }
+  if (action === 'accept') {
+    return `I accepted because the current package works across ${factorText}.`;
+  }
+  if (action === 'walk') {
+    return `I walked away because the available package did not meet my needs on ${factorText}.`;
+  }
+  if (action === 'reject') {
+    return `I rejected because the current package did not meet my needs on ${factorText}.`;
+  }
+  return `I addressed the current point on ${factorText} without changing the offer.`;
 }

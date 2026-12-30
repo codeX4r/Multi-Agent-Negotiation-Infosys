@@ -28,6 +28,9 @@ import { updateEmotions, updateTrust, phrase, emotionLabel } from './agent';
 import { PERSONALITIES, CLIMATES, AUTONOMY, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS } from './types';
 import type { AgentThought } from './types';
 
+const MEDIATION_FAILURE_PUBLIC_MESSAGE =
+  "Mediation is currently unavailable. We couldn't generate a suitable resolution, so the negotiation ended without an agreement.";
+
 function formatStructuredOfferMessage(
   scenario: Scenario,
   offer: Record<string, number>,
@@ -554,9 +557,12 @@ export class NegotiationEngine {
       let mediation: MediationRecord | null;
       try {
         mediation = await this.mediate();
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : 'Unknown mediation service error';
-        this.declareDeadlock(detection, `Mediation failed: ${detail}`);
+      } catch {
+        this.declareDeadlock(
+          detection,
+          'Mediation failed',
+          MEDIATION_FAILURE_PUBLIC_MESSAGE,
+        );
         return;
       }
       if (!mediation) {
@@ -593,9 +599,12 @@ export class NegotiationEngine {
       let mediation: MediationRecord | null;
       try {
         mediation = await this.mediate();
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : 'Unknown mediation service error';
-        this.declareDeadlock(detection, `Mediation failed: ${detail}`);
+      } catch {
+        this.declareDeadlock(
+          detection,
+          'Mediation failed',
+          MEDIATION_FAILURE_PUBLIC_MESSAGE,
+        );
         return;
       }
       if (!mediation) {
@@ -617,10 +626,17 @@ export class NegotiationEngine {
     }
   }
 
-  private declareDeadlock(detection: DeadlockDetection, reason: string): void {
+  private declareDeadlock(
+    detection: DeadlockDetection,
+    reason: string,
+    publicMessage?: string,
+  ): void {
     detection.resolution = 'breakdown';
     this.state!.backendOutcome = 'breakdown';
-    this.end('breakdown', `Breakdown after deadlock detection: ${reason}`);
+    this.end(
+      'breakdown',
+      publicMessage ?? `Breakdown after deadlock detection: ${reason}`,
+    );
   }
 
   private async mediate(): Promise<MediationRecord | null> {

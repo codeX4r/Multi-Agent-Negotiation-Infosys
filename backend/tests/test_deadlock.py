@@ -13,6 +13,7 @@ from app.engine.orchestrator import run_negotiation
 from app.engine.scenarios import build_frontend_config
 from app.main import app
 from app.schemas.llm_negotiation import LLMAgentDecision
+from llm_wording_engine.llm_client import LLMError
 from app.models import (
     IssueTermField,
     NegotiationConfig,
@@ -443,7 +444,26 @@ def test_mediator_rejection_still_collects_every_participant_response():
     assert "rejected by Buyer, Finance, Supplier" in result["outcome_reason"]
 
 
-def test_deadlock_ends_in_breakdown_when_compromise_also_stalls():
+@pytest.mark.parametrize(
+    ("failure", "logged_detail"),
+    [
+        pytest.param(
+            LLMError(
+                'HTTP 503: {"error":{"message":"Spikes in demand are usually temporary."}}'
+            ),
+            "HTTP 503",
+            id="provider-error",
+        ),
+        pytest.param(
+            MediationProposalError("No feasible budget package"),
+            "No feasible budget package",
+            id="invalid-recommendation",
+        ),
+    ],
+)
+def test_deadlock_ends_in_breakdown_without_exposing_failure_detail(
+    caplog, failure, logged_detail
+):
     """A failed mediator recommendation ends the negotiation with an explicit reason."""
     config_data = build_frontend_config("budget", "aggressive", "collaborative", 12).model_dump()
     config_data["deadlock_after_stalled_rounds"] = 2
@@ -462,13 +482,23 @@ def test_deadlock_ends_in_breakdown_when_compromise_also_stalls():
         patch("app.engine.llm_provider.create_provider", return_value=None),
         patch(
             "app.engine.llm_mediator.generate_mediation",
-            side_effect=MediationProposalError("No feasible budget package"),
+            side_effect=failure,
         ),
     ):
         result = run_negotiation("budget", "aggressive", "collaborative", 12, config=config)
 
+    public_message = (
+        "Mediation is currently unavailable. We couldn't generate a suitable resolution, "
+        "so the negotiation ended without an agreement."
+    )
+    transcript = json.dumps(result["transcript"])
     assert result["outcome"] == "breakdown"
-    assert "Mediation failed after deadlock detection" in result["outcome_reason"]
+    assert result["outcome_reason"] == public_message
+    assert result["transcript"][-1]["message"] == public_message
+    assert "HTTP 503" not in transcript
+    assert "Spikes in demand" not in transcript
+    assert logged_detail in caplog.text
+    assert any(entry.get("kind") == "deadlock" for entry in result["transcript"])
     assert result["transcript"][-1]["kind"] == "breakdown"
     assert result["rounds"] < 12
     assert result["analytics"]["deadlock"]["detected"] is True
