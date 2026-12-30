@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from './useReducedMotion';
-import { ArrowDown, ArrowRight, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
+import { ArrowDown, ArrowRight, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, Mic, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
 import type { ScrollTrigger } from 'gsap/ScrollTrigger';
 type Runtime = typeof import('./scrollRuntime');
 import './home.css';
@@ -112,13 +112,14 @@ const features = [
   ['Roles, priorities and opening offers', 'Assign seats, tune personalities and skill levels, then choose who opens and set the terms. Check the briefing for your goals, constraints and best alternative to a deal.'],
   ['Events, pressure and mediation', 'Set the climate, event frequency, round limit and deadlock rules. Choose how much autonomy the orchestrator has to manage turns, introduce events, audit moves and mediate.'],
   ['Live offers and coaching', 'Follow the transcript and changing expressions. Make an offer, counter, accept or walk away. Track concessions, agreement likelihood and deadlock risk as the terms change.'],
+  ['Voice input and playback', 'Speak your reply, then review and edit the text before sending. Use the speaker button to hear the other negotiators’ messages aloud.'],
   ['Outcome and deal analysis', 'Compare final terms, individual goals and joint scores. See where acceptable ranges overlap (ZOPA), whether both sides could do better (Pareto efficiency) and how your messages shaped the outcome.'],
   ['Replay Lab and alternate decisions', 'Scrub through rounds, switch perspectives and trace concessions. Fork a running local snapshot to try another move. Saved sessions and backend replays are read-only.'],
   ['Saved sessions and exports', 'Open previous negotiations, review transcripts and results, or delete old sessions. Download a PDF report, CSV files or structured JSON data.'],
   ['Appearance, motion and sound', 'Switch between light and dark themes, reduce motion or turn off expression sounds. Pause the live preview whenever you like.'],
 ];
 
-const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings];
+const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, Mic, ChartNoAxesCombined, GitFork, FolderOpen, Settings];
 
 function FeatureGuide({ runtime }: { runtime?: Runtime }) {
   const guide = useRef<HTMLElement>(null);
@@ -170,7 +171,7 @@ function FeatureGuide({ runtime }: { runtime?: Runtime }) {
                 window.scrollTo({ top: trigger.start + (trigger.end - trigger.start) * i / last, behavior: 'instant' });
               }}>
                 <div className="guide-card">
-                  <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /> 0{i + 1}</div>
+                  <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /></div>
                   <h3>{title}</h3>
                   <p>{description}</p>
                 </div>

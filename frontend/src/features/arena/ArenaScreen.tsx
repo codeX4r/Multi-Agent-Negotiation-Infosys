@@ -65,8 +65,10 @@ function changeOfferValue(
 /* ─────────────────────────── sub-components ─────────────────────────── */
 
 function OfferForm({
-  values, onChange, onClose, onSend, scenario, human,
+  values, onChange, onClose, onSend, scenario, human, sendRef, myTurn,
 }: {
+  sendRef: React.Ref<HTMLButtonElement>;
+  myTurn: boolean;
   values: Record<string, number>;
   onChange: (v: Record<string, number>) => void;
   onClose: () => void;
@@ -93,8 +95,9 @@ function OfferForm({
 
   return (
     <div className="offerform">
-      <div className="mini" role="note">
-        Structured offer: sending these values updates the offer on the table.
+      <div className="offer-heading" role="note">
+        <strong>Structured offer</strong>
+        <span>Sending replaces the current terms and includes your message.</span>
       </div>
       {scenario?.issues.map((is: any) =>
         is.derived ? (
@@ -106,10 +109,12 @@ function OfferForm({
           </div>
         ) : (
           <div key={is.id} className="of">
-            <label>
+            <label htmlFor={`offer-${is.id}`}>
               {is.label} <b>{fmtVal(is, values[is.id])}</b>
             </label>
             <input
+              id={`offer-${is.id}`}
+              aria-describedby={`offer-help-${is.id}`}
               type="range"
               min={is.min}
               max={is.max}
@@ -119,26 +124,33 @@ function OfferForm({
                 changeOfferValue(scenario, values, is.id, Number(e.target.value)),
               )}
             />
-            <div className="u">
+            <div className="u" id={`offer-help-${is.id}`}>
               {human.prefs[is.id] && (human.w[is.id] || 0) > 0.001
-                ? `your best: ${fmtVal(is, human.prefs[is.id].ideal)}, weight ${Math.round(human.w[is.id] * 100)}%`
-                : 'not a priority for you'}
+                ? `Ideal ${fmtVal(is, human.prefs[is.id].ideal)} · Weight ${Math.round(human.w[is.id] * 100)}%`
+                : 'Not a priority for you'}
             </div>
           </div>
         ),
       )}
-      <div className="of">
-        <label>
-          Value to you{' '}
-          <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
-            {Math.round(u * 100)} / 100
-          </b>
-        </label>
-        <div className="bar">
-          <span style={{ width: `${u * 100}%` }}></span>
+      <div className="offer-footer">
+        <div className="of offer-score">
+          <label>
+            Value to you{' '}
+            <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
+              {Math.round(u * 100)} / 100
+            </b>
+          </label>
+          <div className="bar">
+            <span style={{ width: `${u * 100}%` }}></span>
+          </div>
+          {(!isValid || u < human.batnaU) && (
+            <span className="offer-warning">
+              {!isValid ? 'Check the offer terms.' : `Below your minimum of ${Math.ceil(human.batnaU * 100)} / 100`}
+            </span>
+          )}
         </div>
-        <div className="row" style={{ marginTop: 6, gap: 6 }}>
-          <Button className="btn sm primary" onClick={onSend} disabled={!isValid || u < human.batnaU}>
+        <div className="offer-buttons">
+          <Button ref={sendRef} className="btn sm primary" onClick={onSend} disabled={!myTurn || !isValid || u < human.batnaU}>
             Send offer
           </Button>
           <Button className="btn sm ghost" onClick={onClose}>
@@ -152,12 +164,13 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking,
+  agent, state, isHumanTurn, isSpeaking, voiceActive,
 }: {
   agent: Agent;
   state: SimulationState;
   isHumanTurn: boolean;
   isSpeaking: boolean;
+  voiceActive: boolean;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -231,13 +244,13 @@ function Seat({
         <m.span
           className="speaker-light"
           aria-hidden="true"
-          initial={{ opacity: 0 }}
+          initial={reduce ? false : { opacity: 0 }}
           animate={{ opacity: 0.35 }}
           transition={{ duration: 0.24 }}
           style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
         />
       )}
-      <div className="portrait" style={{ '--seat-color': agent.color } as React.CSSProperties}>
+      <div className="portrait" data-voice={voiceActive} style={{ '--seat-color': agent.color } as React.CSSProperties}>
         <m.span key={face} className="negotiator-emoji" role="img" aria-label={`${agent.name} is ${label}`}
           data-energy={responseEmotion.a > 0.55 ? 'high' : 'low'}
           initial={reduce ? false : { opacity: 0.65, scale: 0.94 }}
@@ -245,6 +258,11 @@ function Seat({
           transition={{ duration: reduce ? 0 : 0.18, ease: 'easeOut' }}>
           {face}
         </m.span>
+        {voiceActive && (
+          <span className="voice-badge" role="img" aria-label={agent.human ? 'You are speaking' : `${agent.name} is speaking`}>
+            <i /><i /><i /><i /><i />
+          </span>
+        )}
       </div>
       <div className="plate">
         <div className="nm">
@@ -567,6 +585,9 @@ export function ArenaScreen() {
   const isSim = !engineState?.agents.some((a) => a.human);
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
+  const [micSpeaking, setMicSpeaking] = useState(false);
+  const [playbackSpeaker, setPlaybackSpeaker] = useState<string | null>(null);
+  const voiceSpeaker = micSpeaking && human ? human.id : playbackSpeaker;
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
   const agents = engineState?.agents;
   const publicTranscript = useMemo(() => {
@@ -596,6 +617,7 @@ export function ArenaScreen() {
   const msgInputRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
   const [showOfferForm, setShowOfferForm] = useState(false);
+  const sendOfferRef = useRef<HTMLButtonElement>(null);
   const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
@@ -957,6 +979,7 @@ export function ArenaScreen() {
                     agents={engineState.agents}
                     scenario={scenario}
                     showMindReveal={isSim && mindReveal}
+                    onSpeakerChange={setPlaybackSpeaker}
                   />
                 ))}
               </div>
@@ -971,6 +994,7 @@ export function ArenaScreen() {
             <div className="floor"></div>
             <TrustThreads state={engineState} />
             <div className="bigtable" id="bigtable"></div>
+            {voiceSpeaker === 'mediator' && <span className="mediator-speaking" role="status">Mediator speaking</span>}
 
             {tableOffer && (
               <OfferCard
@@ -991,7 +1015,8 @@ export function ArenaScreen() {
                   agent={agent}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
-                  isSpeaking={currentSpeaker === agent.id}
+                  isSpeaking={(voiceSpeaker ?? currentSpeaker) === agent.id}
+                  voiceActive={voiceSpeaker === agent.id}
                 />
               ))}
             </div>
@@ -1000,12 +1025,15 @@ export function ArenaScreen() {
           {/* Composer — shown in Practice mode */}
           {prac && (
             <div id="composer" className="composer">
-              <div className="mini" id="offer-state-note" role="note">
-                Messages are for discussion only and do not change the offer on the table.
-                Use <strong>Make offer</strong> or <strong>Counter</strong> to submit updated terms.
-              </div>
+              {!showOfferForm && (
+                <div className="mini" id="offer-state-note" role="note">
+                  Messages don’t change terms. Use <strong>Make offer</strong> or <strong>Counter</strong> to update them.
+                </div>
+              )}
               {showOfferForm && human && (
                 <OfferForm
+                  sendRef={sendOfferRef}
+                  myTurn={myTurn}
                   values={offerFormValues}
                   onChange={setOfferFormValues}
                   onClose={() => {
@@ -1018,23 +1046,24 @@ export function ArenaScreen() {
                 />
               )}
 
-              <div className="line" style={{ alignItems: 'flex-end' }}>
+              <div className="line">
                 <textarea
                   ref={msgInputRef}
-                  className="msg"
+                  className="message-input"
+                  aria-label="Message to the other parties"
                   id="msginput"
                   rows={1}
-                  placeholder="Write a message to the other parties"
+                  placeholder={showOfferForm ? 'Add a message to your offer (optional)' : 'Write a message to the other parties'}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      void handleSend();
+                      if (showOfferForm) sendOfferRef.current?.click();
+                      else void handleSend();
                     }
                   }}
                   style={{
-                    flex: 1,
                     width: '100%',
                     minWidth: 0,
                     minHeight: 40,
@@ -1051,6 +1080,7 @@ export function ArenaScreen() {
                 />
 
                 <VoiceMicButton
+                  onSpeakingChange={setMicSpeaking}
                   scenarioId={scenario.id}
                   currentText={draft}
                   disabled={!myTurn}
@@ -1098,16 +1128,16 @@ export function ArenaScreen() {
                   </div>
                 </div>
 
-                <button
+                {!showOfferForm && <button
                   className="btn primary"
                   onClick={() => void handleSend()}
-                  disabled={!myTurn || (!draft.trim() && !showOfferForm)}
+                  disabled={!myTurn || !draft.trim()}
                 >
                   Send
-                </button>
+                </button>}
               </div>
 
-              <div className="row" style={{ marginTop: 9, gap: 7 }}>
+              <div className="composer-actions">
                 <button
                   className="btn sm"
                   onClick={handleMakeOffer}
@@ -1127,13 +1157,12 @@ export function ArenaScreen() {
                 </button>
                 <button
                   className="btn sm"
-                  style={{ borderColor: '#2f7a59' }}
+                  data-action="accept"
                   onClick={() => void handleAccept()}
                   disabled={!myTurn || !tableOffer || tableOffer.by === human?.id}
                 >
                   Accept
                 </button>
-                <span style={{ flex: 1 }}></span>
                 <span className="mini" id="turnhint">
                   {myTurn
                     ? tableOffer && tableOffer.by !== human?.id
@@ -1283,12 +1312,14 @@ export function ArenaScreen() {
 
 /* ── Transcript message bubble ── */
 const TranscriptMsg = memo(function TranscriptMsg({
+  onSpeakerChange,
   entry,
   agents,
   scenario,
   showMindReveal,
 }: {
   entry: TranscriptEntry;
+  onSpeakerChange: (id: string | null) => void;
   agents: Agent[];
   scenario: Scenario | null;
   showMindReveal: boolean;
@@ -1359,7 +1390,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
           </span>
         )}
         {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
-          <VoiceListenButton text={entry.text} speakerId={isMediator ? 'mediator' : entry.by} />
+          <VoiceListenButton text={entry.text} speakerId={isMediator ? 'mediator' : entry.by} onSpeakerChange={onSpeakerChange} />
         )}
       </div>
       <div className="msgbody">

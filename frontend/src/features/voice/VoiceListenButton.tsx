@@ -14,11 +14,12 @@ import {
 interface VoiceListenButtonProps {
   text: string;
   speakerId?: string;
+  onSpeakerChange: (id: string | null) => void;
 }
 
 let stopActivePlayback: (() => void) | null = null;
 
-export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
+export function VoiceListenButton({ text, speakerId, onSpeakerChange }: VoiceListenButtonProps) {
   const [enabled, setEnabled] = useState(false);
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
@@ -33,6 +34,9 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
       const audio = audioRef.current;
       audioRef.current = null;
       audio.onplaying = null;
+      audio.onwaiting = null;
+      audio.onpause = null;
+      onSpeakerChange(null);
       audio.onended = null;
       audio.onerror = null;
       audio.pause();
@@ -46,7 +50,7 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
     if (mountedRef.current) {
       setState('idle');
     }
-  }, []);
+  }, [onSpeakerChange]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -108,7 +112,11 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
 
     audio.onplaying = () => {
       if (!mountedRef.current || reqIdRef.current !== myReqId) return;
+      onSpeakerChange(speakerId ?? null);
       setState('playing');
+    };
+    audio.onwaiting = audio.onpause = () => {
+      if (audioRef.current === audio) onSpeakerChange(null);
     };
 
     audio.onended = () => {
@@ -135,7 +143,7 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not start playback.');
       setState('error');
     }
-  }, [state, text, speakerId, cleanup]);
+  }, [state, text, speakerId, cleanup, onSpeakerChange]);
 
   if (!enabled || !text.trim()) return null;
 

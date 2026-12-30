@@ -57,6 +57,29 @@
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
   }
+  .seat .portrait[data-voice=true] {
+    overflow: visible;
+    outline: 3px solid var(--seat-color);
+    box-shadow: 0 0 0 5px var(--color-panel), 0 0 24px color-mix(in srgb, var(--seat-color) 65%, transparent);
+  }
+  .voice-badge, .mediator-speaking {
+    position: absolute;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-action);
+    color: var(--color-action-ink);
+    border: 2px solid var(--color-panel);
+    border-radius: 99px;
+    box-shadow: 0 3px 10px #0003;
+    pointer-events: none;
+  }
+  .mediator-speaking { top: 10px; left: 50%; transform: translateX(-50%); padding: 5px 12px; font-size: .8rem; font-weight: 700; }
+  .voice-badge { right: -10px; bottom: 0; width: 34px; height: 26px; gap: 2px; }
+  .voice-badge i { width: 3px; height: 6px; background: currentColor; border-radius: 4px; }
+  .voice-badge i:nth-child(even) { height: 11px; }
+  .voice-badge i:nth-child(3) { height: 16px; }
   .seat.waiting .plate { border-color: var(--color-focus); }
   .plate { margin: 0; padding: 7px; overflow-wrap: anywhere; }
   .plate .nm { font-size: 0.8125rem; }
@@ -122,8 +145,17 @@
   from { color: var(--color-accent); transform: translateY(3px); }
   to { color: var(--color-text); transform: none; }
 }
+@keyframes arena-voice {
+  from { transform: scaleY(.4); }
+  to { transform: scaleY(1.1); }
+}
 @media (prefers-reduced-motion: no-preference) {
   body:not(.reduced) #arena {
+    .voice-badge i { animation: arena-voice 420ms ease-in-out infinite alternate; }
+    .voice-badge i:nth-child(2) { animation-delay: -310ms; }
+    .voice-badge i:nth-child(3) { animation-delay: -140ms; }
+    .voice-badge i:nth-child(4) { animation-delay: -480ms; }
+    .voice-badge i:nth-child(5) { animation-delay: -230ms; }
     .speaking .portrait { transform: translateY(-4px) scale(1.045); }
     .offercard .tr b { animation: offer-change 360ms var(--ease-out); }
   }
