@@ -21,7 +21,6 @@ import {
   formatOutcomeReason,
   getOutcomeTitle,
   getSatisfactionTitle,
-  shouldShowTurnReasoning,
 } from '@/lib/backendResultPresentation';
 import {
   PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
@@ -226,7 +225,6 @@ function Seat({
       style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
     >
       <div className="bubble"></div>
-      <div className="thought hidden"></div>
       {isSpeaking && (
         <m.span
           className="speaker-light"
@@ -945,7 +943,7 @@ export function ArenaScreen() {
                     entry={entry}
                     agents={engineState.agents}
                     scenario={scenario}
-                    showReasoning={isSim && mindReveal}
+                    showMindReveal={isSim && mindReveal}
                   />
                 ))}
               </div>
@@ -1235,12 +1233,12 @@ const TranscriptMsg = memo(function TranscriptMsg({
   entry,
   agents,
   scenario,
-  showReasoning,
+  showMindReveal,
 }: {
   entry: TranscriptEntry;
   agents: Agent[];
   scenario: Scenario | null;
-  showReasoning: boolean;
+  showMindReveal: boolean;
 }) {
   const agent = agents.find((item) => item.id === entry.by);
   const isMe = Boolean(agent?.human);
@@ -1254,9 +1252,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
   const isBreakdown = entry.kind === 'breakdown';
-  const rationale = entry.rationale?.trim();
-  const showRationale = shouldShowTurnReasoning(showReasoning, rationale);
-
+  const why = agent && showMindReveal ? safeWhy(entry.rationale) : null;
   let className = 'msg';
   if (isMe) className += ' me';
   else if (isMediator) {
@@ -1313,17 +1309,17 @@ const TranscriptMsg = memo(function TranscriptMsg({
       <div className="msgbody">
         {entry.text.trim() || <span className="msgempty">No response text was provided.</span>}
       </div>
+      {why && (
+        <p className="msgreason why">
+          <strong>Why:</strong> {why}
+        </p>
+      )}
       {isMediatorRecommendation && entry.x && scenario && (
         <p className="msgreason">
           <strong>Proposed terms:</strong>{' '}
           {scenario.issues
             .map((issue) => `${issue.label}: ${fmtVal(issue, entry.x![issue.id])}`)
             .join(' · ')}
-        </p>
-      )}
-      {isMediatorRecommendation && entry.rationale?.trim() && (
-        <p className="msgreason">
-          <strong>Why the mediator proposed this:</strong> {entry.rationale.trim()}
         </p>
       )}
       {entry.deadlockStatus && (
@@ -1334,17 +1330,28 @@ const TranscriptMsg = memo(function TranscriptMsg({
           {entry.deadlockStatus.stalledRounds}/
           {entry.deadlockStatus.threshold} stalled rounds ·{' '}
           {Math.round(entry.deadlockStatus.risk * 100)}% risk ·{' '}
-          {entry.deadlockStatus.meaningfulProgress
-            ? 'meaningful progress'
-            : 'round stalled'}
-          {entry.deadlockStatus.detected ? ' · deadlock detected' : ''}
-        </p>
-      )}
-      {showRationale && (
-        <p className="msgreason">
-          <strong>Why they chose this:</strong> {rationale}
+          {entry.deadlockStatus.status === 'mediating'
+            ? 'mediator response pending'
+            : entry.deadlockStatus.status === 'deadlock' || entry.deadlockStatus.detected
+              ? 'deadlock detected'
+              : entry.deadlockStatus.status === 'stalled'
+                ? 'round stalled'
+                : entry.deadlockStatus.status === 'monitoring'
+                  ? 'elevated risk · monitoring'
+                : 'progressing'}
         </p>
       )}
     </div>
   );
 });
+
+function safeWhy(reason?: string): string {
+  const text = reason?.trim();
+  const privateDetail =
+    /[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b/i;
+  if (!text || privateDetail.test(text)) {
+    return 'I am weighing the current proposal against my priorities.';
+  }
+  const firstSentence = text.split(/(?<=[.!?])\s+/)[0].trim();
+  return firstSentence.length > 160 ? `${firstSentence.slice(0, 157).trimEnd()}...` : firstSentence;
+}

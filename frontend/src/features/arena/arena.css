@@ -67,6 +67,7 @@
   .emo .spark { width: 40px; height: 20px; }
   .emo .emolbl { font-size: 0.75rem; }
   .offercard {
+    z-index: 8;
     background: linear-gradient(135deg, #15313a, #0b1a21);
     border-color: #597981;
     box-shadow: 0 14px 26px #0005, inset 0 1px #ffffff12;

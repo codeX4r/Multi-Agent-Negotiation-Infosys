@@ -257,8 +257,8 @@ export interface Agent {
   color: string;
   seat: number;
   human: boolean;
-  mindReveal: boolean;
-  revealBatna: boolean;
+  mindReveal?: boolean;
+  revealBatna?: boolean;
 }
 
 export interface EmotionState {
@@ -279,6 +279,7 @@ export interface Offer {
   x: Record<string, number>;
   round: number;
   turn: number;
+  offerVersion?: number;
 }
 
 export interface TranscriptEntry {
@@ -293,12 +294,19 @@ export interface TranscriptEntry {
   toneP?: Record<string, number>;
   x?: Record<string, number>;
   rationale?: string;
+  generationSource?: 'llm' | 'fallback';
   thought?: AgentThought;
   uSelf?: number;
   trustDelta?: number;
   human?: boolean;
   mediationId?: number;
   mediationStatus?: MediationStatus;
+  offerVersion?: number;
+  acceptedParties?: string[];
+  assignedPartyId?: string;
+  maxRounds?: number;
+  climatePressure?: number;
+  event?: Event;
   deadlockStatus?: {
     completedRound?: number;
     stalledRounds: number;
@@ -306,6 +314,7 @@ export interface TranscriptEntry {
     threshold: number;
     meaningfulProgress?: boolean;
     detected?: boolean;
+    status?: 'progressing' | 'monitoring' | 'stalled' | 'deadlock' | 'mediating';
   };
 }
 
@@ -354,6 +363,7 @@ export interface UtilityHistory {
 export interface DeadlockState {
   stalled: number;
   risk: number;
+  status?: 'progressing' | 'stalled' | 'deadlock' | 'mediating';
   lastRoundMadeProgress?: boolean;
   ladder: number;
   lastM?: number | null;

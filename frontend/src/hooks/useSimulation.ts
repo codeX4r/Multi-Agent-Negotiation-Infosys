@@ -22,6 +22,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { getScenario } from "@/engine/scenarios";
 import { computeFrontendAnalytics, persistPracticeSession } from "@/engine/analytics";
 import {
+  adaptBackendTranscriptEntry,
   buildBackendScenarioConfig,
   getProgressiveStateFromTranscript,
   runBackendScenarioNegotiation,
@@ -48,10 +49,26 @@ import {
   computeAgreementLikelihood,
 } from "@/engine/orchestrator";
 import { getOffTopicResponse } from "@/lib/offTopicResponse";
-import { clamp, r2 } from "@/engine/types";
+import { CLIMATES, clamp, r2 } from "@/engine/types";
+import type { BackendRoundMetrics } from "@/lib/backendAdapter";
 
 
 let activeSim: Simulation | null = null;
+
+function backendAgentUtility(agent: Agent, terms: Record<string, number>): number {
+  let total = 0;
+  for (const [issueId, preference] of Object.entries(agent.prefs)) {
+    const weight = agent.w[issueId] ?? preference.w;
+    const value = terms[issueId];
+    if (!weight || !Number.isFinite(value)) continue;
+    const span = preference.ideal - preference.reserve;
+    const score = span === 0
+      ? 1
+      : clamp((value - preference.reserve) / span, 0, 1);
+    total += weight * score;
+  }
+  return clamp(total, 0, 1);
+}
 
 function parseOfferKey(value: string | null | undefined): Record<string, number> | null {
   if (!value) return null;
@@ -183,9 +200,6 @@ export function useSimulation() {
           ? buildBackendScenarioConfig({ ...engineConfig, scenario: backendScenario })
           : null;
         if (backendConfig && backendScenario) {
-          if (!backendConfig.opening_offer) {
-            throw new Error('The configured opener is missing its opening offer.');
-          }
           engineConfig.openingOffer = undefined;
         }
 
@@ -696,18 +710,200 @@ export function useSimulation() {
       ui.setArenaPlaying(true);
       ui.setArenaPaused(false);
 
-      setBackendPhase('Generating negotiation…');
+      setBackendPhase(`Round 1/${backendConfig.rounds_limit}`);
       let backendResult: Awaited<ReturnType<typeof runBackendScenarioNegotiation>>;
+      let streamedEntryCount = 0;
+      let lastMetricsRound = -1;
+      const participantIds = new Set(engineConfig.agents.map((agent) => agent.id));
+      const updateProgressiveState = (metrics?: BackendRoundMetrics) => {
+        const store = useSessionStore.getState();
+        const transcript = store.transcript;
+        const progressive = getProgressiveStateFromTranscript(
+          transcript,
+          engineConfig.agents,
+        );
+        const baseState = store.engineState ?? state;
+        const latestDeadlockEntry = [...transcript]
+          .reverse()
+          .find((entry) => entry.deadlockStatus)?.deadlockStatus;
+        const stalled = metrics?.stalled_rounds ??
+          latestDeadlockEntry?.stalledRounds ??
+          baseState.deadlock.stalled;
+        const risk = metrics?.risk ??
+          latestDeadlockEntry?.risk ??
+          baseState.deadlock.risk;
+        const deadlockStatus: SimulationState['deadlock']['status'] = metrics?.status === 'mediating'
+          ? 'mediating'
+          : metrics?.detected || latestDeadlockEntry?.detected
+            ? 'deadlock'
+            : stalled > 0
+              ? 'stalled'
+              : 'progressing';
+        const appendRisk = metrics !== undefined && metrics.round > lastMetricsRound;
+        if (metrics) lastMetricsRound = Math.max(lastMetricsRound, metrics.round);
+        const detections = [...(baseState.deadlock.detections ?? [])];
+        if (
+          metrics?.detected &&
+          !detections.some((detection) => detection.round === metrics.round)
+        ) {
+          detections.push({
+            round: metrics.round,
+            stalledRounds: metrics.stalled_rounds,
+            threshold: metrics.threshold,
+            risk: metrics.risk,
+            resolution: 'pending',
+          });
+        }
+        const deadlock = {
+          ...baseState.deadlock,
+          stalled,
+          risk,
+          status: deadlockStatus,
+          lastRoundMadeProgress: metrics?.meaningful_progress ??
+            baseState.deadlock.lastRoundMadeProgress,
+          riskHist: appendRisk
+            ? [...baseState.deadlock.riskHist, risk]
+            : baseState.deadlock.riskHist,
+          detections,
+        };
+        const latestPressure = [...transcript]
+          .reverse()
+          .find((entry) => entry.climatePressure !== undefined)?.climatePressure;
+        const pressure = metrics?.climate_pressure ??
+          latestPressure ??
+          baseState.pressure;
+        const offers = progressive.offers;
+        const uHist = offers.map((offer) => ({
+          turn: offer.turn,
+          round: offer.round,
+          u: Object.fromEntries(engineConfig.agents.map((agent) => [
+            agent.id,
+            backendAgentUtility(agent, offer.x),
+          ])),
+          risk,
+          x: offer.x,
+          by: offer.by,
+        }));
+        const events = transcript.flatMap((entry) =>
+          entry.kind === 'event' && entry.event
+            ? [{ id: entry.event.id, round: entry.round }]
+            : [],
+        );
+        const currentRoundTurns = transcript.filter((entry) =>
+          entry.round === progressive.round && participantIds.has(entry.by),
+        ).length;
+        const lastEntry = transcript.at(-1);
+        const nextState: SimulationState = {
+          ...baseState,
+          round: progressive.round,
+          turnIdx: Math.min(currentRoundTurns, Math.max(0, engineConfig.agents.length - 1)),
+          turnCount: transcript.length,
+          offers,
+          table: progressive.table,
+          accepts: progressive.accepts,
+          transcript,
+          uHist,
+          deadlock,
+          pressure,
+          pressureBump: pressure - CLIMATES[baseState.climate].pressure,
+          events,
+          usedEvents: events.map((event) => event.id),
+          status: lastEntry?.kind === 'deal'
+            ? 'deal'
+            : lastEntry?.kind === 'breakdown'
+              ? 'breakdown'
+              : 'running',
+        };
+        store.setEngineState(nextState);
+        store.setTableOffer(progressive.table);
+        store.setDeadlockRisk(deadlock.risk);
+        store.setDeadlockStalled(deadlock.stalled);
+        for (const agent of engineConfig.agents) {
+          store.updateAgentState(agent.id, {
+            accepted: progressive.accepts.includes(agent.id),
+          });
+        }
+        const scenario = getScenario(backendScenario);
+        store.setConcessionLines(computeConcessionLines(nextState, scenario));
+        store.setStanceBars(computeStanceBars(nextState, scenario));
+        store.setZopaOverlap(computeZopaOverlap(nextState, scenario));
+        store.setAgreementLikelihood(computeAgreementLikelihood(nextState, scenario));
+      };
       try {
         backendResult = await runBackendScenarioNegotiation(
           backendScenario,
-          backendConfig
+          backendConfig,
+          undefined,
+          (backendEntry, emittedAtMs) => {
+            const uiStarted = performance.now();
+            const entry = adaptBackendTranscriptEntry(
+              backendEntry,
+              streamedEntryCount++,
+              backendScenario,
+              engineConfig.agents,
+            );
+            if (!entry) return;
+            session.appendTranscript(entry);
+            if (entry.kind === 'turn_assignment' && entry.assignedPartyId) {
+              document.querySelectorAll('.seat .bubble.show').forEach((bubble) => {
+                bubble.classList.remove('show');
+                bubble.textContent = '';
+              });
+              const assigned = engineConfig.agents.find(
+                (agent) => agent.id === entry.assignedPartyId,
+              );
+              session.setCurrentSpeaker(entry.assignedPartyId);
+              setBackendPhase(`Thinking: ${assigned?.name ?? entry.name}`);
+            } else if (entry.kind === 'round') {
+              session.setCurrentSpeaker(null);
+              setBackendPhase(
+                `Round ${entry.round}/${entry.maxRounds ?? backendConfig.rounds_limit}`,
+              );
+            } else if (entry.by !== 'orchestrator') {
+              session.setCurrentSpeaker(entry.by);
+              setBackendPhase(`Last turn: ${entry.name}`);
+            }
+            updateProgressiveState();
+            if (entry.by !== 'orchestrator') {
+              session.updateAgentState(entry.by, {
+                lastDecision: entry.decision || 'message',
+              });
+              const bubble = document.querySelector(`#seat-${CSS.escape(entry.by)} .bubble`);
+              if (bubble) {
+                bubble.textContent = entry.text;
+                bubble.classList.add('show');
+              }
+            }
+            if (emittedAtMs !== undefined) {
+              console.info('[SIMULATION STREAM UI]', {
+                scenario: backendScenario,
+                round: entry.round,
+                uiDelayMs: Math.max(0, Date.now() - emittedAtMs),
+                handlerMs: performance.now() - uiStarted,
+              });
+            }
+          },
+          undefined,
+          (metrics: BackendRoundMetrics) => {
+            updateProgressiveState(metrics);
+            if (metrics.emitted_at_ms) {
+              console.info('[SIMULATION ROUND UI]', {
+                scenario: backendScenario,
+                round: metrics.round,
+                status: metrics.status,
+                uiDelayMs: Math.max(0, Date.now() - metrics.emitted_at_ms),
+              });
+            }
+          },
         );
       } catch (error) {
         if (!(error instanceof BackendUnavailableError)) throw error;
 
         ui.showToast('FastAPI is unavailable. Continuing with the local simulation.');
         setBackendPhase('Running local simulation…');
+        session.setTranscript([]);
+        session.setTableOffer(null);
+        session.setCurrentSpeaker(null);
         session.setBackendAnalytics(null);
         session.setTokenUsage(null);
 
@@ -748,8 +944,6 @@ export function useSimulation() {
             }
           }
           if (!stepped || !nextState || nextState.status !== 'running') break;
-          const speed = useUIStore.getState().simulationSpeed || 1;
-          await new Promise((resolve) => setTimeout(resolve, Math.max(200, 750 / speed)));
         }
         return;
       }
@@ -768,12 +962,13 @@ export function useSimulation() {
       }
       // Base state carries the UI scenario id; getScenario needs the canonical id
       update.state.scenario = backendScenario;
-      setBackendPhase('Playing replay');
+      setBackendPhase('Finalizing negotiation…');
       await playBackendTranscript(
         update,
         engineConfig.agents,
         session,
-        ui
+        ui,
+        true,
       );
 
     } catch (err) {
@@ -781,6 +976,13 @@ export function useSimulation() {
       ui.showToast(msg);
       console.error(err);
     } finally {
+      if (useConfigStore.getState().draft.mode === 'simulation') {
+        document.querySelectorAll('.seat .bubble.show').forEach((bubble) => {
+          bubble.classList.remove('show');
+          bubble.textContent = '';
+        });
+        session.setCurrentSpeaker(null);
+      }
       setBackendPhase('');
       isLoopingRef.current = false;
       useUIStore.getState().setArenaPlaying(false);
@@ -831,8 +1033,27 @@ export function useSimulation() {
       update: BackendArenaUpdate,
       participants: Agent[],
       sessionStore: typeof session,
-      uiStore: typeof ui
+      uiStore: typeof ui,
+      alreadyStreamed = false,
     ) => {
+      if (alreadyStreamed) {
+        sessionStore.setEngineState(update.state);
+        sessionStore.setTranscript(update.transcript);
+        sessionStore.setTableOffer(update.tableOffer);
+        sessionStore.setCurrentSpeaker(update.transcript.at(-1)?.by ?? null);
+
+        const scenario = getScenario(update.state.scenario);
+        sessionStore.setConcessionLines(computeConcessionLines(update.state, scenario));
+        sessionStore.setStanceBars(computeStanceBars(update.state, scenario));
+        sessionStore.setZopaOverlap(computeZopaOverlap(update.state, scenario));
+        sessionStore.setDeadlockRisk(update.state.deadlock.risk);
+        sessionStore.setDeadlockStalled(update.state.deadlock.stalled);
+        sessionStore.setAgreementLikelihood(computeAgreementLikelihood(update.state, scenario));
+        uiStore.setArenaPlaying(false);
+        uiStore.setArenaPaused(false);
+        return;
+      }
+
       // Start with empty transcript and initial state
       sessionStore.setEngineState({
         ...update.state,

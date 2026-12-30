@@ -18,7 +18,6 @@ import { Stepper } from '@/components/ui/Slider';
 import { fmtVal, getScenario } from '@/engine/scenarios';
 import { BACKDROPS, PERSONALITIES, SKILLS, CLIMATES, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS, AUTONOMY, SEAT_COLORS } from '@/engine/types';
 import type { Issue, Role } from '@/engine/types';
-import { buildBackendScenarioConfig, toEngineIssueValues } from '@/lib/backendAdapter';
 
 import { ScenarioArt } from '../scenario/ScenarioArt';
 import './setup.css';
@@ -27,7 +26,7 @@ export function SetupScreen() {
   const { go, setScreen } = useUIStore();
   const {
     draft,
-    setScenario, setMode, setSeats, setHuman, swapSeats,
+    setScenario, setMode, setSeats, setHuman, swapSeats, setOpener,
     updateRole, setOpeningOffer, setClimate, setEventFreq, setRounds, setDeadlockN,
     setBackdrop, setOrchestratorRoles, setAutonomy, setTab,
     setCustomName, setCustomBlurb, setCustomSeatCount, updateCustomRoleName,
@@ -179,6 +178,8 @@ export function SetupScreen() {
   const renderSeatsTab = () => {
     const n = draft.seats.length;
     const prac = draft.mode === 'practice';
+    const configuredOpeningOffer = draft.openingOffer;
+    const showOpeningPreview = prac || Boolean(configuredOpeningOffer);
     const defaultOpeningOffer = (() => {
       if (
         !scenario?.opener ||
@@ -187,17 +188,10 @@ export function SetupScreen() {
       ) {
         return null;
       }
-      const engineConfig = buildEngineConfig();
-      const backendConfig = buildBackendScenarioConfig({
-        ...engineConfig,
-        openingOffer: undefined,
-      });
-      if (!backendConfig.opening_offer) {
-        throw new Error('The configured opener is missing its opening offer.');
-      }
-      return toEngineIssueValues(
-        backendConfig.opening_offer,
-        scenario.id as 'vendor' | 'job' | 'budget',
+      const opener = buildEngineConfig().agents.find((agent) => agent.id === scenario.opener);
+      if (!opener) throw new Error('The configured opener must have a seat at the table.');
+      return Object.fromEntries(
+        scenario.issues.map((issue) => [issue.id, opener.prefs[issue.id].ideal]),
       );
     })();
 
@@ -377,59 +371,77 @@ export function SetupScreen() {
                   </label>
                 )}
               </div>
+              <label className="field">
+                <span>Who opens?</span>
+                <Select
+                  aria-label="Opening participant"
+                  value={scenario.opener ?? ''}
+                  onChange={(event) => setOpener(event.target.value)}
+                >
+                  {draft.seats.map((seatId) => (
+                    <option key={seatId} value={seatId}>
+                      {scenario.roles.find((role) => role.id === seatId)?.name ?? seatId}
+                    </option>
+                  ))}
+                </Select>
+              </label>
               {defaultOpeningOffer ? (
                 <>
                   <p className="mini">
-                    {scenario.roles.find(r => r.id === scenario.opener)?.name} opens with {draft.openingOffer
-                      ? 'your terms. Turn off customization to restore defaults.'
-                      : 'the template terms. Turn on customization to adjust them.'}
+                    {scenario.roles.find(r => r.id === scenario.opener)?.name} opens with {configuredOpeningOffer
+                      ? 'your exact terms.'
+                      : prac
+                        ? 'Auto template values. Turn on customization to enter exact terms.'
+                        : 'an offer generated when negotiation starts.'}
                   </p>
-                  <div className="terms-grid">
-                  {scenario.issues.map((issue) => {
-                    const values = draft.openingOffer ?? defaultOpeningOffer;
-                    const value = values?.[issue.id] ?? issue.min;
-                    return (
-                      <div className="opening-term" key={issue.id}>
-                        <div className="term-label">
-                          <span>{issue.label}</span>
-                          <strong>{fmtVal(issue, value)}</strong>
-                        </div>
-                        {!issue.derived && (
-                          <>
-                          <input
-                            type="range"
-                            aria-valuetext={fmtVal(issue, value)}
-                            style={{ '--fill': `${100 * (value - issue.min) / (issue.max - issue.min || 1)}%` } as React.CSSProperties}
-                            min={issue.min}
-                            max={issue.max}
-                            step={issue.step}
-                            value={value}
-                            disabled={draft.openingOffer === null}
-                            aria-label={`Opening ${issue.label}`}
-                            onChange={(event) => {
-                              const next = {
-                                ...(draft.openingOffer ?? defaultOpeningOffer),
-                                [issue.id]: Number(event.target.value),
-                              };
-                              const constraint = scenario.constraint;
-                              if (constraint?.type === 'sum') {
-                                next[constraint.derived] = constraint.total -
-                                  constraint.of.reduce((sum, id) => sum + next[id], 0);
-                              }
-                              setOpeningOffer(next);
-                            }}
-                          />
-                          <div className="term-limits" aria-hidden="true">
-                            <span>{fmtVal(issue, issue.min)}</span>
-                            <span>{fmtVal(issue, issue.max)}</span>
+                  {showOpeningPreview && (
+                    <div className="terms-grid">
+                    {scenario.issues.map((issue) => {
+                      const values = configuredOpeningOffer ?? defaultOpeningOffer!;
+                      const value = values[issue.id] ?? issue.min;
+                      return (
+                        <div className="opening-term" key={issue.id}>
+                          <div className="term-label">
+                            <span>{issue.label}</span>
+                            <strong>{fmtVal(issue, value)}</strong>
                           </div>
-                          </>
-                        )}
-                        {issue.derived && <p className="mini">Remaining budget · calculated automatically</p>}
-                      </div>
-                    );
-                  })}
-                  </div>
+                          {!issue.derived && (
+                            <>
+                            <input
+                              type="range"
+                              aria-valuetext={fmtVal(issue, value)}
+                              style={{ '--fill': `${100 * (value - issue.min) / (issue.max - issue.min || 1)}%` } as React.CSSProperties}
+                              min={issue.min}
+                              max={issue.max}
+                              step={issue.step}
+                              value={value}
+                              disabled={!configuredOpeningOffer}
+                              aria-label={`Opening ${issue.label}`}
+                              onChange={(event) => {
+                                const next = {
+                                  ...values,
+                                  [issue.id]: Number(event.target.value),
+                                };
+                                const constraint = scenario.constraint;
+                                if (constraint?.type === 'sum') {
+                                  next[constraint.derived] = constraint.total -
+                                    constraint.of.reduce((sum, id) => sum + next[id], 0);
+                                }
+                                setOpeningOffer(next);
+                              }}
+                            />
+                            <div className="term-limits" aria-hidden="true">
+                              <span>{fmtVal(issue, issue.min)}</span>
+                              <span>{fmtVal(issue, issue.max)}</span>
+                            </div>
+                            </>
+                          )}
+                          {issue.derived && <p className="mini">Remaining budget · calculated automatically</p>}
+                        </div>
+                      );
+                    })}
+                    </div>
+                  )}
                 </>
               ) : (
                 <p className="mini">Add the configured opener to the table to set an opening offer.</p>

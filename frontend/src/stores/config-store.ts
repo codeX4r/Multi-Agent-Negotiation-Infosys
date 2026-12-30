@@ -9,6 +9,7 @@ interface ConfigDraft {
   scenarioId: string | null;
   mode: 'simulation' | 'practice' | null;
   seats: string[];
+  openerId: string | null;
   human: number;
   climate: 'stable' | 'volatile' | 'crisis';
   eventFreq: 0 | 1 | 2 | 3;
@@ -31,6 +32,7 @@ const defaultDraft: ConfigDraft = {
   scenarioId: null,
   mode: null,
   seats: [],
+  openerId: null,
   human: -1,
   climate: 'volatile',
   eventFreq: 2,
@@ -54,6 +56,7 @@ interface ConfigState {
   setScenario: (id: string) => void;
   setMode: (mode: 'simulation' | 'practice') => void;
   setSeats: (seats: string[]) => void;
+  setOpener: (openerId: string) => void;
   setHuman: (seat: number) => void;
   swapSeats: (from: number, to: number) => void;
   updateRole: (roleId: string, patch: Partial<Role>) => void;
@@ -136,9 +139,21 @@ export const useConfigStore = create<ConfigState>()(
       },
 
       setSeats: (seats) => {
-        set((state) => ({
-          draft: { ...state.draft, seats },
-        }));
+        set((state) => {
+          const scenario = state.draft.scenarioId
+            ? getScenario(state.draft.scenarioId)
+            : null;
+          const openerId = seats.includes(state.draft.openerId ?? '')
+            ? state.draft.openerId
+            : scenario?.opener && seats.includes(scenario.opener)
+              ? scenario.opener
+              : seats[0] ?? null;
+          return { draft: { ...state.draft, seats, openerId } };
+        });
+      },
+
+      setOpener: (openerId) => {
+        set((state) => ({ draft: { ...state.draft, openerId } }));
       },
 
       setHuman: (seat) => {
@@ -301,6 +316,7 @@ export const useConfigStore = create<ConfigState>()(
             scenarioId: scenario.id,
             mode: state.draft.mode,
             seats: resolvedRoles.map((r) => r.id),
+            openerId: scenario.opener ?? resolvedRoles[0]?.id ?? null,
             human: state.draft.mode === 'practice' ? 0 : -1,
             climate: scenario.climate || 'volatile',
             eventFreq: 2,
@@ -328,7 +344,14 @@ export const useConfigStore = create<ConfigState>()(
         const targetId = id ?? draft.scenarioId;
         if (!targetId) return null;
         const base = getScenario(targetId);
-        if (targetId !== 'custom') return base;
+        if (targetId !== 'custom') {
+          return {
+            ...base,
+            opener: draft.openerId && base.roles.some((role) => role.id === draft.openerId)
+              ? draft.openerId
+              : base.opener,
+          };
+        }
 
         const issues = draft.customIssues.length > 0 ? draft.customIssues : base.issues;
         const seatCount = Math.max(2, draft.seats.length || draft.customRoles.length || 2);
@@ -339,6 +362,9 @@ export const useConfigStore = create<ConfigState>()(
 
         return {
           ...base,
+          opener: draft.openerId && roles.some((role) => role.id === draft.openerId)
+            ? draft.openerId
+            : roles[0]?.id ?? null,
           name: draft.customName || base.name,
           blurb: draft.customBlurb || base.blurb,
           backdrop: draft.backdrop || base.backdrop,
@@ -353,6 +379,13 @@ export const useConfigStore = create<ConfigState>()(
         if (!draft.scenarioId) return 'Pick a scenario.';
         if (!draft.mode) return 'Pick a mode first.';
         if (draft.seats.length < 2) return 'Configure at least 2 seats.';
+        const configuredOpener =
+          draft.openerId ??
+          get().getResolvedScenario(draft.scenarioId)?.opener ??
+          draft.seats[0];
+        if (!configuredOpener || !draft.seats.includes(configuredOpener)) {
+          return 'Choose an opener who has a seat at the table.';
+        }
         if (draft.mode === 'practice' && (draft.human < 0 || draft.human >= draft.seats.length)) {
           return 'Choose which seat you play.';
         }
