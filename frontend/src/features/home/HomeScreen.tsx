@@ -88,6 +88,10 @@ export function HomeScreen({ children }: { children: React.ReactNode }) {
               <History size={17} aria-hidden="true" /> Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
             </Button>
           </div>
+          <span className="story-cue">
+            <ArrowDown size={16} strokeWidth={1.75} aria-hidden="true" />
+            Scroll to follow the negotiation
+          </span>
         </div>
 
       </OfferStory>

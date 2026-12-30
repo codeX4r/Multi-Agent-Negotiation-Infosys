@@ -47,6 +47,17 @@
   }
 
   .actions .btn { min-height: 48px; padding: 12px 17px; gap: 9px; }
+  .story-cue {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: clamp(0px, 2svh - 12px, 10px);
+    color: var(--color-muted);
+    font-size: .8125rem;
+    font-weight: 500;
+    letter-spacing: .015em;
+  }
+  .story-cue svg { color: var(--color-accent); }
   #savedcount { min-width: 3.5ch; justify-content: center; color: var(--color-text); padding: 1px 7px; font-variant-numeric: tabular-nums; }
 
   .buyer-table { min-width: 0; }
@@ -271,6 +282,14 @@ body:has(#home.active) { overflow-x: clip; }
     .guide-card { transform-style: preserve-3d; }
   }
 }
+@keyframes story-nudge {
+  50% { transform: translateY(3px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body:not(.reduced) #home .story-cue svg { animation: story-nudge 1.6s ease-in-out .6s 2; }
+}
+
 @media (prefers-reduced-motion: no-preference) and (max-width: 940px) {
   body:not(.reduced) #home:not(.static-story) {
     .buyer-table { grid-area: 2 / 1; }
