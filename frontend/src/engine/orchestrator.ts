@@ -11,7 +11,6 @@ import type {
   EngineHooks,
   TranscriptEntry,
   Offer,
-  Event,
   EventRecord,
   DeadlockState,
   DeadlockDetection,
@@ -154,32 +153,34 @@ export class NegotiationEngine {
       ) {
         throw new Error('The configured opening offer is outside the scenario constraints.');
       }
-      const opener = agents[openerIndex];
-      this.state.order = [...this.state.order.slice(1), openerIndex];
-      this.state.table = {
-        by: opener.id,
-        x: clone(openingTerms),
-        round: 0,
-        turn: 1,
-      };
-      this.state.offers.push({
-        by: opener.id,
-        x: clone(openingTerms),
-        round: 0,
-        turn: 1,
-      });
-      this.state.turnCount = 1;
-      this.state.transcript.push({
-        turn: 1,
-        round: 0,
-        by: opener.id,
-        name: opener.name,
-        kind: 'offer',
-        decision: 'open',
-        text: formatStructuredOfferMessage(this.scenario, openingTerms),
-        x: clone(openingTerms),
-        uSelf: r2(utility(opener, openingTerms, this.scenario)),
-      });
+      if (config.mode === 'practice') {
+        const opener = agents[openerIndex];
+        this.state.order = [...this.state.order.slice(1), openerIndex];
+        this.state.table = {
+          by: opener.id,
+          x: clone(openingTerms),
+          round: 0,
+          turn: 1,
+        };
+        this.state.offers.push({
+          by: opener.id,
+          x: clone(openingTerms),
+          round: 0,
+          turn: 1,
+        });
+        this.state.turnCount = 1;
+        this.state.transcript.push({
+          turn: 1,
+          round: 0,
+          by: opener.id,
+          name: opener.name,
+          kind: 'offer',
+          decision: 'open',
+          text: formatStructuredOfferMessage(this.scenario, openingTerms),
+          x: clone(openingTerms),
+          uSelf: r2(utility(opener, openingTerms, this.scenario)),
+        });
+      }
     }
     this.state.deadlock.lastOfferKey = this.state.table
       ? JSON.stringify(this.state.table.x)
@@ -219,6 +220,52 @@ export class NegotiationEngine {
       }
 
       const agent = S.agents[S.order[S.turnIdx]];
+      if (
+        this.config?.mode === 'simulation' &&
+        this.config.openingOffer &&
+        S.turnCount === 0
+      ) {
+        if (agent.id !== this.scenario!.opener) {
+          throw new Error('The configured opener must take the first simulation turn.');
+        }
+        const openingTerms = clone(this.config.openingOffer);
+        const openerIndex = S.agents.findIndex((candidate) => candidate.id === agent.id);
+        S.order = [...S.order.slice(1), openerIndex];
+        S.table = {
+          by: agent.id,
+          x: clone(openingTerms),
+          round: S.round,
+          turn: S.turnCount + 1,
+        };
+        S.offers.push({
+          by: agent.id,
+          x: clone(openingTerms),
+          round: S.round,
+          turn: S.turnCount + 1,
+        });
+        S.accepts = [agent.id];
+        S.turnCount += 1;
+        const openingEntry: TranscriptEntry = {
+          turn: S.turnCount,
+          round: S.round,
+          by: agent.id,
+          name: agent.name,
+          kind: 'offer',
+          decision: 'open',
+          text: formatStructuredOfferMessage(this.scenario!, openingTerms),
+          x: clone(openingTerms),
+          uSelf: r2(utility(agent, openingTerms, this.scenario!)),
+        };
+        S.transcript.push(openingEntry);
+        S.deadlock.lastOfferKey = JSON.stringify(openingTerms);
+        S.deadlock.lastProgressScore = this.offerQuality(S.table);
+        S.deadlock.lastAccepts = [agent.id];
+        this.hooks.onTurn?.(openingEntry);
+        this.hooks.onUpdate?.();
+        this.recordUtility();
+        this.snapshot();
+        return true;
+      }
       this.hooks.onUpdate?.();
 
       if (agent.human) {
@@ -228,7 +275,7 @@ export class NegotiationEngine {
       }
 
       this.hooks.onThinking?.(agent);
-      await this.delay(100); // Small delay for thinking animation
+      if (this.config?.mode === 'practice') await this.delay(100);
 
       if (this.state !== S || S.status !== 'running') return false;
 
@@ -328,14 +375,8 @@ export class NegotiationEngine {
     });
     this.hooks.onUpdate?.();
 
-    // Keep Simulation Mode event and deadlock ordering unchanged.
+    // Keep deadlock monitoring at the start of later rounds.
     if (!practiceMode && S.round >= 2) {
-      const period = this.eventPeriod();
-      if (period && (S.round - 1) % period === 0) {
-        await this.drawEvent();
-      }
-      if (S.status !== 'running') return;
-
       const deadlockResult = this.hooks.deadlockCheck
         ? await this.hooks.deadlockCheck(S)
         : null;
@@ -352,79 +393,6 @@ export class NegotiationEngine {
     return this.config!.orchestrator.roles.includes('timekeeper')
       ? this.state!.maxRounds
       : Math.max(this.state!.maxRounds, 20);
-  }
-
-  private eventPeriod(): number {
-    const config = this.config!;
-    if (config.mode === 'practice' ||
-        config.orchestrator.autonomy < 2 ||
-        !config.orchestrator.roles.includes('injector') ||
-        !config.eventFreq) return 0;
-
-    const mult = ({ 1: 1.6, 2: 1, 3: 0.5 } as Record<number, number>)[config.eventFreq] ?? 1;
-    return Math.max(1, Math.round(CLIMATES[this.state!.climate].period * mult));
-  }
-
-  // ---------------------------------------------------------------------------
-  // Event System
-  // ---------------------------------------------------------------------------
-
-  private async drawEvent(): Promise<void> {
-    const S = this.state!;
-    const deck = this.scenario!.events;
-    let pool = deck.filter(e => !S.usedEvents.includes(e.id));
-    if (!pool.length) {
-      S.usedEvents = [];
-      pool = deck;
-    }
-
-    const ev = pool[Math.floor(Math.random() * pool.length)];
-    S.usedEvents.push(ev.id);
-    S.events.push({ id: ev.id, round: S.round });
-
-    this.applyEventEffects(ev.fx);
-    this.sys(`Event: ${ev.title}. ${ev.text}`, 'event', { event: ev });
-    updateEmotions(this.state!, null, 'neutral', this.scenario!);
-    await this.ask('event', ev);
-  }
-
-  private applyEventEffects(fx: Event['fx']): void {
-    const S = this.state!;
-
-    if (fx.batna) {
-      for (const id in fx.batna) {
-        const agent = this.agent(id);
-        if (agent) agent.batnaU = clamp(agent.batnaU + fx.batna[id], 0.05, 0.7);
-      }
-    }
-
-    if (fx.weight) {
-      for (const id in fx.weight) {
-        const agent = this.agent(id);
-        if (!agent) continue;
-        for (const k in fx.weight[id]) {
-          agent.w[k] = (agent.w[k] || 0) + fx.weight[id][k];
-        }
-        this.normalizeWeights(agent);
-      }
-    }
-
-    if (fx.trust) {
-      for (const a in S.trust) {
-        for (const b in S.trust[a]) {
-          S.trust[a][b] = clamp(S.trust[a][b] + fx.trust, 0.02, 0.98);
-        }
-      }
-    }
-
-    if (fx.rounds) {
-      S.maxRounds = Math.max(S.round + 1, S.maxRounds + fx.rounds);
-    }
-
-    if (fx.pressure) {
-      S.pressureBump += fx.pressure;
-      S.pressure = clamp(S.pressure + fx.pressure, 0, 1);
-    }
   }
 
   // ---------------------------------------------------------------------------
@@ -600,18 +568,6 @@ export class NegotiationEngine {
         detection.resolution = 'mediated';
         detection.mediationId = mediation.id;
       }
-      return;
-    }
-
-    // Ladder 2: Event injection
-    if (config.mode !== 'practice' &&
-        auto >= 2 &&
-        D.ladder <= 1 &&
-        config.orchestrator.roles.includes('injector')) {
-      D.ladder = 2;
-      D.stalled = 0;
-      detection.resolution = 'event';
-      await this.drawEvent();
       return;
     }
 

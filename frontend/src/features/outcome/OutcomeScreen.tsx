@@ -362,7 +362,7 @@ export function OutcomeScreen() {
                   <div className="mini">
                     {report.deal
                       ? (p.aboveBatna ? '✓ above walk-away' : 'below walk-away')
-                      : `last offer ${Math.round(p.finalU * 100)}% (${p.aboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
+                      : `last offer ${Math.round((p.lastU ?? p.finalU) * 100)}% (${p.lastOfferAboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
                   </div>
                 </div>
               ))}
@@ -512,6 +512,7 @@ function generateReport(analytics: import('@/features/arena/backend-simulation-a
       batna: a.batnaU,
       firstU,
       lastU,
+      lastOfferAboveBatna: lastU != null ? lastU >= a.batnaU : finalU >= a.batnaU,
       moved: firstU != null && endU != null ? Math.max(0, firstU - endU) : 0,
       offers: offs.length,
       firstGiveTurn: firstGive > 0 ? offs[firstGive].turn : null,
@@ -698,16 +699,20 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     return;
   }
 
-  const totalSteps = offers.length + (isDeal ? 1 : 0);
-  const maxIdx = Math.max(1, totalSteps - 1);
-  const xAt = (idx: number) => padL + (totalSteps === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
+  const lastTurn = Math.max(
+    1,
+    engineState.turnCount,
+    ...offers.map((offer: any) => offer.turn ?? 1),
+  );
+  const xAtTurn = (turn: number) =>
+    padL + (lastTurn === 1 ? plotW / 2 : ((turn - 1) / (lastTurn - 1)) * plotW);
   const yAt = (u: number) => padT + plotH * (1 - Math.max(0, Math.min(1, u)));
 
   // Event markers
   (engineState.events || []).forEach((ev: any) => {
-    const idx = offers.findIndex((o: any) => o.round >= ev.round);
-    if (idx >= 0) {
-      const ex = xAt(idx);
+    const marker = offers.find((offer: any) => offer.round >= ev.round);
+    if (marker) {
+      const ex = xAtTurn(marker.turn);
       parts.push(
         `<line x1="${ex.toFixed(1)}" y1="${padT}" x2="${ex.toFixed(1)}" y2="${padT + plotH}" stroke="#b69cff" stroke-width="1.5" stroke-dasharray="3 3" />`
       );
@@ -722,10 +727,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     );
 
     const pts: { x: number; y: number }[] = [];
-    offers.forEach((off: any, idx: number) => {
+    offers.forEach((off: any) => {
       if (off.by === agent.id) {
         pts.push({
-          x: xAt(idx),
+          x: xAtTurn(off.turn),
           y: yAt(calculateUtility(agent, off.x, scenario)),
         });
       }
@@ -733,7 +738,7 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
 
     if (isDeal && engineState.table) {
       pts.push({
-        x: xAt(offers.length),
+        x: xAtTurn(lastTurn),
         y: yAt(calculateUtility(agent, engineState.table.x, scenario)),
       });
     }
@@ -753,12 +758,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     }
   });
 
-  // X-axis round labels
-  const firstRound = offers[0]?.round ?? 1;
-  const lastRound = offers[offers.length - 1]?.round ?? firstRound;
+  // The chart and "Gave ground first" report both use transcript turn numbers.
   parts.push(
-    `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">R${firstRound}</text>`,
-    `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">R${lastRound}</text>`
+    `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">Turn 1</text>`,
+    `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">Turn ${lastTurn}</text>`
   );
 
   svg.innerHTML = parts.join('');

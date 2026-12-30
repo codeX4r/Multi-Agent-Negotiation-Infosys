@@ -19,11 +19,12 @@ class Concession(BaseModel):
 class LLMAgentDecision(BaseModel):
     """Structured decision output from an LLM negotiation agent."""
     action: Literal["open", "counter", "accept", "reject", "message"]
-    reasoning_summary: str = Field(..., max_length=500)
-    message: str = Field(..., min_length=1, max_length=1000)
+    reasoning_summary: str = Field(default="", max_length=500)
+    message: str = Field(..., min_length=1)
     proposed_terms: Optional[Terms] = None
     concessions: List[Concession] = Field(default_factory=list)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    generation_source: Literal["llm", "fallback"] = "llm"
 
     @field_validator("message")
     @classmethod

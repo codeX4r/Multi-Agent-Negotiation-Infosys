@@ -1889,43 +1889,6 @@
     50% { transform: translateY(-4px); opacity: 0.4; }
   }
 
-  .thought {
-    position: absolute;
-    bottom: calc(100% + 4px);
-    left: 50%;
-    transform: translateX(-50%);
-    width: 210px;
-    background: #2a2350f2;
-    color: #e6dcff;
-    border: 2px dashed var(--color-violet);
-    border-radius: 18px;
-    padding: 8px 10px;
-    font-size: 10.5px;
-    line-height: 1.4;
-    z-index: 9;
-    text-align: left;
-    animation: thIn 400ms var(--ease-out);
-  }
-
-  .thought::before {
-    content: '';
-    position: absolute;
-    bottom: -12px;
-    left: 46%;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #2a2350;
-    border: 2px dashed var(--color-violet);
-  }
-
-  @keyframes thIn {
-    from { opacity: 0; transform: translateX(-50%) translateY(10px); }
-    to { opacity: 1; transform: translateX(-50%); }
-  }
-
-  .thought b { color: #fff; }
-
   .climbadge {
     position: absolute;
     top: 12px;
@@ -2668,16 +2631,6 @@
     border-bottom-color: #eef3ff;
   }
 
-  .seat.top .thought {
-    bottom: auto;
-    top: calc(100% + 8px);
-  }
-
-  .seat.top .thought::before {
-    bottom: auto;
-    top: -12px;
-  }
-
   .seat.dim {
     filter: saturate(0.6) brightness(0.8);
   }
@@ -2729,7 +2682,7 @@
     transform: translate(-50%, -50%) scale(0.8);
   }
 
-  #seats.many .bubble, #seats.many .thought {
+  #seats.many .bubble {
     width: 180px;
   }
 

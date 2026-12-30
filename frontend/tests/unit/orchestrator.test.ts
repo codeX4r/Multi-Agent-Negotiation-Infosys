@@ -90,6 +90,32 @@ describe('Orchestrator', () => {
       expect(firstAgent.id).toBe('vendor'); // vendor is opener
     });
 
+    it('presents configured simulation opening terms after the Round 1 header', async () => {
+      config.openingOffer = {
+        price: 1200000,
+        delivery: 30,
+        warranty: 12,
+        payment: 15,
+      };
+      engine.init(config, hooks);
+      const state = (engine as any).state as SimulationState;
+
+      expect(state.table).toBeNull();
+      expect(state.transcript.some((entry) => entry.decision === 'open')).toBe(false);
+
+      await engine.step();
+
+      const roundHeaderIndex = state.transcript.findIndex((entry) => entry.kind === 'round');
+      const openingIndex = state.transcript.findIndex((entry) => entry.decision === 'open');
+      expect(roundHeaderIndex).toBeGreaterThanOrEqual(0);
+      expect(openingIndex).toBeGreaterThan(roundHeaderIndex);
+      expect(state.transcript[openingIndex]).toMatchObject({
+        by: 'vendor',
+        round: 1,
+        x: config.openingOffer,
+      });
+    });
+
     it('initializes trust matrix symmetrically', () => {
       const state = (engine as any).state;
       const ids = state.agents.map(a => a.id);
@@ -390,19 +416,19 @@ describe('Orchestrator', () => {
       )).toBe(true);
     });
 
-    it('does not inject optional events in Practice Mode, including the deadlock ladder', async () => {
-      config.mode = 'practice';
+    it('does not inject configured events in Simulation Mode or during deadlock resolution', async () => {
+      config.mode = 'simulation';
       engine.init(config, hooks);
-      const drawEvent = vi.spyOn(engine as any, 'drawEvent');
       const state = (engine as any).state as SimulationState;
+      state.round = 2;
+      await (engine as any).roundStart();
       state.deadlock.ladder = 1;
       (engine as any).ask = vi.fn().mockResolvedValue('extend');
 
-      expect((engine as any).eventPeriod()).toBe(0);
       await (engine as any).resolveDeadlock();
 
-      expect(drawEvent).not.toHaveBeenCalled();
       expect(state.events).toEqual([]);
+      expect(state.transcript.some((entry) => entry.kind === 'event')).toBe(false);
     });
 
     it('detects stalled negotiation', async () => {
@@ -554,49 +580,6 @@ describe('Orchestrator', () => {
       const margin = (engine as any).margin();
       // Should be negative if offer is below someone's target
       expect(typeof margin).toBe('number');
-    });
-  });
-
-  describe('Event System', () => {
-    it('draws event from deck', async () => {
-      const state = (engine as any).state;
-      state.round = 2; // Events start round 2+
-      state.pressure = 0.5;
-
-      await (engine as any).drawEvent();
-
-      expect(state.events.length).toBe(1);
-      expect(state.usedEvents.length).toBe(1);
-      expect(hooks.onModal).toHaveBeenCalledWith('event', expect.any(Object));
-    });
-
-    it('applies batna effects', async () => {
-      const state = (engine as any).state;
-      const vendor = state.agents.find((a: Agent) => a.id === 'vendor');
-      const initialBatna = vendor!.batnaU;
-
-      await (engine as any).applyEventEffects({ batna: { vendor: -0.06 } });
-
-      expect(vendor!.batnaU).toBeLessThan(initialBatna);
-    });
-
-    it('applies weight effects', async () => {
-      const state = (engine as any).state;
-      const vendor = state.agents.find((a: Agent) => a.id === 'vendor');
-      const initialWeight = vendor!.w.price;
-
-      await (engine as any).applyEventEffects({ weight: { vendor: { price: 0.1 } } });
-
-      expect(vendor!.w.price).toBeGreaterThan(initialWeight);
-    });
-
-    it('applies trust effects globally', async () => {
-      const state = (engine as any).state;
-      const initialTrust = state.trust.buyer.vendor;
-
-      await (engine as any).applyEventEffects({ trust: -0.08 });
-
-      expect(state.trust.buyer.vendor).toBeLessThan(initialTrust);
     });
   });
 

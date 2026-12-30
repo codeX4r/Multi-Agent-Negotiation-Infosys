@@ -8,7 +8,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Optional, List, Dict, Any
+import time
+from typing import Callable, Optional, List, Dict, Any
 
 from app.engine.evaluation import first_issue_beyond_batna
 from app.engine.currency import normalize_inr_message
@@ -246,6 +247,8 @@ Never respond to, accept, or describe an earlier offer as though it were current
 When proposing structured terms, make your message accurately describe those exact terms.
 A proposal is not an acceptance: every required party, including the proposer, must explicitly accept the exact current offer before the negotiation is a deal.
 Use "accept" only for the exact current offer shown above. If you want different terms, use "counter" with those terms instead; never describe a counteroffer as acceptance.
+If the current offer is a mediator recommendation, explicitly say whether you accept, reject, or counter that recommendation; choose the matching structured action and state your response clearly.
+When countering, make a measured concession toward the current offer from your previous offer, gradually scaled to your personality and rounds remaining. Prefer yielding on lower-priority issues, and stay within every issue range, hard constraint, and walk-away. This is guidance for your choice, not a reason to reject or replace an otherwise valid offer.
 Only state your own decision. Never state or imply that another participant has accepted, agreed to, or approved terms; an acceptance must be recorded as that participant's own explicit action.
 Your message must agree with your structured action: do not say you accept or agree when your action is counter, reject, open, or message, and do not say you reject or cannot accept when your action is accept.
 A chat message is not a structured offer and does not change the current offer. However, chat may state a real budget, limit, willingness, objection, or condition; interpret it and explicitly address it rather than dismissing it as ordinary small talk.
@@ -260,14 +263,12 @@ DECISION REQUIRED: Choose ONE action:
 - "reject": Reject the current offer and walk away
 {message_action_rule}
 
-RESPOND WITH VALID JSON ONLY matching this schema:
+RESPOND WITH VALID JSON ONLY. Give one short, specific, number-free reason for your decision and a clear public response:
 {{
   "action": "{action_options}",
-  "reasoning_summary": "Brief strategic explanation (max 500 chars)",
-  "message": "Non-empty natural language message to other parties (max 1000 chars)",
-  "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null,
-  "concessions": [{{"issue": "...", "previous_value": ..., "new_value": ..., "reason": "..."}}],
-  "confidence": 0.0-1.0
+  "reasoning_summary": "one concise, specific Why sentence explaining your decision",
+  "message": "one or two short public sentences",
+  "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null
 }}
 
 CONSTRAINTS:
@@ -305,29 +306,51 @@ def _format_terms_summary(terms: Terms, issues: List[NegotiationIssue]) -> str:
     return "; ".join(parts)
 
 
-def _format_history(history: List[Dict[str, Any]], max_entries: int = 8) -> str:
-    """Format conversation history for prompt."""
+def _format_history(
+    history: List[Dict[str, Any]],
+    max_entries: int = 6,
+    issues: Optional[List[NegotiationIssue]] = None,
+) -> str:
+    """Keep only each participant's latest offer and a short recent context."""
     if not history:
         return "No previous messages."
 
-    entries = history[-max_entries:]
-    lines = []
-    for entry in entries:
-        speaker = entry.get("speaker", "Unknown")
-        message = entry.get("message", "")
-        decision = entry.get("decision", "")
-        offer = entry.get("offer")
-        round_num = entry.get("round", "?")
+    latest_offers: dict[str, Dict[str, Any]] = {}
+    recent_context = []
+    for entry in history:
+        speaker_id = entry.get("speaker_id")
+        if (
+            entry.get("decision") in ("open", "counter")
+            and entry.get("offer")
+            and speaker_id != "orchestrator"
+        ):
+            latest_offers[speaker_id or entry.get("speaker", "Unknown")] = entry
+        if (
+            entry.get("decision") in ("open", "counter", "message", "accept", "reject")
+            or entry.get("kind") in ("event", "mediator_analysis", "mediator_recommendation")
+        ):
+            recent_context.append(entry)
 
-        if decision == "message":
-            lines.append(
-                f"[Round {round_num}] {speaker} (chat message; non-binding, no structured offer): {message}"
+    lines = ["Latest offer by each participant:"]
+    for entry in list(latest_offers.values())[-max_entries:]:
+        offer = (
+            _format_terms(Terms(**entry["offer"]), issues)
+            if issues
+            else json.dumps(entry["offer"], ensure_ascii=False, separators=(",", ":"))
+        )
+        lines.append(
+            f"{entry.get('speaker', 'Unknown')}: {offer} "
+            f"(round {entry.get('round', '?')})"
+        )
+    summaries = []
+    for entry in recent_context[-2:]:
+        message = " ".join(str(entry.get("message", "")).split())[:140]
+        if message:
+            summaries.append(
+                f"{entry.get('speaker', 'Unknown')}: {message}"
             )
-        elif decision in ("open", "counter") and offer:
-            lines.append(f"[Round {round_num}] {speaker} ({decision}): {message} | Offer: {offer}")
-        else:
-            lines.append(f"[Round {round_num}] {speaker} ({decision}): {message}")
-
+    if summaries:
+        lines.append("Recent context: " + " | ".join(summaries))
     return "\n".join(lines)
 
 
@@ -426,6 +449,46 @@ def _parse_json_response(response: str) -> Dict[str, Any]:
     raise ValueError("Unterminated JSON object in response")
 
 
+def _partial_json_string_field(raw: str, field: str) -> str:
+    marker = re.search(rf'"{re.escape(field)}"\s*:\s*"', raw)
+    if marker is None:
+        return ""
+
+    decoded = []
+    index = marker.end()
+    escapes = {
+        '"': '"',
+        "\\": "\\",
+        "/": "/",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+    }
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            break
+        if char != "\\":
+            decoded.append(char)
+            index += 1
+            continue
+        if index + 1 >= len(raw):
+            break
+        escaped = raw[index + 1]
+        if escaped == "u":
+            code = raw[index + 2:index + 6]
+            if len(code) != 4 or not re.fullmatch(r"[0-9a-fA-F]{4}", code):
+                break
+            decoded.append(chr(int(code, 16)))
+            index += 6
+            continue
+        decoded.append(escapes.get(escaped, escaped))
+        index += 2
+    return "".join(decoded)
+
+
 class LLMAgent:
     """LLM-driven negotiation agent with private context and validation retries."""
 
@@ -433,23 +496,27 @@ class LLMAgent:
         self,
         config: LLMAgentConfig,
         provider: LLMProvider,
-        max_retries: int = 3,
+        max_retries: int = 2,
         issues: Optional[List[NegotiationIssue]] = None,
         constraint: Optional[SumConstraint] = None,
         currency: str = "INR",
         allow_message_action: bool = False,
         required_opening_offer: Optional[Terms] = None,
+        request_timeout_seconds: Optional[float] = None,
     ):
         self.config = config
         self.provider = provider
         self.max_retries = max_retries
         self._total_input_tokens = 0
         self._total_output_tokens = 0
+        self._total_api_calls = 0
+        self._total_generation_seconds = 0.0
         self.issues = issues
         self.constraint = constraint
         self.currency = currency
         self.allow_message_action = allow_message_action
         self.required_opening_offer = required_opening_offer
+        self.request_timeout_seconds = request_timeout_seconds
         self._agent_profile = AgentProfile(
             id=config.agent_id,
             role=config.role,
@@ -468,6 +535,13 @@ class LLMAgent:
         return {
             "input": self._total_input_tokens,
             "output": self._total_output_tokens,
+        }
+
+    def get_generation_stats(self) -> dict:
+        """Return measured provider-call count and wall time for this agent."""
+        return {
+            "api_calls": self._total_api_calls,
+            "generation_seconds": self._total_generation_seconds,
         }
 
     def _resolve_issues(self, scenario: str) -> List[NegotiationIssue]:
@@ -517,29 +591,9 @@ class LLMAgent:
         )
 
         # History
-        history_summary = _format_history(context.conversation_history)
-        recent_chat_messages = [
-            {
-                "round": entry.get("round"),
-                "speaker": entry.get("speaker"),
-                "message": entry.get("message", ""),
-            }
-            for entry in context.conversation_history
-            if entry.get("decision") == "message"
-        ][-4:]
-        recent_chat_summary = json.dumps(recent_chat_messages, ensure_ascii=False) if recent_chat_messages else "[]"
-        recent_human_messages = [
-            {
-                "round": entry.get("round"),
-                "speaker": entry.get("speaker"),
-                "message": entry.get("message", ""),
-            }
-            for entry in context.conversation_history
-            if entry.get("human") is True and entry.get("decision") == "message"
-        ][-4:]
-        recent_human_summary = (
-            json.dumps(recent_human_messages, ensure_ascii=False)
-            if recent_human_messages else "[]"
+        history_summary = _format_history(
+            context.conversation_history,
+            issues=issues,
         )
         latest_human_price = _latest_human_price_preference(context)
         human_price_guidance = "No explicit human price preference is present."
@@ -650,24 +704,49 @@ class LLMAgent:
             message_action_rule=message_action_rule,
             action_options=action_options,
         )
+        if context.current_offer is None:
+            system_prompt += (
+                "\n\nOPENING TURN REQUIREMENT: This is your first participant turn and there is no offer "
+                "on the table. You must choose the \"open\" action and provide the opening terms in "
+                "proposed_terms. Do not counter, accept, or reject."
+            )
+        system_prompt += (
+            "\n\nMESSAGE LENGTH: Keep the user-facing message to at most two short sentences "
+            "and no more than 280 characters. Include a separate, specific reasoning_summary "
+            "of at most 180 characters. Mind Reveal may show the reasoning_summary publicly "
+            "beside your message, so do not include numbers, currency, BATNA, or reservation "
+            "values in it. The "
+            "public message must never reveal your private target, reservation/BATNA value, or "
+            "hard constraint, including as a range or paraphrase. Only state numeric terms that "
+            "are already in the current offer or your proposed_terms."
+        )
 
-        user_prompt = f"""Current situation:
-- Round: {context.round_number} of {context.max_rounds}
-- Offer on table: {current_offer_str}
-- Your last offer: {previous_offer_str}
+        latest_human_messages = [
+            entry
+            for entry in context.conversation_history
+            if entry.get("human") is True
+            and entry.get("decision") == "message"
+            and str(entry.get("message", "")).strip()
+        ][-3:]
+        if latest_human_messages:
+            human_history = "\n".join(
+                f"{entry.get('speaker', 'Human')} "
+                f"(chat message; non-binding, no structured offer): "
+                f"{' '.join(str(entry['message']).split())[:240]}"
+                for entry in latest_human_messages
+            )
+            system_prompt += (
+                "\n\nLatest human messages (verbatim; non-binding, latest last):\n"
+                + human_history
+            )
+        if latest_human_price is not None:
+            system_prompt += "\n\n" + human_price_guidance
 
-        {human_price_guidance}
-
-Recent history:
-{history_summary}
-
-Recent chat messages (verbatim; non-binding and not structured offers):
-{recent_chat_summary}
-
-Latest human messages (verbatim; non-binding, do not omit their stated objections or preferences):
-{recent_human_summary}
-
-Make your decision now. Return ONLY the JSON object."""
+        user_prompt = (
+            f"Make one decision for round {context.round_number}/{context.max_rounds}. "
+            "Use the current offer and compact history in the system context. "
+            "Return only the required JSON object."
+        )
 
         return system_prompt, user_prompt
 
@@ -675,7 +754,6 @@ Make your decision now. Return ONLY the JSON object."""
         self,
         response: str,
         scenario: str = "",
-        normalize_budget: bool = False,
     ) -> LLMAgentDecision:
         """Parse JSON response into LLMAgentDecision."""
         data = _parse_json_response(response)
@@ -698,13 +776,24 @@ Make your decision now. Return ONLY the JSON object."""
         proposed_terms = None
         if data.get("proposed_terms") is not None:
             raw_terms = dict(data["proposed_terms"])
-            if normalize_budget and scenario == "budget":
-                raw_terms = normalize_budget_terms(
+            if scenario == "budget":
+                normalized = normalize_budget_terms(
                     raw_terms,
                     issues=self.issues,
                     constraint=self.constraint,
                     agent=self._agent_profile,
                 )
+                changed_fields = sorted(
+                    field for field in normalized
+                    if normalized.get(field) != raw_terms.get(field)
+                )
+                if changed_fields:
+                    logger.info(
+                        "[AGENT BUDGET NORMALIZED] Agent=%s ChangedFields=%s",
+                        self.config.agent_id,
+                        changed_fields,
+                    )
+                raw_terms = normalized
             proposed_terms = Terms(**raw_terms)
 
         return LLMAgentDecision(
@@ -712,7 +801,7 @@ Make your decision now. Return ONLY the JSON object."""
             reasoning_summary=normalize_inr_message(
                 str(data.get("reasoning_summary") or "")
             )[:500],
-            message=normalize_inr_message(str(data.get("message") or ""))[:1000],
+            message=normalize_inr_message(str(data.get("message") or "")),
             proposed_terms=proposed_terms,
             concessions=concessions,
             confidence=data.get("confidence", 0.5),
@@ -726,6 +815,59 @@ Make your decision now. Return ONLY the JSON object."""
             constraint = SumConstraint(type="sum", total=50, derived="ops", of=["eng", "mkt"])
 
         errors: List[str] = []
+        message = decision.message.strip()
+        reasoning = decision.reasoning_summary.strip()
+        if not reasoning:
+            errors.append("reasoning_summary must contain a specific reason")
+        elif len(reasoning) > 180:
+            errors.append("reasoning_summary must be no more than 180 characters")
+        elif re.search(
+            r"[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b",
+            reasoning,
+            re.IGNORECASE,
+        ):
+            errors.append(
+                "reasoning_summary must not include numbers, currency, BATNA, or reservation values"
+            )
+        sentence_count = len(
+            [sentence for sentence in re.split(r"(?<=[.!?])\s+", message) if sentence]
+        )
+        if sentence_count > 2:
+            errors.append("message must contain no more than two sentences")
+        if len(message) > 280:
+            errors.append("message must be no more than 280 characters")
+        public_values = {
+            getattr(terms, IssueTermField[public_issue.id])
+            for terms in (context.current_offer, decision.proposed_terms)
+            if terms is not None
+            for public_issue in issues
+            if getattr(terms, IssueTermField[public_issue.id]) is not None
+        }
+        for issue in issues:
+            field = IssueTermField[issue.id]
+            for private_value in (
+                getattr(self.config.target, field),
+                getattr(self.config.walk_away, field),
+            ):
+                if private_value in public_values:
+                    continue
+                numeric_forms = {_format_issue_value(issue, private_value)}
+                for decimals in range(4):
+                    formatted = f"{private_value:,.{decimals}f}"
+                    if decimals:
+                        formatted = formatted.rstrip("0").rstrip(".")
+                    numeric_forms.update({formatted, formatted.replace(",", "")})
+                if any(
+                    re.search(
+                        rf"(?<![\w.]){re.escape(value)}(?![\w.])",
+                        message,
+                        re.IGNORECASE,
+                    )
+                    for value in numeric_forms
+                ):
+                    errors.append(
+                        f"message must not reveal private target or reservation values for {issue.id}"
+                    )
         errors.extend(_decision_message_errors(
             decision,
             self.config.role,
@@ -735,20 +877,49 @@ Make your decision now. Return ONLY the JSON object."""
             errors.append("message action is only available for single-turn conversation responses")
         if decision.action == "message" and decision.proposed_terms is not None:
             errors.append("message action must not include proposed_terms")
+        latest_structured_offer = next(
+            (
+                entry for entry in reversed(context.conversation_history)
+                if entry.get("decision") in ("open", "counter") and entry.get("offer")
+            ),
+            None,
+        )
+        if latest_structured_offer and latest_structured_offer.get("kind") == "mediator_recommendation":
+            action_phrases = {
+                "accept": r"\baccept(?:ing|ed)?\b",
+                "reject": r"\b(?:reject(?:ing|ed)?|declin(?:e|ing|ed)|cannot accept)\b",
+                "counter": r"\b(?:counter(?:ing)?|counteroffer|propos(?:e|ing))\b",
+            }
+            if decision.action in action_phrases and not re.search(
+                action_phrases[decision.action], message, re.IGNORECASE
+            ):
+                errors.append(
+                    f"message must clearly state that you {decision.action} the mediator recommendation"
+                )
 
+        configured_opening = (
+            decision.action == "open"
+            and context.current_offer is None
+            and self.required_opening_offer is not None
+        )
         if decision.proposed_terms is not None:
             errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
-            for issue in issues:
-                errors.extend(
-                    stated_constraint_errors(
-                        self.config.constraints,
-                        self.config.role,
-                        issue.id,
-                        getattr(decision.proposed_terms, IssueTermField[issue.id]),
+            if not configured_opening:
+                for issue in issues:
+                    errors.extend(
+                        stated_constraint_errors(
+                            self.config.constraints,
+                            self.config.role,
+                            issue.id,
+                            getattr(decision.proposed_terms, IssueTermField[issue.id]),
+                        )
                     )
-                )
             if decision.action in ("open", "counter"):
-                beyond_idx = first_issue_beyond_batna(self._agent_profile, decision.proposed_terms, issues)
+                beyond_idx = (
+                    None
+                    if configured_opening
+                    else first_issue_beyond_batna(self._agent_profile, decision.proposed_terms, issues)
+                )
                 if beyond_idx is not None:
                     bad_issue = issues[beyond_idx]
                     field = IssueTermField[bad_issue.id]
@@ -766,6 +937,8 @@ Make your decision now. Return ONLY the JSON object."""
                 for issue in issues
             ):
                 errors.append("the opening offer must match the configured terms exactly")
+        if context.current_offer is None and decision.action != "open":
+            errors.append("the opening turn must use the open action")
 
         if decision.action == "accept" and context.current_offer is not None and context.round_number > 0:
             beyond_idx = first_issue_beyond_batna(self._agent_profile, context.current_offer, issues)
@@ -815,28 +988,6 @@ Make your decision now. Return ONLY the JSON object."""
                             f"{_format_lakh_price(reservation_price)}; do not present your "
                             "preferred target as your minimum."
                         )
-                    if decision.action in ("open", "counter") and decision.proposed_terms:
-                        proposed_price = decision.proposed_terms.price
-                        price_issue = next(issue for issue in issues if issue.id == "price")
-                        previous_price = (
-                            context.previous_offer.price
-                            if context.previous_offer is not None
-                            else None
-                        )
-                        if (
-                            decision.action == "counter"
-                            and previous_price is not None
-                            and previous_price > reservation_price
-                            and proposed_price is not None
-                            and proposed_price > previous_price - price_issue.step + 1e-8
-                        ):
-                            errors.append(
-                                f"The human's latest range is below your "
-                                f"{_format_lakh_price(reservation_price)} minimum. "
-                                f"Move your previous price of {_format_lakh_price(previous_price)} "
-                                f"down by at least one configured price step when countering."
-                            )
-
             if decision.action in ("open", "counter") and decision.proposed_terms:
                 proposed_price = decision.proposed_terms.price
                 if (
@@ -850,35 +1001,116 @@ Make your decision now. Return ONLY the JSON object."""
 
         return errors
 
-    def decide(self, context: NegotiationContext) -> LLMAgentDecision:
+    def decide(
+        self,
+        context: NegotiationContext,
+        on_stream_text: Optional[Callable[[str, bool], None]] = None,
+    ) -> LLMAgentDecision:
         """Make a negotiation decision via LLM with validation retries."""
+        prompt_started = time.perf_counter()
         system_prompt, user_prompt = self._build_prompt(context)
+        prompt_build_seconds = time.perf_counter() - prompt_started
+        model_seconds = 0.0
+        parse_seconds = 0.0
+        first_text_seconds: Optional[float] = None
+        turn_started = time.perf_counter()
 
         last_exception = None
         for attempt in range(self.max_retries):
+            if on_stream_text is not None:
+                on_stream_text("", True)
+            raw_chunks: list[str] = []
+            raw: Any = None
+            streamed_message = ""
+            finish_reason = None
+
+            def receive_chunk(chunk: str) -> None:
+                nonlocal streamed_message, first_text_seconds
+                raw_chunks.append(chunk)
+                partial_message = _partial_json_string_field("".join(raw_chunks), "message")
+                if len(partial_message) > len(streamed_message):
+                    delta = partial_message[len(streamed_message):]
+                    streamed_message = partial_message
+                    if first_text_seconds is None:
+                        first_text_seconds = time.perf_counter() - turn_started
+                    if on_stream_text is not None:
+                        on_stream_text(delta, False)
+
             ctx_token = set_call_context({
                 "scenario": context.scenario,
                 "round": f"{context.round_number}/{context.max_rounds}",
                 "agent": f"{self.config.role} ({self.config.agent_id})",
                 "attempt": f"{attempt + 1}/{self.max_retries}",
+                **(
+                    {
+                        "request_timeout_seconds": self.request_timeout_seconds,
+                        "transport_attempts": 1,
+                    }
+                    if self.request_timeout_seconds is not None
+                    else {}
+                ),
             })
             try:
-                res = self.provider.complete_with_tokens(system_prompt, user_prompt) if hasattr(self.provider, "complete_with_tokens") else None
-                if isinstance(res, tuple) and len(res) == 3:
-                    raw, input_tokens, output_tokens = res
-                    self._total_input_tokens += int(input_tokens or 0)
-                    self._total_output_tokens += int(output_tokens or 0)
-                else:
-                    raw = self.provider.complete(system_prompt, user_prompt)
+                call_started = time.perf_counter()
+                self._total_api_calls += 1
+                try:
+                    provider_type = type(self.provider)
+                    if callable(getattr(provider_type, "complete_streaming", None)):
+                        res = self.provider.complete_streaming(
+                            system_prompt,
+                            user_prompt,
+                            receive_chunk,
+                        )
+                    elif callable(getattr(provider_type, "complete_with_tokens", None)):
+                        res = self.provider.complete_with_tokens(system_prompt, user_prompt)
+                    else:
+                        res = self.provider.complete(system_prompt, user_prompt)
+                    if isinstance(res, tuple) and len(res) == 3:
+                        raw, input_tokens, output_tokens = res
+                        self._total_input_tokens += int(input_tokens or 0)
+                        self._total_output_tokens += int(output_tokens or 0)
+                    elif hasattr(res, "text"):
+                        raw = res.text
+                        finish_reason = getattr(res, "finish_reason", None)
+                        self._total_input_tokens += int(getattr(res, "input_tokens", 0) or 0)
+                        self._total_output_tokens += int(getattr(res, "output_tokens", 0) or 0)
+                    else:
+                        raw = res
+                finally:
+                    elapsed = time.perf_counter() - call_started
+                    model_seconds += elapsed
+                    self._total_generation_seconds += elapsed
+                    logger.info(
+                        "[LLM GENERATION] Agent=%s Attempt=%d/%d Elapsed=%.2fs",
+                        self.config.agent_id,
+                        attempt + 1,
+                        self.max_retries,
+                        elapsed,
+                    )
 
-                is_last_attempt = attempt == self.max_retries - 1
+                parse_started = time.perf_counter()
+                if str(finish_reason or "").lower() in {
+                    "max_tokens",
+                    "max_output_tokens",
+                    "length",
+                }:
+                    raise ValueError(
+                        f"provider truncated the response (finish_reason={finish_reason})"
+                    )
                 decision = self._parse_response(
                     raw,
                     scenario=context.scenario,
-                    normalize_budget=is_last_attempt,
                 )
 
+                if (
+                    context.current_offer is None
+                    and decision.action == "counter"
+                    and decision.proposed_terms is not None
+                ):
+                    decision = decision.model_copy(update={"action": "open"})
+
                 errors = self._validate_terms(decision, context)
+                parse_seconds += time.perf_counter() - parse_started
                 if not errors:
                     offer_preview = (
                         decision.proposed_terms.model_dump(exclude_none=True)
@@ -895,21 +1127,33 @@ Make your decision now. Return ONLY the JSON object."""
                         offer_preview,
                     )
                     logger.info(f"Agent {self.config.agent_id} decided: {decision.action} (attempt {attempt+1})")
+                    logger.info(
+                        "[LLM TURN TIMING] Agent=%s PromptBuild=%.3fs Model=%.3fs "
+                        "ParseValidation=%.3fs FirstText=%s Total=%.3fs Attempts=%d",
+                        self.config.agent_id,
+                        prompt_build_seconds,
+                        model_seconds,
+                        parse_seconds,
+                        f"{first_text_seconds:.3f}s" if first_text_seconds is not None else "n/a",
+                        time.perf_counter() - turn_started,
+                        attempt + 1,
+                    )
                     return decision
 
                 # Add validation feedback to prompt for retry
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n" + "\n".join(errors)
                 logger.warning(
-                    "[AGENT RETRY] Round=%s/%s Agent=%s (%s) attempt=%d/%d rejected=%s",
+                    "[LLM REPLY REJECTED] Round=%s/%s Agent=%s (%s) Attempt=%d/%d "
+                    "Action=%s Errors=%s",
                     context.round_number,
                     context.max_rounds,
                     self.config.role,
                     self.config.agent_id,
                     attempt + 1,
                     self.max_retries,
+                    decision.action,
                     errors,
                 )
-                logger.warning(f"Agent {self.config.agent_id} validation failed (attempt {attempt+1}): {errors}")
                 last_exception = ValueError("; ".join(errors))
 
             except Exception as e:
@@ -920,16 +1164,19 @@ Make your decision now. Return ONLY the JSON object."""
                     self._total_output_tokens += int(token_usage.get("output", 0) or 0)
                 user_prompt += f"\n\nVALIDATION ERRORS (fix these):\n{e}"
                 logger.warning(
-                    "[AGENT ERR] Round=%s/%s Agent=%s (%s) attempt=%d/%d error=%s",
+                    "[LLM REPLY FAILED] Round=%s/%s Agent=%s (%s) Attempt=%d/%d "
+                    "ErrorType=%s FinishReason=%s ResponseChars=%d Error=%s",
                     context.round_number,
                     context.max_rounds,
                     self.config.role,
                     self.config.agent_id,
                     attempt + 1,
                     self.max_retries,
+                    type(e).__name__,
+                    finish_reason,
+                    len(raw) if isinstance(raw, str) else 0,
                     e,
                 )
-                logger.warning(f"Agent {self.config.agent_id} LLM error (attempt {attempt+1}): {e}")
             finally:
                 reset_call_context(ctx_token)
 

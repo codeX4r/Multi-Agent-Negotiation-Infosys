@@ -229,12 +229,6 @@ describe('backend adapter', () => {
     expect(buildBackendVendorConfig(engineConfig)).toMatchObject({
       currency: 'INR',
       opener_id: 'vendor',
-      opening_offer: {
-        price: 1250000,
-        delivery_days: 40,
-        warranty_months: 6,
-        payment_days: 0,
-      },
       rounds_limit: 10,
       deadlock_after_stalled_rounds: 2,
       issues: [
@@ -268,12 +262,7 @@ describe('backend adapter', () => {
     }));
 
     expect(config.opener_id).toBe('recruiter');
-    expect(config.opening_offer).toEqual({
-      salary: 14,
-      bonus: 0,
-      start: 3,
-      remote: 2,
-    });
+    expect(config.opening_offer).toBeUndefined();
     expect(config.currency).toBe('INR');
     expect(config.parties.map(({ id, role }) => [id, role])).toEqual([
       ['candidate', 'Candidate'],
@@ -321,12 +310,7 @@ describe('backend adapter', () => {
       derived: 'ops',
       of: ['eng', 'mkt'],
     });
-    expect(config.opening_offer).toEqual({
-      eng: 28,
-      mkt: 14,
-      ops: 8,
-      timeline: 9,
-    });
+    expect(config.opening_offer).toBeUndefined();
     expect(config.currency).toBe('INR');
     expect(config.issues.find(({ id }) => id === 'ops')).toMatchObject({
       min: 5,
@@ -459,6 +443,31 @@ describe('backend adapter', () => {
     expect(update.state.accepts).toEqual(['buyer', 'finance']);
   });
 
+  it('preserves specific private LLM reasons and generation source for Mind Reveal', () => {
+    const responseWithPrivateReason = {
+      ...response,
+      transcript: [
+        {
+          ...response.transcript[0],
+          reasoning: 'The current price is within my reservation boundary.',
+          generation_source: 'llm' as const,
+        },
+        ...response.transcript.slice(1),
+      ],
+    };
+
+    const update = adaptBackendResult(
+      responseWithPrivateReason,
+      baseState,
+      [vendor, buyer, { ...buyer, id: 'finance', name: 'Finance', seat: 3 }],
+    );
+
+    expect(update.transcript[0].rationale).toBe(
+      'The current price is within my reservation boundary.',
+    );
+    expect(update.transcript[0].generationSource).toBe('llm');
+  });
+
   it('maps accepted parties on a non-deal result from their latest decisions', () => {
     const breakdownResult = {
       ...response,
@@ -546,7 +555,7 @@ describe('backend adapter', () => {
     expect(update.transcript.at(-1)?.kind).toBe('breakdown');
   });
 
-  it('maps Job terms and unanimous acceptance to all three Arena parties', () => {
+  it('maps Job terms and acceptance from all other parties', () => {
     const participants = [
       { ...vendor, id: 'candidate', name: 'Candidate' },
       { ...buyer, id: 'recruiter', name: 'Recruiter' },
@@ -615,7 +624,7 @@ describe('backend adapter', () => {
     expect(update.state.agents.map((agent) => agent.id)).toEqual([
       'candidate', 'recruiter', 'manager',
     ]);
-    expect(update.state.accepts).toEqual(['candidate', 'recruiter', 'manager']);
+    expect(update.state.accepts).toEqual(['candidate', 'manager']);
   });
 
   it('does not display acceptances from before the latest counteroffer', () => {
@@ -819,6 +828,9 @@ describe('backend adapter', () => {
       stalledRounds: 3,
       risk: 0.71,
       threshold: 3,
+      meaningfulProgress: false,
+      detected: true,
+      status: 'deadlock',
     });
   });
 
@@ -1068,6 +1080,16 @@ describe('backend adapter', () => {
   });
 
   it('posts the selected Job config to the backend', async () => {
+    const progressEntry = {
+      round: 1,
+      speaker: 'Candidate',
+      speaker_id: 'candidate',
+      decision: 'accept',
+      utility: 0.7,
+      message: 'I accept the current proposal.',
+      offer: null,
+      reasoning: 'The terms work.',
+    };
     const jobResponse = {
       scenario: 'job',
       outcome: 'deal',
@@ -1075,10 +1097,16 @@ describe('backend adapter', () => {
       rounds: 3,
       final_terms: { salary: 18, bonus: 1, start: 5, remote: 3 },
       satisfaction: { Candidate: 0.7, Recruiter: 0.6, 'Hiring Mgr': 0.7 },
-      transcript: [],
+      transcript: [progressEntry],
     };
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify(jobResponse), { status: 200 }),
+      new Response([
+        `event: transcript\ndata: ${JSON.stringify(progressEntry)}\n\n`,
+        `event: result\ndata: ${JSON.stringify(jobResponse)}\n\n`,
+      ].join(''), {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
     );
     vi.stubGlobal('fetch', fetchMock);
     const scenario = SCENARIOS.job;
@@ -1096,7 +1124,10 @@ describe('backend adapter', () => {
       autonomy: 2,
     }));
 
-    await runBackendScenarioNegotiation('job', config);
+    const streamedEntries: unknown[] = [];
+    await runBackendScenarioNegotiation('job', config, undefined, (entry) => {
+      streamedEntries.push(entry);
+    });
 
     const requestBody = JSON.parse(fetchMock.mock.calls[0][1].body as string);
     expect(requestBody).toMatchObject({
@@ -1104,6 +1135,10 @@ describe('backend adapter', () => {
       max_rounds: 12,
       config,
     });
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      'http://127.0.0.1:8000/api/v1/negotiate/run/stream',
+    );
+    expect(streamedEntries).toEqual([progressEntry]);
   });
 
   it('identifies a network failure so the Arena can start its scripted fallback', async () => {

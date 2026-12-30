@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   runBackendNegotiation,
+  runBackendNegotiationStream,
   toBackendPersonality,
+  type BackendTranscriptEntry,
 } from "@/features/arena/backend-simulation-api";
 
 describe("backend simulation API", () => {
@@ -202,4 +204,75 @@ describe("backend simulation API", () => {
     expect(response.final_terms).toEqual(terms);
     expect(response.transcript[0].offer).toEqual(terms);
   });
+
+  it.each(["vendor", "job", "budget"] as const)(
+    "delivers each %s transcript event before the final result",
+    async (scenario) => {
+      const terms = scenario === "vendor"
+        ? { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 }
+        : scenario === "job"
+          ? { salary: 18, bonus: 1.5, start: 5, remote: 3 }
+          : { eng: 20, mkt: 15, ops: 15, timeline: 6 };
+      const entry = {
+        round: 1,
+        speaker: "Participant",
+        speaker_id: "participant",
+        decision: "counter",
+        utility: 0.7,
+        message: "Here is my proposal.",
+        offer: terms,
+        reasoning: "Responding to the latest offer.",
+      };
+      const result = {
+        scenario,
+        outcome: "breakdown",
+        outcome_reason: "Round limit reached.",
+        rounds: 1,
+        final_terms: null,
+        satisfaction: {},
+        transcript: [entry],
+      };
+      const encoder = new TextEncoder();
+      let resultEventSent = false;
+      const responseBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            `event: transcript\ndata: ${JSON.stringify(entry)}\n\n`,
+          ));
+          setTimeout(() => {
+            resultEventSent = true;
+            controller.enqueue(encoder.encode(
+              `event: result\ndata: ${JSON.stringify(result)}\n\n`,
+            ));
+            controller.close();
+          }, 10);
+        },
+      });
+      const fetchMock = vi.fn().mockResolvedValue(new Response(responseBody, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      const received: BackendTranscriptEntry[] = [];
+      let receivedBeforeFinal = false;
+
+      const response = await runBackendNegotiationStream({
+        scenario,
+        opener_personality: "collaborative",
+        responder_personality: "collaborative",
+        max_rounds: 4,
+      }, (transcriptEntry) => {
+        receivedBeforeFinal = !resultEventSent;
+        received.push(transcriptEntry);
+      });
+
+      expect(received).toEqual([entry]);
+      expect(receivedBeforeFinal).toBe(true);
+      expect(response.outcome).toBe("breakdown");
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:8000/api/v1/negotiate/run/stream",
+        expect.objectContaining({ method: "POST" }),
+      );
+    },
+  );
 });

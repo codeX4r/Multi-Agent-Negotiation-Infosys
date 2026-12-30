@@ -101,6 +101,7 @@ class TokenUsage(BaseModel):
 class MediationResponse(BaseModel):
     """LLM mediator analysis and a validated recommendation."""
     analysis: str = Field(min_length=1, max_length=4000)
+    recommendation_message: str = Field(min_length=1, max_length=4000)
     reasoning: str = Field(min_length=1, max_length=4000)
     terms: dict[str, Any]
     token_usage: TokenUsage | None = None
