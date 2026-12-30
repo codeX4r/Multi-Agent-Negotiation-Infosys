@@ -2,6 +2,7 @@
 
 import React, { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
 import './arena.css';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
@@ -1016,6 +1017,16 @@ export function ArenaScreen() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void handleSend();
                   }}
+                />
+
+                <VoiceMicButton
+                  scenarioId={scenario.id}
+                  disabled={!myTurn}
+                  onTranscript={(spoken) => {
+                    setDraft((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+                    msgInputRef.current?.focus();
+                  }}
+                  onError={(msg) => showToast(msg)}
                 />
 
                 <div className="toneprev" data-tip="Live tone preview (trained classifier)">
