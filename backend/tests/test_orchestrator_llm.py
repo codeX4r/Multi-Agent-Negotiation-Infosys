@@ -1275,6 +1275,29 @@ def test_model_timeout_retries_once_then_uses_fallback(scenario, caplog):
     assert generation["llm_turns"] == 0
     assert generation["fallback_turns"] == len(config.parties)
     assert "ErrorType=TimeoutError" in caplog.text
+    participant_turns = [
+        entry for entry in result["transcript"]
+        if entry.get("speaker_id") in {party.id for party in config.parties}
+        and entry.get("decision") in {"open", "counter", "accept", "reject"}
+    ]
+    assert len(participant_turns) == len(config.parties)
+    for entry in participant_turns:
+        reason = entry["reasoning"]
+        lowered = reason.lower()
+        assert reason
+        assert not any(character.isdigit() or character in "₹$€£¥" for character in reason)
+        assert not any(
+            private_term in lowered
+            for private_term in ("batna", "walk-away", "reservation", "reserve")
+        )
+        assert any(
+            issue.id.replace("_", " ").lower() in lowered
+            for issue in config.issues
+        )
+        if entry["decision"] == "open":
+            assert "opened" in lowered
+        elif entry["decision"] == "counter":
+            assert "countered" in lowered
 
 
 def test_mediation_threshold_leaves_at_least_one_round_for_responses():

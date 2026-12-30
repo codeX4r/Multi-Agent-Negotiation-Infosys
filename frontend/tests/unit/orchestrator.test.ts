@@ -620,19 +620,24 @@ describe('Orchestrator', () => {
       config.orchestrator.autonomy = 2;
       seedOffers(state);
       hooks.mediatorTurn.mockRejectedValueOnce(
-        new Error('FastAPI mediation endpoint http://127.0.0.1:8000/api/v1/negotiate/mediate could not be reached'),
+        new Error('HTTP 503: {"error":{"message":"Spikes in demand are usually temporary."}}'),
       );
       const originalTranscript = [...state.transcript];
 
       await (engine as any).resolveDeadlock();
 
+      const publicMessage =
+        "Mediation is currently unavailable. We couldn't generate a suitable resolution, so the negotiation ended without an agreement.";
+      const transcriptText = JSON.stringify(state.transcript);
       expect(state.status).toBe('breakdown');
-      expect(state.endReason).toContain('Mediation failed: FastAPI mediation endpoint');
+      expect(state.endReason).toBe(publicMessage);
       expect(state.transcript.slice(0, originalTranscript.length)).toEqual(originalTranscript);
       expect(state.transcript.at(-1)).toMatchObject({
         kind: 'breakdown',
-        text: expect.stringContaining('Mediation failed'),
+        text: expect.stringContaining(publicMessage),
       });
+      expect(transcriptText).not.toContain('HTTP 503');
+      expect(transcriptText).not.toContain('Spikes in demand');
       expect(state.deadlock.detections?.[0].resolution).toBe('breakdown');
       expect(state.mediations ?? []).toHaveLength(0);
     });

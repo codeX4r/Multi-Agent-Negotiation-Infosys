@@ -12,7 +12,7 @@ import time
 from llm_wording_engine.llm_client import LLMError, get_gemini_telemetry
 from typing import Callable, Optional
 
-from app.engine.llm_agent import LLMAgent
+from app.engine.llm_agent import LLMAgent, build_mind_reveal_reasoning
 from app.schemas.llm_negotiation import LLMAgentDecision, Concession
 from app.engine.llm_provider import create_provider, LLMProvider
 from app.engine.messages import write_message
@@ -152,10 +152,12 @@ def _decide_llm_turn(
             message = write_message(profile, action, terms)
         fallback = LLMAgentDecision(
             action=action,
-            reasoning_summary=(
-                "The model reply was invalid; this safe counter stays within my limits."
-                if context.current_offer is not None
-                else "The model reply was invalid; I am using my configured safe opening."
+            reasoning_summary=build_mind_reveal_reasoning(
+                action,
+                issues,
+                context.current_offer,
+                terms,
+                profile.weights,
             ),
             message=message,
             proposed_terms=terms,
@@ -320,7 +322,6 @@ def _run_configured_negotiation_impl(
     # Initialize state
     on_table: Optional[Terms] = None
     last_offer_by_party = {p.id: None for p in config.parties}
-    last_reason_by_party = {}
     approvals = set()
     rejected_mediator_offer_version: Optional[int] = None
     rejected_mediator_party_ids: set[str] = set()
@@ -483,7 +484,9 @@ def _run_configured_negotiation_impl(
             else opener_profile.target
         )
         opening_message = write_message(opener_profile, "open", on_table)
-        opening_reasoning = f"Configured opening offer for {opener_profile.role}."
+        opening_reasoning = build_mind_reveal_reasoning(
+            "open", issues, None, on_table, opener_profile.weights
+        )
 
     opening_elapsed = time.perf_counter() - opening_started
     turn_timings.append({
@@ -502,7 +505,6 @@ def _run_configured_negotiation_impl(
         )
 
     last_offer_by_party[opener_id] = on_table
-    last_reason_by_party[opener_id] = opening_reasoning
     last_proposer_id = opener_id
     approvals = set()
     offer_version = 1
@@ -582,9 +584,12 @@ def _run_configured_negotiation_impl(
                     "offer": None,
                     "offer_version": offer_version,
                     "accepted_parties": sorted(approvals),
-                    "reasoning": last_reason_by_party.get(
-                        speaker_id,
-                        "Reaffirming acceptance of the unchanged offer.",
+                    "reasoning": build_mind_reveal_reasoning(
+                        "accept",
+                        issues,
+                        on_table,
+                        None,
+                        speaker_profile.weights,
                     ),
                     "climate_pressure": climate_pressure,
                     "deadlock_status": {
@@ -696,7 +701,13 @@ def _run_configured_negotiation_impl(
                     climate=config.climate,
                 )
                 action = eval_decision.decision
-                reasoning = eval_decision.reasoning
+                reasoning = build_mind_reveal_reasoning(
+                    action,
+                    issues,
+                    on_table,
+                    eval_decision.counter_offer,
+                    speaker_profile.weights,
+                )
                 proposed_terms = eval_decision.counter_offer
                 turn_utility = eval_decision.utility
                 will_close = action == "accept" and len(approvals | {speaker_id}) == len(config.parties)
@@ -729,8 +740,6 @@ def _run_configured_negotiation_impl(
                     action,
                     turn_elapsed,
                 )
-
-            last_reason_by_party[speaker_id] = reasoning
 
             # Handle decision
             if action == "accept":
@@ -978,7 +987,12 @@ def _run_configured_negotiation_impl(
                     LLMError,
                     MediationProposalError,
                     MediatorProviderUnavailableError,
-                ) as exc:
+                ):
+                    logger.exception(
+                        "[MEDIATION FAILURE] Scenario=%s Round=%s; ending in breakdown",
+                        scenario,
+                        round_no,
+                    )
                     failed_stall_count = detector.interventions[-1]["stalled_rounds"]
                     detector.interventions.append({
                         "round": round_no,
@@ -988,8 +1002,8 @@ def _run_configured_negotiation_impl(
                     })
                     outcome = "breakdown"
                     outcome_reason = (
-                        f"Mediation failed after deadlock detection: {exc}. "
-                        "Negotiation ended without agreement."
+                        "Mediation is currently unavailable. We couldn't generate a suitable "
+                        "resolution, so the negotiation ended without an agreement."
                     )
                     _append_transcript(transcript, {
                         "round": round_no,

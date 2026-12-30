@@ -179,7 +179,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
             utility: 0.68,
             message: 'Agreed. 22L gives us enough runway.',
             offer: null,
-            reasoning: 'The package meets my engineering and timeline priorities.',
+            reasoning: 'I accepted because the package meets my engineering and timeline priorities.',
             generation_source: 'llm',
           },
           {
@@ -190,7 +190,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
             utility: 0.56,
             message: 'Accepted. Let us execute.',
             offer: null,
-            reasoning: 'Acceptable campaign budget.',
+            reasoning: 'I made this decision to achieve a good outcome.',
           },
           {
             round: 4,
@@ -200,7 +200,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
             utility: 0.62,
             message: 'I accept the allocation and timeline.',
             offer: null,
-            reasoning: 'The package supports stable operations.',
+            reasoning: 'I accepted because the package supports operations and timeline.',
           },
           {
             round: 4,
@@ -267,7 +267,13 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
     const whyLines = page.locator('#transcript .msgreason.why');
     await expect(whyLines).toHaveCount(6);
     await expect(whyLines.nth(3)).toContainText(
-      'Why: The package meets my engineering and timeline priorities.',
+      'Why: I accepted because the package meets my engineering and timeline priorities.',
+    );
+    await expect(whyLines.nth(4)).toContainText(
+      'Why: I accepted because the current package works across engineering and marketing.',
+    );
+    await expect(whyLines.nth(5)).toContainText(
+      'Why: I accepted because the package supports operations and timeline.',
     );
     const whyTexts = await whyLines.allTextContents();
     expect(whyTexts.join(' ')).not.toMatch(/[\d₹$€£¥]|\b(?:BATNA|walk-away|reservation)\b/i);

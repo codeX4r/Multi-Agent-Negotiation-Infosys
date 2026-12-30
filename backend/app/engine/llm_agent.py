@@ -75,6 +75,175 @@ _FINANCE_BUDGET_DENIAL = re.compile(
     r"\b(?:exceeds?|above|over|beyond|outside|cannot|can't|won't|doesn't allow)\b",
     re.IGNORECASE,
 )
+_PRIVATE_REASONING_DETAIL = re.compile(
+    r"[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|"
+    r"rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|"
+    r"five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+    r"ninety|hundred)\b|\b(?:my|our)\s+(?:private\s+|hidden\s+)?target\b|"
+    r"\b(?:system prompt|chain of thought|private|internal|confidential|hidden)\s+"
+    r"(?:instructions?|objectives?|strategy)\b",
+    re.IGNORECASE,
+)
+_REASON_ACTION_PATTERNS = {
+    "open": re.compile(
+        r"\b(?:open(?:ed|ing)?|start(?:ed|ing)?|propos(?:e|ed|ing|al)|anchor(?:ed|ing)?)\b",
+        re.IGNORECASE,
+    ),
+    "counter": re.compile(
+        r"\b(?:counter(?:ed|ing|offer)?|revis(?:e|ed|ing)|adjust(?:ed|ing)|"
+        r"conced(?:e|ed|ing)|mov(?:e|ed|ing))\b",
+        re.IGNORECASE,
+    ),
+    "accept": re.compile(
+        r"\b(?:accept(?:ed|ing)?|agree(?:d|ing)?|approv(?:e|ed|ing)|"
+        r"workable|suitable|works?)\b",
+        re.IGNORECASE,
+    ),
+    "reject": re.compile(
+        r"\b(?:reject(?:ed|ing)?|declin(?:e|ed|ing)|unacceptable|"
+        r"did not meet|does not meet|failed to meet)\b",
+        re.IGNORECASE,
+    ),
+    "message": re.compile(
+        r"\b(?:address(?:ed|ing)?|respond(?:ed|ing)?|answer(?:ed|ing)?|"
+        r"clarif(?:y|ied|ying)|discuss(?:ed|ing)?)\b",
+        re.IGNORECASE,
+    ),
+    "walk": re.compile(
+        r"\b(?:walk(?:ed|ing)? away|leave|left|withdraw(?:ing)?)\b",
+        re.IGNORECASE,
+    ),
+}
+_REASONING_FACTOR_ALIASES = {
+    "price": ("price", "cost"),
+    "delivery": ("delivery", "shipping", "lead time"),
+    "warranty": ("warranty", "guarantee"),
+    "payment": ("payment", "cash flow", "credit"),
+    "salary": ("salary", "compensation", "pay"),
+    "bonus": ("bonus", "signing bonus"),
+    "start": ("start date", "joining date", "start timing"),
+    "remote": ("remote", "work location", "flexibility"),
+    "eng": ("engineering",),
+    "mkt": ("marketing",),
+    "ops": ("operations",),
+    "timeline": ("timeline", "schedule", "launch date"),
+}
+
+
+def build_mind_reveal_reasoning(
+    action: str,
+    issues: List[NegotiationIssue],
+    current_offer: Optional[Terms],
+    proposed_terms: Optional[Terms],
+    weights: Optional[Dict[str, float]] = None,
+) -> str:
+    """Build a concise, factual, action-specific fallback without private values."""
+    action = action.casefold()
+    weights = weights or {}
+    terms = proposed_terms if action in ("open", "counter") else current_offer or proposed_terms
+    available = [
+        issue for issue in issues
+        if terms is not None
+        and getattr(terms, IssueTermField[issue.id], None) is not None
+    ]
+    changed = []
+    if action == "counter" and current_offer is not None and proposed_terms is not None:
+        changed = [
+            issue for issue in available
+            if getattr(current_offer, IssueTermField[issue.id], None)
+            != getattr(proposed_terms, IssueTermField[issue.id], None)
+        ]
+    if changed:
+        selected = changed[:2]
+    else:
+        selected = sorted(
+            available,
+            key=lambda issue: weights.get(issue.id, 0),
+            reverse=True,
+        )[:2]
+    factors = [
+        getattr(issue, "label", None) or issue.id.replace("_", " ")
+        for issue in selected
+    ]
+    factor_text = (
+        f"{factors[0]} and {factors[1]}"
+        if len(factors) == 2
+        else factors[0] if factors else "the current terms"
+    )
+
+    if action == "open":
+        return f"I opened by putting {factor_text} on the table for discussion."
+    if action == "counter":
+        if changed:
+            return f"I countered by revising {factor_text} in response to the current offer."
+        return f"I countered to keep {factor_text} under discussion against the current offer."
+    if action == "accept":
+        return f"I accepted because the current package works across {factor_text}."
+    if action == "walk":
+        return f"I walked away because the available package did not meet my needs on {factor_text}."
+    if action in ("reject", "breakdown"):
+        return f"I rejected because the current package did not meet my needs on {factor_text}."
+    return f"I addressed the current point on {factor_text} without changing the offer."
+
+
+def _reasoning_factor_aliases(issues: List[NegotiationIssue]) -> tuple[str, ...]:
+    aliases: set[str] = set()
+    for issue in issues:
+        aliases.add((getattr(issue, "label", None) or issue.id).casefold())
+        aliases.add(issue.id.replace("_", " ").casefold())
+        aliases.update(_REASONING_FACTOR_ALIASES.get(issue.id.casefold(), ()))
+    return tuple(alias for alias in aliases if alias)
+
+
+def _reasoning_is_specific(
+    reason: str,
+    action: str,
+    issues: List[NegotiationIssue],
+    current_offer: Optional[Terms],
+    proposed_terms: Optional[Terms],
+) -> bool:
+    first_sentence = re.split(r"(?<=[.!?])\s+", reason.strip())[0]
+    if not first_sentence or len(reason.strip()) > 180:
+        return False
+    if _PRIVATE_REASONING_DETAIL.search(reason):
+        return False
+    action_pattern = _REASON_ACTION_PATTERNS.get(action)
+    if action_pattern is None or not action_pattern.search(first_sentence):
+        return False
+    if action == "accept" and _FIRST_PERSON_REJECTION.search(first_sentence):
+        return False
+    if action != "accept":
+        for match in _FIRST_PERSON_ACCEPTANCE.finditer(first_sentence):
+            if not _NEGATION_BEFORE_CLAIM.search(
+                first_sentence[max(0, match.start() - 30):match.start()]
+            ):
+                return False
+    relevant_issues = issues
+    if action == "counter" and current_offer is not None and proposed_terms is not None:
+        relevant_issues = [
+            issue for issue in issues
+            if getattr(current_offer, IssueTermField[issue.id], None)
+            != getattr(proposed_terms, IssueTermField[issue.id], None)
+        ]
+        if not relevant_issues:
+            return False
+    elif action == "open" and proposed_terms is not None:
+        relevant_issues = [
+            issue for issue in issues
+            if getattr(proposed_terms, IssueTermField[issue.id], None) is not None
+        ]
+    elif action in ("accept", "reject") and current_offer is not None:
+        relevant_issues = [
+            issue for issue in issues
+            if getattr(current_offer, IssueTermField[issue.id], None) is not None
+        ]
+    return any(
+        re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", first_sentence, re.IGNORECASE)
+        for alias in _reasoning_factor_aliases(relevant_issues)
+    )
+
+
 def _price_amount_matches(message: str) -> list[tuple[int, int, float]]:
     matches = [
         (
@@ -807,6 +976,44 @@ class LLMAgent:
             confidence=data.get("confidence", 0.5),
         )
 
+    def _normalize_reasoning(
+        self,
+        decision: LLMAgentDecision,
+        context: NegotiationContext,
+    ) -> LLMAgentDecision:
+        issues = self._resolve_issues(context.scenario)
+        reasoning = decision.reasoning_summary.strip()
+        if _reasoning_is_specific(
+            reasoning,
+            decision.action,
+            issues,
+            context.current_offer,
+            decision.proposed_terms,
+        ):
+            first_sentence = re.split(r"(?<=[.!?])\s+", reasoning)[0]
+            return decision.model_copy(update={"reasoning_summary": first_sentence})
+
+        logger.info(
+            "[MIND REVEAL] Replacing unusable explanation Agent=%s Action=%s "
+            "Reason=%s",
+            self.config.agent_id,
+            decision.action,
+            (
+                "private_detail"
+                if _PRIVATE_REASONING_DETAIL.search(reasoning)
+                else "missing_or_generic_or_mismatched"
+            ),
+        )
+        return decision.model_copy(update={
+            "reasoning_summary": build_mind_reveal_reasoning(
+                decision.action,
+                issues,
+                context.current_offer,
+                decision.proposed_terms,
+                self.config.weights,
+            )
+        })
+
     def _validate_terms(self, decision: LLMAgentDecision, context: NegotiationContext) -> List[str]:
         """Validate proposed terms against business rules, sum constraints, and BATNA limits."""
         issues = self._resolve_issues(context.scenario)
@@ -816,19 +1023,6 @@ class LLMAgent:
 
         errors: List[str] = []
         message = decision.message.strip()
-        reasoning = decision.reasoning_summary.strip()
-        if not reasoning:
-            errors.append("reasoning_summary must contain a specific reason")
-        elif len(reasoning) > 180:
-            errors.append("reasoning_summary must be no more than 180 characters")
-        elif re.search(
-            r"[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b",
-            reasoning,
-            re.IGNORECASE,
-        ):
-            errors.append(
-                "reasoning_summary must not include numbers, currency, BATNA, or reservation values"
-            )
         sentence_count = len(
             [sentence for sentence in re.split(r"(?<=[.!?])\s+", message) if sentence]
         )
@@ -1109,6 +1303,7 @@ class LLMAgent:
                 ):
                     decision = decision.model_copy(update={"action": "open"})
 
+                decision = self._normalize_reasoning(decision, context)
                 errors = self._validate_terms(decision, context)
                 parse_seconds += time.perf_counter() - parse_started
                 if not errors:

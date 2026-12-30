@@ -5,7 +5,13 @@ import pytest
 from unittest.mock import Mock
 from app.engine.llm_agent import LLMAgent
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
-from app.models import AgentProfile, NegotiationContext, NegotiationIssue, Terms
+from app.models import (
+    AgentProfile,
+    IssueTermField,
+    NegotiationContext,
+    NegotiationIssue,
+    Terms,
+)
 from app.engine.llm_provider import LLMProvider
 from app.engine.scenarios import build_frontend_config
 from app.engine.orchestrator import _party_to_llm_config
@@ -182,7 +188,91 @@ def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
     decision = agent.decide(make_context(scenario="vendor", round_number=0))
 
     assert decision.message == "We offer ₹12,50,000 or ₹50."
-    assert decision.reasoning_summary == "The package reflects my priorities."
+    assert decision.action == "open"
+    assert "opened" in decision.reasoning_summary.lower()
+    assert any(
+        factor in decision.reasoning_summary.lower()
+        for factor in ("price", "delivery")
+    )
+    assert not any(character.isdigit() for character in decision.reasoning_summary)
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+@pytest.mark.parametrize("reason_kind", ["generic", "private", "specific"])
+def test_mind_reveal_reason_normalizes_without_changing_llm_decision(
+    scenario, reason_kind,
+):
+    scenario_config = build_frontend_config(
+        scenario, "collaborative", "collaborative", 3
+    )
+    party = scenario_config.parties[0]
+    agent_config = _party_to_llm_config(party, scenario_config.issues)
+    target = agent_config.target
+    changed_issue = next(
+        issue for issue in scenario_config.issues
+        if abs(
+            getattr(agent_config.target, IssueTermField[issue.id])
+            - getattr(agent_config.walk_away, IssueTermField[issue.id])
+        ) >= issue.step
+    )
+    field = IssueTermField[changed_issue.id]
+    target_value = getattr(target, field)
+    walk_away_value = getattr(agent_config.walk_away, field)
+    current_value = target_value + (
+        changed_issue.step
+        if walk_away_value > target_value
+        else -changed_issue.step
+    )
+    current_updates = {field: current_value}
+    if scenario == "budget" and field in {
+        IssueTermField["eng"],
+        IssueTermField["mkt"],
+    }:
+        current_updates[IssueTermField["ops"]] = target.ops - (current_value - target_value)
+    current_offer = target.model_copy(update=current_updates)
+    factor = getattr(changed_issue, "label", None) or changed_issue.id
+    reason = {
+        "generic": "I made this decision to achieve a good outcome.",
+        "private": f"I countered by adjusting {factor} against my hidden target.",
+        "specific": f"I countered by adjusting {factor} in response to the current offer.",
+    }[reason_kind]
+    response = {
+        "action": "counter",
+        "reasoning_summary": reason,
+        "message": "I counter with this complete package.",
+        "proposed_terms": target.model_dump(exclude_none=True),
+    }
+    provider = Mock(spec=LLMProvider)
+    provider.complete.return_value = json.dumps(response)
+    agent = LLMAgent(
+        agent_config,
+        provider,
+        issues=scenario_config.issues,
+        constraint=scenario_config.constraint,
+        currency=scenario_config.currency,
+    )
+    context = NegotiationContext(
+        scenario=scenario,
+        round_number=1,
+        max_rounds=scenario_config.rounds_limit,
+        current_offer=current_offer,
+        previous_offer=target,
+        conversation_history=[],
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "counter"
+    assert decision.proposed_terms == target
+    if reason_kind == "specific":
+        assert decision.reasoning_summary == reason
+    else:
+        assert "countered" in decision.reasoning_summary.lower()
+        assert any(
+            issue.id.replace("_", " ").lower() in decision.reasoning_summary.lower()
+            for issue in scenario_config.issues
+        )
+    assert not any(character.isdigit() for character in decision.reasoning_summary)
 
 
 def test_llm_prompt_provides_inr_units_for_all_monetary_scenarios():
