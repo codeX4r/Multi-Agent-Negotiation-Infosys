@@ -47,6 +47,7 @@ from app.models.session import NegotiationSessionCreate
 from app.database import get_database
 from app.engine.llm_wording import generate_wording, generate_wording_result
 from app.models import AgentProfile, Terms
+from llm_wording_engine.llm_client import is_quota_error
 
 router = APIRouter(prefix="/negotiate", tags=["negotiation"])
 logger = logging.getLogger(__name__)
@@ -93,7 +94,12 @@ async def negotiate_stream(req: RunRequest, background_tasks: BackgroundTasks):
             events.put(("result", result))
         except Exception as exc:
             logger.exception("Streaming negotiation failed")
-            events.put(("error", {"detail": str(exc)}))
+            detail = (
+                "The AI service is temporarily at its usage limit. Please try again later."
+                if is_quota_error(exc)
+                else "The negotiation could not be completed due to a temporary service issue. Please try again."
+            )
+            events.put(("error", {"detail": detail}))
 
     async def stream_events():
         task = asyncio.create_task(asyncio.to_thread(run_in_background))

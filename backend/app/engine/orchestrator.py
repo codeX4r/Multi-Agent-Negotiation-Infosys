@@ -9,7 +9,7 @@ from app.engine.analytics import analyze_zopa, pareto_efficiency
 from app.engine.deadlock import DeadlockDetector
 import logging
 import time
-from llm_wording_engine.llm_client import LLMError, get_gemini_telemetry
+from llm_wording_engine.llm_client import LLMError, get_gemini_telemetry, is_quota_error
 from typing import Callable, Optional
 
 from app.engine.llm_agent import LLMAgent
@@ -979,6 +979,12 @@ def _run_configured_negotiation_impl(
                     MediationProposalError,
                     MediatorProviderUnavailableError,
                 ) as exc:
+                    logger.warning(
+                        "[MEDIATION FAILED] Scenario=%s Round=%d Cause=%s",
+                        scenario,
+                        round_no,
+                        exc,
+                    )
                     failed_stall_count = detector.interventions[-1]["stalled_rounds"]
                     detector.interventions.append({
                         "round": round_no,
@@ -987,9 +993,14 @@ def _run_configured_negotiation_impl(
                         "risk": detector.risk,
                     })
                     outcome = "breakdown"
+                    public_cause = (
+                        "the AI service is temporarily at its usage limit"
+                        if is_quota_error(exc)
+                        else "the mediator could not provide a valid recommendation"
+                    )
                     outcome_reason = (
-                        f"Mediation failed after deadlock detection: {exc}. "
-                        "Negotiation ended without agreement."
+                        "Mediation failed after deadlock detection because "
+                        f"{public_cause}. Negotiation ended without agreement."
                     )
                     _append_transcript(transcript, {
                         "round": round_no,

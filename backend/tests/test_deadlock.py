@@ -443,7 +443,7 @@ def test_mediator_rejection_still_collects_every_participant_response():
     assert "rejected by Buyer, Finance, Supplier" in result["outcome_reason"]
 
 
-def test_deadlock_ends_in_breakdown_when_compromise_also_stalls():
+def test_deadlock_quota_failure_ends_in_breakdown_without_leaking_provider_error(caplog):
     """A failed mediator recommendation ends the negotiation with an explicit reason."""
     config_data = build_frontend_config("budget", "aggressive", "collaborative", 12).model_dump()
     config_data["deadlock_after_stalled_rounds"] = 2
@@ -462,13 +462,19 @@ def test_deadlock_ends_in_breakdown_when_compromise_also_stalls():
         patch("app.engine.llm_provider.create_provider", return_value=None),
         patch(
             "app.engine.llm_mediator.generate_mediation",
-            side_effect=MediationProposalError("No feasible budget package"),
+            side_effect=MediationProposalError(
+                'HTTP 429: {"error":{"status":"RESOURCE_EXHAUSTED","message":"quota exceeded"}}'
+            ),
         ),
     ):
         result = run_negotiation("budget", "aggressive", "collaborative", 12, config=config)
 
     assert result["outcome"] == "breakdown"
     assert "Mediation failed after deadlock detection" in result["outcome_reason"]
+    assert "usage limit" in result["outcome_reason"]
+    assert "RESOURCE_EXHAUSTED" not in result["outcome_reason"]
+    assert "RESOURCE_EXHAUSTED" not in result["transcript"][-1]["message"]
+    assert "RESOURCE_EXHAUSTED" in caplog.text
     assert result["transcript"][-1]["kind"] == "breakdown"
     assert result["rounds"] < 12
     assert result["analytics"]["deadlock"]["detected"] is True
@@ -553,6 +559,22 @@ def test_budget_simulation_runs_llm_mediation_and_resumes_agent_turns():
     assert transcript[deadlock_index]["deadlock_status"]["threshold"] == 3
     assert "basis for discussion" in transcript[analysis_index]["message"]
     assert transcript[recommendation_index]["offer"] == result["final_terms"]
+
+    party_roles = {party.id: party.role for party in config.parties}
+    participant_entries = [
+        entry for entry in transcript
+        if entry.get("speaker_id") in party_roles
+    ]
+    required_budget_fields = {"eng", "mkt", "ops", "timeline"}
+    assert all(
+        set(entry["offer"]) == required_budget_fields
+        for entry in participant_entries
+        if entry.get("offer") is not None
+    )
+    assert all(
+        entry["speaker"] == party_roles[entry["speaker_id"]]
+        for entry in participant_entries
+    )
 
     subsequent_responses = [
         entry for entry in transcript[recommendation_index + 1:]

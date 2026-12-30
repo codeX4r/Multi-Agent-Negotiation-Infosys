@@ -21,6 +21,7 @@ from app.models import (
 )
 from app.schemas.llm_negotiation import LLMAgentDecision
 from llm_wording_engine.llm_client import LLMResponse
+from llm_wording_engine.llm_client import LLMError
 
 
 def make_vendor_config():
@@ -481,6 +482,39 @@ def test_stream_endpoint_yields_transcript_before_simulation_completes():
                 assert any("event: result" in event for event in rest)
 
         asyncio.run(verify_stream())
+
+
+def test_stream_endpoint_sanitizes_provider_quota_errors():
+    config = build_frontend_config("vendor", "collaborative", "collaborative", 2)
+    request = {
+        "scenario": "vendor",
+        "opener_personality": "collaborative",
+        "responder_personality": "collaborative",
+        "max_rounds": 2,
+        "config": config.model_dump(),
+    }
+    raw_provider_error = 'HTTP 429: {"error":{"status":"RESOURCE_EXHAUSTED"}}'
+
+    async def verify_stream():
+        from app.schemas.negotiation import RunRequest
+
+        with patch(
+            "app.api.routes.negotiation.run_negotiation",
+            side_effect=LLMError(raw_provider_error),
+        ):
+            response = await negotiate_stream(
+                RunRequest.model_validate(request),
+                BackgroundTasks(),
+            )
+            events = [event async for event in response.body_iterator]
+
+        assert len(events) == 1
+        assert "event: error" in events[0]
+        assert "usage limit" in events[0]
+        assert "RESOURCE_EXHAUSTED" not in events[0]
+        assert "429" not in events[0]
+
+    asyncio.run(verify_stream())
 
 
 def test_orchestrator_offline_fallback_without_provider():

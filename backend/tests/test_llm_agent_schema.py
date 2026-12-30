@@ -5,6 +5,15 @@ from app.schemas.llm_negotiation import LLMAgentDecision, LLMAgentConfig, Conces
 from app.models import Terms
 
 
+@pytest.mark.parametrize("missing_field", ["eng", "mkt", "ops", "timeline"])
+def test_budget_terms_require_all_four_values(missing_field):
+    values = {"eng": 20, "mkt": 15, "ops": 15, "timeline": 6}
+    del values[missing_field]
+
+    with pytest.raises(ValueError, match="Engineering, Marketing, Operations, and Timeline"):
+        Terms(**values)
+
+
 def test_llm_agent_decision_validates_action():
     """Test that action field only accepts valid values."""
     terms = Terms(price=1100000, delivery_days=25, warranty_months=12, payment_days=30)

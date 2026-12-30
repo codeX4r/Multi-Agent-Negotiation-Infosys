@@ -204,7 +204,8 @@ def _decision_message_errors(
     return errors
 
 
-SYSTEM_PROMPT_TEMPLATE = """You are a {personality} negotiator acting as {role}.
+SYSTEM_PROMPT_TEMPLATE = """You are a {personality} negotiator acting as {role} (participant ID: {agent_id}).
+Your assigned participant ID and role are authoritative. Do not speak as or claim to be another participant.
 Your skill level: {skill_level}.
 
 YOUR PRIVATE NEGOTIATION PROFILE (NEVER SHARE THIS):
@@ -268,10 +269,12 @@ RESPOND WITH VALID JSON ONLY. Give one short, specific, number-free reason for y
   "action": "{action_options}",
   "reasoning_summary": "one concise, specific Why sentence explaining your decision",
   "message": "one or two short public sentences",
-  "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null
+  "proposed_terms": {proposed_terms_schema} or null
 }}
+Replace every "<number>" placeholder with a valid numeric value; never return placeholder strings.
 
 CONSTRAINTS:
+- Every open or counter proposed_terms object MUST contain exactly these numeric keys: {required_offer_fields}
 - proposed_terms MUST contain valid values within issue ranges
 - message MUST contain a non-empty user-facing response; never return an empty or whitespace-only message
 - accept MUST NOT include proposed_terms
@@ -675,11 +678,16 @@ class LLMAgent:
 
         budget_rule = ""
         if context.scenario == "budget":
-            budget_rule = "\n- BUDGET SUM RULE: eng + mkt + ops MUST equal exactly 50 (ops = 50 - eng - mkt, with ops in [5, 28])."
+            budget_rule = (
+                "\n- BUDGET OFFER: include numeric eng, mkt, ops, and timeline values; "
+                "timeline is in months. eng + mkt + ops MUST equal exactly 50 "
+                "(ops = 50 - eng - mkt, with ops in [5, 28])."
+            )
 
         system_prompt = SYSTEM_PROMPT_TEMPLATE.format(
             personality=self.config.personality,
             role=self.config.role,
+            agent_id=self.config.agent_id,
             skill_level=self.config.skill_level,
             goal_summary=goal_summary,
             hard_constraints=hard_constraints,
@@ -701,6 +709,12 @@ class LLMAgent:
             opening_offer_requirement=opening_offer_requirement,
             history_summary=history_summary,
             budget_rule=budget_rule,
+            proposed_terms_schema=json.dumps({
+                IssueTermField[issue.id]: "<number>" for issue in issues
+            }, ensure_ascii=False),
+            required_offer_fields=", ".join(
+                f'"{IssueTermField[issue.id]}"' for issue in issues
+            ),
             message_action_rule=message_action_rule,
             action_options=action_options,
         )
@@ -775,7 +789,22 @@ class LLMAgent:
         # Handle proposed_terms
         proposed_terms = None
         if data.get("proposed_terms") is not None:
+            if not isinstance(data["proposed_terms"], dict):
+                raise ValueError("proposed_terms must be a JSON object")
             raw_terms = dict(data["proposed_terms"])
+            if scenario in ("vendor", "job", "budget"):
+                required_fields = {
+                    IssueTermField[issue.id] for issue in self._resolve_issues(scenario)
+                }
+                received_fields = set(raw_terms)
+                if received_fields != required_fields:
+                    missing_fields = sorted(required_fields - received_fields)
+                    extra_fields = sorted(received_fields - required_fields)
+                    raise ValueError(
+                        f"{scenario} proposed_terms must contain exactly "
+                        f"{', '.join(sorted(required_fields))}; "
+                        f"missing={missing_fields}, unexpected={extra_fields}"
+                    )
             if scenario == "budget":
                 normalized = normalize_budget_terms(
                     raw_terms,

@@ -10,6 +10,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -54,6 +55,23 @@ def _ts() -> str:
 
 class LLMError(RuntimeError):
     pass
+
+
+def is_quota_error(error: BaseException) -> bool:
+    """Identify provider quota/rate-limit failures, including wrapped causes."""
+    seen: set[int] = set()
+    current: Optional[BaseException] = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        message = str(current).casefold()
+        if (
+            re.search(r"\b429\b", message)
+            or "resource_exhausted" in message
+            or "quota" in message
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 _LOG = None

@@ -21,10 +21,13 @@ class Terms(BaseModel):
 
     @model_validator(mode="after")
     def validate_budget_shares(self):
+        budget_terms = (self.eng, self.mkt, self.ops, self.timeline)
         shares = (self.eng, self.mkt, self.ops)
-        if any(value is not None for value in shares):
-            if any(value is None for value in shares):
-                raise ValueError("Budget offers must include Engineering, Marketing, and Operations")
+        if any(value is not None for value in budget_terms):
+            if any(value is None for value in budget_terms):
+                raise ValueError(
+                    "Budget offers must include Engineering, Marketing, Operations, and Timeline"
+                )
             if not isclose(sum(shares), 50, abs_tol=1e-8):
                 raise ValueError("Budget allocations must total 50 lakhs")
         return self

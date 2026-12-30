@@ -5,7 +5,7 @@ import pytest
 from unittest.mock import Mock
 from app.engine.llm_agent import LLMAgent
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
-from app.models import AgentProfile, NegotiationContext, NegotiationIssue, Terms
+from app.models import AgentProfile, IssueTermField, NegotiationContext, NegotiationIssue, Terms
 from app.engine.llm_provider import LLMProvider
 from app.engine.scenarios import build_frontend_config
 from app.engine.orchestrator import _party_to_llm_config
@@ -806,6 +806,134 @@ def test_llm_agent_handles_budget_scenario():
     assert decision.proposed_terms.eng + decision.proposed_terms.mkt + decision.proposed_terms.ops == 50
 
 
+@pytest.mark.parametrize("scenario_id", ["vendor", "job", "budget"])
+def test_agent_prompts_bind_each_id_to_its_configured_role(scenario_id):
+    scenario = build_frontend_config(scenario_id, "collaborative", "collaborative", 6)
+    context = make_context(scenario=scenario_id, round_number=1)
+
+    for party in scenario.parties:
+        agent = LLMAgent(
+            _party_to_llm_config(party, scenario.issues, scenario.parties),
+            Mock(spec=LLMProvider),
+            issues=scenario.issues,
+            constraint=scenario.constraint,
+        )
+        system_prompt, _ = agent._build_prompt(context)
+
+        assert f"acting as {party.role} (participant ID: {party.id})" in system_prompt
+        for issue in scenario.issues:
+            field = IssueTermField[issue.id]
+            assert f'"{field}": "<number>"' in system_prompt
+
+
+@pytest.mark.parametrize(
+    ("scenario_id", "missing_field"),
+    [
+        ("vendor", "payment_days"),
+        ("job", "remote"),
+        ("budget", "timeline"),
+    ],
+)
+@pytest.mark.parametrize("action", ["open", "counter"])
+def test_incomplete_open_and_counter_offers_retry_for_every_scenario(
+    scenario_id,
+    missing_field,
+    action,
+):
+    scenario = build_frontend_config(scenario_id, "collaborative", "collaborative", 6)
+    opener = next(party for party in scenario.parties if party.id == scenario.opener_id)
+    agent_config = _party_to_llm_config(opener, scenario.issues, scenario.parties)
+    complete_terms = {
+        IssueTermField[issue.id]: opener.target[issue.id]
+        for issue in scenario.issues
+    }
+    incomplete_terms = {
+        field: value
+        for field, value in complete_terms.items()
+        if field != missing_field
+    }
+
+    def response(terms):
+        return json.dumps({
+            "action": action,
+            "reasoning_summary": "This proposal supports the negotiation priorities.",
+            "message": "I propose these structured terms for discussion.",
+            "proposed_terms": terms,
+            "concessions": [],
+            "confidence": 0.8,
+        })
+
+    provider = Mock(spec=LLMProvider)
+    provider.complete.side_effect = [response(incomplete_terms), response(complete_terms)]
+    complete_offer = Terms(**complete_terms)
+    agent = LLMAgent(
+        agent_config,
+        provider,
+        issues=scenario.issues,
+        constraint=scenario.constraint,
+        required_opening_offer=complete_offer if action == "open" else None,
+        max_retries=2,
+    )
+    context = NegotiationContext(
+        scenario=scenario_id,
+        round_number=1,
+        max_rounds=6,
+        current_offer=None if action == "open" else complete_offer,
+        previous_offer=None if action == "open" else complete_offer,
+        conversation_history=[],
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == action
+    assert decision.proposed_terms == complete_offer
+    assert decision.generation_source == "llm"
+    assert provider.complete.call_count == 2
+
+
+@pytest.mark.parametrize("missing_field", ["eng", "mkt", "ops", "timeline"])
+def test_budget_agent_retries_a_counter_missing_any_required_value(missing_field, caplog):
+    complete_terms = {"eng": 20, "mkt": 15, "ops": 15, "timeline": 6}
+    incomplete_terms = {key: value for key, value in complete_terms.items() if key != missing_field}
+
+    def response(terms):
+        return json.dumps({
+            "action": "counter",
+            "reasoning_summary": "This allocation balances the project priorities.",
+            "message": "I propose a revised allocation and delivery timeline.",
+            "proposed_terms": terms,
+            "concessions": [],
+            "confidence": 0.8,
+        })
+
+    provider = Mock(spec=LLMProvider)
+    provider.complete.side_effect = [response(incomplete_terms), response(complete_terms)]
+    scenario = build_frontend_config("budget", "collaborative", "collaborative", 6)
+    party = next(party for party in scenario.parties if party.id == "eng")
+    agent = LLMAgent(
+        _party_to_llm_config(party, scenario.issues, scenario.parties),
+        provider,
+        issues=scenario.issues,
+        constraint=scenario.constraint,
+        max_retries=2,
+    )
+    context = NegotiationContext(
+        scenario="budget",
+        round_number=1,
+        max_rounds=6,
+        current_offer=Terms(eng=22, mkt=14, ops=14, timeline=6),
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.generation_source == "llm"
+    assert decision.proposed_terms == Terms(**complete_terms)
+    assert provider.complete.call_count == 2
+    assert f"missing=['{missing_field}']" in caplog.text
+
+
 def test_llm_agent_normalizes_invalid_budget_sum_without_retry():
     """Repair a model's incomplete derived allocation while keeping it an LLM turn."""
     mock_provider = Mock(spec=LLMProvider)
@@ -933,7 +1061,7 @@ def test_llm_agent_retries_incomplete_terms_with_a_specific_validation_error(cap
 
     assert decision.proposed_terms.warranty_months == 18
     assert mock_provider.complete.call_count == 2
-    assert "warranty value is required" in caplog.text
+    assert "missing=['warranty_months']" in caplog.text
 
 
 def test_llm_agent_private_context_not_leaked():

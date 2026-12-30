@@ -14,6 +14,7 @@ from llm_wording_engine.llm_client import (
     OllamaClient,
     OpenAIClient,
     _post,
+    is_quota_error,
     reset_call_context,
     set_call_context,
 )
@@ -33,6 +34,18 @@ REPLY_WITH_TOKENS_OLLAMA = json.dumps({
     "eval_count": 60
 })
 SEEN = []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (LLMError('HTTP 429: {"error":{"status":"RESOURCE_EXHAUSTED"}}'), True),
+        (RuntimeError("Gemini quota exceeded"), True),
+        (LLMError("HTTP 400: malformed request"), False),
+    ],
+)
+def test_quota_error_detection(error, expected):
+    assert is_quota_error(error) is expected
 
 
 def test_simulation_request_policy_uses_eight_second_timeout_without_nested_retries(monkeypatch):

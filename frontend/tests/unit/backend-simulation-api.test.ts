@@ -205,6 +205,27 @@ describe("backend simulation API", () => {
     expect(response.transcript[0].offer).toEqual(terms);
   });
 
+  it("rejects a Budget response with a missing timeline value", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        scenario: "budget",
+        outcome: "deal",
+        outcome_reason: "Participants accepted.",
+        rounds: 2,
+        final_terms: { eng: 20, mkt: 15, ops: 15 },
+        satisfaction: {},
+        transcript: [],
+      }), { status: 200 }),
+    ));
+
+    await expect(runBackendNegotiation({
+      scenario: "budget",
+      opener_personality: "collaborative",
+      responder_personality: "collaborative",
+      max_rounds: 6,
+    })).rejects.toThrow("FastAPI returned an outdated or invalid budget response");
+  });
+
   it.each(["vendor", "job", "budget"] as const)(
     "delivers each %s transcript event before the final result",
     async (scenario) => {

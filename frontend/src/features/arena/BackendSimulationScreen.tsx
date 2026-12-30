@@ -109,10 +109,10 @@ function formatTerms(scenario: BackendNegotiationResult["scenario"], terms: Back
   }
   if (scenario === "budget") {
     return [
-      ["Engineering", formatIssue("eng", terms.eng ?? 0)],
-      ["Marketing", formatIssue("mkt", terms.mkt ?? 0)],
-      ["Operations", formatIssue("ops", terms.ops ?? 0)],
-      ["Timeline", `${number(terms.timeline ?? 0)} months`],
+      ["Engineering", terms.eng === undefined ? "Missing" : formatIssue("eng", terms.eng)],
+      ["Marketing", terms.mkt === undefined ? "Missing" : formatIssue("mkt", terms.mkt)],
+      ["Operations", terms.ops === undefined ? "Missing" : formatIssue("ops", terms.ops)],
+      ["Timeline", terms.timeline === undefined ? "Missing" : `${number(terms.timeline)} months`],
     ];
   }
   return [];
