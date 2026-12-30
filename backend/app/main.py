@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse
 
 from app.api.errors import register_exception_handlers
-from app.api.routes import health, negotiation, sessions
+from app.api.routes import health, negotiation, sessions, voice
 from app.database import connect_to_mongo, close_mongo_connection
 
 
@@ -66,6 +66,7 @@ register_exception_handlers(app)
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(negotiation.router, prefix="/api/v1")
 app.include_router(sessions.router, prefix="/api/v1")
+app.include_router(voice.router, prefix="/api/v1")
 
 
 @app.get("/", include_in_schema=False)
