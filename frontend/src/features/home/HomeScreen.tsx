@@ -6,6 +6,7 @@ import { ArrowDown, ArrowRight, Play, History, Users, Layers, SlidersHorizontal,
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Lenis from 'lenis';
+// @ts-ignore: CSS side-effect imports are handled by the frontend bundler.
 import './home.css';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -75,10 +76,10 @@ export function HomeScreen() {
             Each has a personality, a goal and a private walk-away point.
           </p>
           <div className="actions">
-            <Button variant="primary" onClick={() => setScreen('mode')}>
-              Start new negotiation <ArrowRight size={18} aria-hidden="true" />
+            <Button variant="primary" onClick={quickDemo}>
+              Quick Demo <ArrowRight size={18} aria-hidden="true" />
             </Button>
-            <Button onClick={quickDemo}><Play size={15} aria-hidden="true" /> Quick demo</Button>
+            {/* <Button onClick={quickDemo}><Play size={15} aria-hidden="true" /> Quick demo</Button> */}
           </div>
           <Button variant="ghost" className="saved-link" onClick={openSaved}>
             <History size={17} aria-hidden="true" /> Saved sessions <span className="pill" id="savedcount">{savedCount ?? '—'}</span>
@@ -175,15 +176,21 @@ function FeatureGuide() {
 }
 
 const chapters = [
-  { mode: 'AI vs AI', title: 'The opening bid', price: 12, days: 30,
+  {
+    mode: 'AI vs AI', title: 'The opening bid', price: 12, days: 30,
     speaker: 'Vendor', line: '₹12 lakh. We can deliver in 30 days.',
-    copy: 'The vendor asks for ₹12 lakh with delivery in 30 days. Watch the buyer weigh two priorities. Which matters more, a lower price or an earlier delivery?' },
-  { mode: 'Human vs AI', title: 'Your counteroffer', price: 11.2, days: 22,
+    copy: 'The vendor asks for ₹12 lakh with delivery in 30 days. Watch the buyer weigh two priorities. Which matters more, a lower price or an earlier delivery?'
+  },
+  {
+    mode: 'Human vs AI', title: 'Your counteroffer', price: 11.2, days: 22,
     speaker: 'Finance', line: 'We need 45 days to pay.',
-    copy: 'You offer ₹11.2 lakh for delivery in 22 days. Finance agrees on one condition. The vendor must give you 45 days to pay.' },
-  { mode: 'Replay Lab', title: 'The turning point', price: 10.8, days: 25,
+    copy: 'You offer ₹11.2 lakh for delivery in 22 days. Finance agrees on one condition. The vendor must give you 45 days to pay.'
+  },
+  {
+    mode: 'Replay Lab', title: 'The turning point', price: 10.8, days: 25,
     speaker: 'Vendor', line: '₹10.8 lakh in 25 days, with a one-year warranty.',
-    copy: 'The vendor drops to ₹10.8 lakh and adds a year of warranty, but needs 25 days to deliver. Replay the exchange. Was the saving worth three extra days?' },
+    copy: 'The vendor drops to ₹10.8 lakh and adds a year of warranty, but needs 25 days to deliver. Replay the exchange. Was the saving worth three extra days?'
+  },
 ] as const;
 
 function OfferStory({ children }: { children: React.ReactNode }) {
@@ -284,48 +291,48 @@ function OfferStory({ children }: { children: React.ReactNode }) {
         <div className="hero">
           {children}
           <OfferPreview beats={chapters} chapter={chapter} seat={seat}>
-        <figure className="price-plot" aria-hidden="true">
-          <figcaption>Offer history <span>INR · lakh</span></figcaption>
-          <svg viewBox="0 0 480 126" fill="none">
-            <path d="M52 36H428 M52 68H428 M52 84H428" stroke="currentColor" opacity=".18" strokeDasharray="2 5" />
-            <path className="price-line" pathLength="1" d="M52 36 C144 36 148 68 240 68" />
-            <path className="price-line" pathLength="1" d="M240 68 C332 68 336 84 428 84" />
-            {chapters.map(({ price }, i) => (
-              <g className="price-point" key={price} transform={`translate(${52 + i * 188} ${36 + (12 - price) * 40})`}>
-                <circle r="10" fill="currentColor" opacity=".16" />
-                <circle r="4" fill="currentColor" />
-                <text y="-14">₹{price}</text>
-                <text y="27">{i === 1 ? 'Buyer' : 'Vendor'}</text>
-              </g>
+            <figure className="price-plot" aria-hidden="true">
+              <figcaption>Offer history <span>INR · lakh</span></figcaption>
+              <svg viewBox="0 0 480 126" fill="none">
+                <path d="M52 36H428 M52 68H428 M52 84H428" stroke="currentColor" opacity=".18" strokeDasharray="2 5" />
+                <path className="price-line" pathLength="1" d="M52 36 C144 36 148 68 240 68" />
+                <path className="price-line" pathLength="1" d="M240 68 C332 68 336 84 428 84" />
+                {chapters.map(({ price }, i) => (
+                  <g className="price-point" key={price} transform={`translate(${52 + i * 188} ${36 + (12 - price) * 40})`}>
+                    <circle r="10" fill="currentColor" opacity=".16" />
+                    <circle r="4" fill="currentColor" />
+                    <text y="-14">₹{price}</text>
+                    <text y="27">{i === 1 ? 'Buyer' : 'Vendor'}</text>
+                  </g>
+                ))}
+              </svg>
+            </figure>
+          </OfferPreview>
+          <section className="offer-story" aria-labelledby="story-title">
+            <h2 id="story-title"><ArrowDown size={17} aria-hidden="true" /> Inside a negotiation <span>Vendor contract</span></h2>
+            {chapters.map(({ mode, title, copy }, i) => (
+              <article className="story-step" key={mode} aria-current={chapter === i ? 'step' : undefined}>
+                <span>0{i + 1} &nbsp; / &nbsp; {mode}</span>
+                <h3>{title}</h3>
+                <p>{copy}</p>
+              </article>
             ))}
-          </svg>
-        </figure>
-      </OfferPreview>
-      <section className="offer-story" aria-labelledby="story-title">
-        <h2 id="story-title"><ArrowDown size={17} aria-hidden="true" /> Inside a negotiation <span>Vendor contract</span></h2>
-        {chapters.map(({ mode, title, copy }, i) => (
-          <article className="story-step" key={mode} aria-current={chapter === i ? 'step' : undefined}>
-            <span>0{i + 1} &nbsp; / &nbsp; {mode}</span>
-            <h3>{title}</h3>
-            <p>{copy}</p>
-          </article>
-        ))}
-        <article className="limit-reveal">
-          <h3>Their walk-away points</h3>
-          <p>Demo limits for this negotiation</p>
-          <div className="limit-pair">
-            {['Vendor minimum', 'Buyer maximum'].map((role, i) => (
-              <div className="limit-slot" key={role}>
-                <div className="limit-card">
-                  <div className="limit-back" aria-hidden="true">N</div>
-                  <div className="limit-face"><span>{role}</span><strong>{i ? '₹11.5L' : '₹10.5L'}</strong></div>
-                </div>
+            <article className="limit-reveal">
+              <h3>Their walk-away points</h3>
+              <p>Demo limits for this negotiation</p>
+              <div className="limit-pair">
+                {['Vendor minimum', 'Buyer maximum'].map((role, i) => (
+                  <div className="limit-slot" key={role}>
+                    <div className="limit-card">
+                      <div className="limit-back" aria-hidden="true">N</div>
+                      <div className="limit-face"><span>{role}</span><strong>{i ? '₹11.5L' : '₹10.5L'}</strong></div>
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-          <p>At ₹10.8 lakh, the price works for both sides. Would you accept the extra three days?</p>
-        </article>
-      </section>
+              <p>At ₹10.8 lakh, the price works for both sides. Would you accept the extra three days?</p>
+            </article>
+          </section>
         </div>
       </div>
     </div>
