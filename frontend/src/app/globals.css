@@ -1,13 +1,5 @@
 @import "tailwindcss";
 
-@font-face {
-  font-family: 'DM Sans';
-  src: url('/fonts/dm-sans.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 100 1000;
-  font-display: swap;
-}
-
 @theme {
   --color-bg: #081419;
   --color-panel: #10232b;
@@ -34,7 +26,7 @@
   --color-action: var(--color-accent);
   --color-action-hover: #afedf0;
   --font-display: var(--font-sans);
-  --font-sans: 'DM Sans', system-ui, 'Segoe UI', Arial, sans-serif;
+  --font-sans: var(--dm-sans), system-ui, 'Segoe UI', Arial, sans-serif;
   --font-mono: ui-monospace, Menlo, Consolas, monospace;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

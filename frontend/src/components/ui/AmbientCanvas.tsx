@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import { useReducedMotion } from 'framer-motion';
+import { useReducedMotion } from '@/features/home/useReducedMotion';
 import { useUIStore } from '@/stores/ui-store';
 
 const BACKDROPS: Record<string, { fx: string; accent: string; c1: string; c2: string; table: [string, string] }> = {
