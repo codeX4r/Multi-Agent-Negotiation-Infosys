@@ -198,25 +198,14 @@ def test_reasoning_summary_max_length():
         )
 
 
-def test_message_max_length():
-    """Test message max length validation."""
-    # Valid length
+def test_llm_decision_preserves_long_messages():
     d = LLMAgentDecision(
         action="counter",
         reasoning_summary="test",
-        message="x" * 1000,
+        message="x" * 4000,
         proposed_terms=Terms(price=1100000, delivery_days=25, warranty_months=12, payment_days=30),
     )
-    assert len(d.message) == 1000
-
-    # Too long
-    with pytest.raises(Exception):
-        LLMAgentDecision(
-            action="counter",
-            reasoning_summary="test",
-            message="x" * 1001,
-            proposed_terms=Terms(price=1100000, delivery_days=25, warranty_months=12, payment_days=30),
-        )
+    assert len(d.message) == 4000
 
 
 def test_llm_agent_config():

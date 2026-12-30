@@ -1,6 +1,14 @@
 """Negotiation endpoints."""
 
+import asyncio
+import json
+import logging
+import queue
+import time
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 
 from app.schemas.negotiation import (
     AnalyzeRequest,
@@ -41,6 +49,7 @@ from app.engine.llm_wording import generate_wording, generate_wording_result
 from app.models import AgentProfile, Terms
 
 router = APIRouter(prefix="/negotiate", tags=["negotiation"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/run", response_model=NegotiationResponse)
@@ -52,6 +61,59 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_save_negotiation_session, result, req)
 
     return result
+
+
+@router.post("/run/stream")
+async def negotiate_stream(req: RunRequest, background_tasks: BackgroundTasks):
+    """Run a simulation and stream transcript events as participant turns complete."""
+    events: queue.Queue[tuple[str, object]] = queue.Queue()
+
+    def run_in_background():
+        try:
+            def on_progress(entry: dict) -> None:
+                if entry.get("_stream_event") == "round_metrics":
+                    events.put(("round_metrics", {
+                        **entry,
+                        "emitted_at_ms": time.time() * 1000,
+                    }))
+                    return
+                events.put(("transcript", {
+                    "entry": entry,
+                    "emitted_at_ms": time.time() * 1000,
+                }))
+
+            result = run_negotiation(
+                req,
+                on_progress=on_progress,
+                on_turn_text=lambda update: events.put((
+                    "turn_text",
+                    {**update, "emitted_at_ms": time.time() * 1000},
+                )),
+            )
+            events.put(("result", result))
+        except Exception as exc:
+            logger.exception("Streaming negotiation failed")
+            events.put(("error", {"detail": str(exc)}))
+
+    async def stream_events():
+        task = asyncio.create_task(asyncio.to_thread(run_in_background))
+        while True:
+            event_type, payload = await asyncio.to_thread(events.get)
+            encoded = json.dumps(jsonable_encoder(payload), separators=(",", ":"))
+            yield f"event: {event_type}\ndata: {encoded}\n\n"
+            if event_type == "result":
+                background_tasks.add_task(_save_negotiation_session, payload, req)
+                break
+            if event_type == "error":
+                break
+        await task
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        background=background_tasks,
+    )
 
 
 @router.post("/analyze")

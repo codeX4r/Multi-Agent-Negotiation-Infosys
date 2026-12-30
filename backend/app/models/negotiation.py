@@ -85,6 +85,7 @@ class NegotiationConfig(BaseModel):
     climate: Literal["stable", "volatile", "crisis"] = "volatile"
     event_frequency: int = Field(default=2, ge=0, le=10)
     orchestrator_autonomy: int = Field(default=2, ge=0, le=3)
+    environment_events: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_configuration(self):

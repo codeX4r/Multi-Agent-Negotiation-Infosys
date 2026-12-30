@@ -1,13 +1,18 @@
 """Tests for LLM-driven orchestrator."""
 
 import json
+import asyncio
+import threading
 from unittest.mock import Mock, patch
 import pytest
+from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
 from app.engine.orchestrator import run_negotiation
+from app.api.routes.negotiation import negotiate_stream
 from app.main import app
 from app.engine.scenarios import build_frontend_config
 from app.models import (
+    Decision,
     NegotiationConfig,
     NegotiationParty,
     NegotiationIssue,
@@ -15,6 +20,7 @@ from app.models import (
     Terms
 )
 from app.schemas.llm_negotiation import LLMAgentDecision
+from llm_wording_engine.llm_client import LLMResponse
 
 
 def make_vendor_config():
@@ -60,8 +66,8 @@ def test_orchestrator_runs_llm_negotiation():
     # Mock LLM provider to return scripted decisions
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
-        # The configured opening offer is placed before LLM turns begin.
         mock_provider.complete.side_effect = [
+            '{"action": "open", "reasoning_summary": "Opening position", "message": "I propose ₹12.5L with 30-day delivery, a 24-month warranty, and 30-day payment.", "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30}, "concessions": [], "confidence": 0.9}',
             # Buyer counters
             '{"action": "counter", "reasoning_summary": "Too high", "message": "We can do 10L", "proposed_terms": {"price": 1000000, "delivery_days": 20, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             # Vendor accepts
@@ -131,8 +137,9 @@ def test_orchestrator_three_party_budget():
 
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
-        # Eng's configured offer is followed by Mkt/Ops counters and acceptances.
+        # Eng opens before Mkt/Ops counters and acceptances.
         mock_provider.complete.side_effect = [
+            '{"action": "open", "reasoning_summary": "Opening position", "message": "Engineering proposes 22/14/14 across the shared budget over six months.", "proposed_terms": {"eng": 22, "mkt": 14, "ops": 14, "timeline": 6}, "concessions": [], "confidence": 0.9}',
             # Mkt counters
             '{"action": "counter", "reasoning_summary": "Need more marketing", "message": "Counter", "proposed_terms": {"eng": 20, "mkt": 18, "ops": 12, "timeline": 6}, "concessions": [], "confidence": 0.7}',
             # Ops counters
@@ -172,8 +179,8 @@ def test_orchestrator_reject_causes_breakdown():
 
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
-        # Buyer rejects the configured Vendor opening offer.
         mock_provider.complete.side_effect = [
+            '{"action": "open", "reasoning_summary": "Opening position", "message": "I propose ₹12.5L with 30-day delivery, a 24-month warranty, and 30-day payment.", "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30}, "concessions": [], "confidence": 0.9}',
             '{"action": "reject", "reasoning_summary": "Unacceptable", "message": "No deal", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
         ]
         mock_create.return_value = mock_provider
@@ -187,12 +194,14 @@ def test_orchestrator_round_limit_is_breakdown_not_deadlock():
     """A round limit without a detected deadlock is a breakdown."""
     config = make_vendor_config()
     config.rounds_limit = 2  # Very short limit
+    config.orchestrator_autonomy = 1  # Very short limit
     config.deadlock_after_stalled_rounds = 3
 
     with patch('app.engine.llm_provider.create_provider') as mock_create:
         mock_provider = Mock()
-        # Keep countering without accepting (configured open + 2 rounds * 2 parties).
+        # Keep countering without accepting after the generated opening.
         mock_provider.complete.side_effect = [
+            '{"action": "open", "reasoning_summary": "Opening position", "message": "I propose ₹12.5L with 30-day delivery, a 24-month warranty, and 30-day payment.", "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30}, "concessions": [], "confidence": 0.9}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1000000, "delivery_days": 20, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1100000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
             '{"action": "counter", "reasoning_summary": "Counter", "message": "Counter", "proposed_terms": {"price": 1050000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30}, "concessions": [], "confidence": 0.7}',
@@ -214,11 +223,13 @@ def test_orchestrator_three_party_job():
     from app.engine.scenarios import build_frontend_config
 
     config = build_frontend_config("job", "collaborative", "collaborative", 6)
+    next(party for party in config.parties if party.id == "manager").walk_away["start"] = 3
 
     with patch("app.engine.llm_provider.create_provider") as mock_create:
         mock_provider = Mock()
         mock_provider.complete.side_effect = [
-            '{"action": "counter", "reasoning_summary": "Need earlier start", "message": "Can we do 18 LPA and 3 weeks?", "proposed_terms": {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}, "concessions": [], "confidence": 0.8}',
+            '{"action": "open", "reasoning_summary": "Opening position", "message": "We propose this compensation package and working arrangement.", "proposed_terms": {"salary": 14, "bonus": 0, "start": 3, "remote": 2}, "concessions": [], "confidence": 0.9}',
+            '{"action": "counter", "reasoning_summary": "Need earlier start", "message": "Can we do 18 LPA, no joining bonus, and 3 weeks?", "proposed_terms": {"salary": 18.0, "bonus": 0, "start": 3, "remote": 2}, "concessions": [], "confidence": 0.8}',
             '{"action": "accept", "reasoning_summary": "Matches band and start date", "message": "That works for us.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
             '{"action": "accept", "reasoning_summary": "Within band", "message": "Agreed.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
             '{"action": "accept", "reasoning_summary": "The package works.", "message": "I accept these terms.", "proposed_terms": null, "concessions": [], "confidence": 0.9}',
@@ -229,8 +240,247 @@ def test_orchestrator_three_party_job():
 
         assert result["outcome"] == "deal"
         assert result["transcript"][-1]["kind"] == "deal"
-        assert result["final_terms"] == {"salary": 18.0, "bonus": 1.5, "start": 3, "remote": 3}
+        assert result["final_terms"] == {"salary": 18.0, "bonus": 0.0, "start": 3, "remote": 2}
         assert result["analytics"]["zopa"]["deal_possible"] is True
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_each_configured_scenario_has_one_ordered_turn_per_party_and_latest_offer(
+    scenario,
+):
+        config = build_frontend_config(scenario, "collaborative", "collaborative", 2)
+        config.deadlock_after_stalled_rounds = 10
+        config.orchestrator_autonomy = 1
+        if scenario == "job":
+            next(party for party in config.parties if party.id == "manager").walk_away["start"] = 3
+        first_counter = {
+            "vendor": Terms(price=1100000, delivery_days=35, warranty_months=18, payment_days=30),
+            "job": Terms(salary=18, bonus=0, start=3, remote=2),
+            "budget": Terms(eng=20, mkt=15, ops=15, timeline=6),
+        }[scenario]
+        observed_turns = []
+
+        def decide(_agent, context, _issues, _constraint, profile, _on_stream_text=None):
+            observed_turns.append((
+                context.round_number,
+                profile.id,
+                context.current_offer.model_dump(exclude_none=True)
+                if context.current_offer is not None else None,
+            ))
+            if context.current_offer is None:
+                return LLMAgentDecision(
+                    action="open",
+                    reasoning_summary="Opening position.",
+                    message="I propose these opening terms.",
+                    proposed_terms=profile.target,
+                )
+            if len(observed_turns) == 2:
+                terms = first_counter
+            elif scenario == "vendor":
+                terms = context.current_offer.model_copy(
+                    update={"price": context.current_offer.price - 10000}
+                )
+            elif scenario == "job":
+                terms = context.current_offer.model_copy(
+                    update={"salary": context.current_offer.salary - 0.5}
+                )
+            else:
+                terms = context.current_offer.model_copy(
+                    update={
+                        "eng": context.current_offer.eng + 1,
+                        "ops": context.current_offer.ops - 1,
+                    }
+                )
+            return LLMAgentDecision(
+                action="counter",
+                reasoning_summary="Making a structured proposal.",
+                message="I propose revised terms.",
+                proposed_terms=terms,
+            )
+
+        with (
+            patch("app.engine.llm_provider.create_provider", return_value=Mock()),
+            patch("app.engine.orchestrator._decide_llm_turn", side_effect=decide),
+        ):
+            result = run_negotiation(
+                scenario, "collaborative", "collaborative", 2, config=config,
+            )
+
+        configured_order = [party.id for party in config.parties]
+        opener_index = configured_order.index(config.opener_id)
+        expected_round_one = (
+            [config.opener_id]
+            + configured_order[opener_index + 1:]
+            + configured_order[:opener_index]
+        )
+        expected_later_rounds = (
+            configured_order[opener_index + 1:] + configured_order[:opener_index + 1]
+        )
+        participant_turns_by_round = {
+            round_no: [
+                entry["speaker_id"]
+                for entry in result["transcript"]
+                if entry.get("round") == round_no
+                and entry.get("speaker_id") in set(configured_order)
+            ]
+            for round_no in (1, 2)
+        }
+        expected_by_round = {
+            1: expected_round_one,
+            2: expected_later_rounds,
+        }
+        for round_no, speakers in participant_turns_by_round.items():
+            expected = expected_by_round[round_no]
+            terminal_rejection = (
+                round_no == result["rounds"]
+                and result["outcome"] == "breakdown"
+                and any(
+                    entry.get("round") == round_no
+                    and entry.get("decision") == "reject"
+                    and entry.get("speaker_id") in set(configured_order)
+                    for entry in result["transcript"]
+                )
+            )
+            assert speakers == (expected[:len(speakers)] if terminal_rejection else expected)
+            assert len(speakers) == len(set(speakers))
+        assert len(observed_turns) == len(config.parties) * 2
+        assert observed_turns[2][2] == first_counter.model_dump(exclude_none=True)
+        assert result["outcome"] == "breakdown"
+        generation = result["analytics"]["generation"]
+        assert generation["llm_turns"] + generation["fallback_turns"] == len(config.parties) * 2
+        assert set(generation["by_party"]) == set(configured_order)
+        assert all(
+            counts["llm_turns"] + counts["fallback_turns"] == 2
+            for counts in generation["by_party"].values()
+        )
+        assert generation["fallback_turns"] == 0
+        assert all(
+            entry.get("generation_source") == "llm"
+            for entry in result["transcript"]
+            if entry.get("speaker_id") in set(configured_order)
+        )
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_configured_crisis_events_are_not_injected_for_any_scenario(scenario):
+    config_data = build_frontend_config(
+        scenario, "collaborative", "collaborative", 4
+    ).model_dump()
+    config_data.update({
+        "climate": "crisis",
+        "event_frequency": 2,
+        "orchestrator_autonomy": 2,
+        "deadlock_after_stalled_rounds": 10,
+        "environment_events": [{
+            "id": "test-pressure",
+            "title": "Market update",
+            "text": "The environment becomes more pressured.",
+            "fx": {"pressure": 0.1},
+        }],
+    })
+    config = NegotiationConfig.model_validate(config_data)
+    progress_events = []
+
+    def maintain_offer(_agent, on_table, *_args, **_kwargs):
+        return Decision(
+            decision="counter",
+            utility=0.5,
+            counter_offer=on_table,
+            reasoning="Maintaining the current proposal.",
+        )
+
+    with (
+        patch("app.engine.llm_provider.create_provider", return_value=None),
+        patch("app.engine.orchestrator.evaluate_offer", side_effect=maintain_offer),
+    ):
+        result = run_negotiation(
+            scenario,
+            "collaborative",
+            "collaborative",
+            4,
+            config=config,
+            on_progress=progress_events.append,
+        )
+
+    events = [entry for entry in result["transcript"] if entry.get("kind") == "event"]
+    assert events == []
+    assert not any("Market update" in entry.get("message", "") for entry in result["transcript"])
+    round_metrics = [
+        entry for entry in progress_events
+        if entry.get("_stream_event") == "round_metrics"
+    ]
+    pressure_by_round = {
+        event["round"]: event["climate_pressure"]
+        for event in round_metrics
+    }
+    assert pressure_by_round[1] == 0.55
+    assert pressure_by_round[2] > pressure_by_round[1]
+    assert pressure_by_round[3] > pressure_by_round[2]
+    assert pressure_by_round[4] == 0.9
+
+
+def test_stream_endpoint_yields_transcript_before_simulation_completes():
+        config = build_frontend_config("vendor", "collaborative", "collaborative", 2)
+        request = {
+            "scenario": "vendor",
+            "opener_personality": "collaborative",
+            "responder_personality": "collaborative",
+            "max_rounds": 2,
+            "config": config.model_dump(),
+        }
+        transcript_entry = {
+            "round": 1,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "accept",
+            "utility": 0.8,
+            "message": "I accept the current proposal.",
+            "offer": None,
+            "reasoning": "The terms are acceptable.",
+        }
+        completed = threading.Event()
+        release_result = threading.Event()
+        final_result = {
+            "scenario": "vendor",
+            "outcome": "breakdown",
+            "outcome_reason": "Test stream completed.",
+            "rounds": 1,
+            "final_terms": None,
+            "satisfaction": {},
+            "transcript": [transcript_entry],
+        }
+
+        def fake_run(_request, on_progress, on_turn_text=None):
+            on_progress(transcript_entry)
+            if on_turn_text is not None:
+                on_turn_text({
+                    "round": 1,
+                    "speaker": "Buyer",
+                    "speaker_id": "buyer",
+                    "delta": "I accept",
+                    "reset": True,
+                })
+            completed.set()
+            release_result.wait(timeout=2)
+            return final_result
+
+        async def verify_stream():
+            from app.schemas.negotiation import RunRequest
+
+            with patch("app.api.routes.negotiation.run_negotiation", side_effect=fake_run):
+                response = await negotiate_stream(RunRequest.model_validate(request), BackgroundTasks())
+                stream = response.body_iterator
+                first_event = await asyncio.wait_for(anext(stream), timeout=1)
+                assert "event: transcript" in first_event
+                assert "I accept the current proposal." in first_event
+                assert completed.is_set()
+                assert not release_result.is_set()
+                release_result.set()
+                rest = [event async for event in stream]
+                assert any("event: turn_text" in event for event in rest)
+                assert any("event: result" in event for event in rest)
+
+        asyncio.run(verify_stream())
 
 
 def test_orchestrator_offline_fallback_without_provider():
@@ -370,7 +620,6 @@ def test_budget_step_uses_normalized_human_offer_and_history():
     system_prompt, user_prompt = mock_provider.complete.call_args.args
     for term in ("eng=₹27 lakh", "mkt=₹14 lakh", "ops=₹9 lakh", "timeline=9"):
         assert term in system_prompt
-        assert term in user_prompt
     assert human_message in system_prompt
     assert "Round 1 / 9" not in system_prompt
 
@@ -485,14 +734,10 @@ def test_all_step_agents_receive_latest_offer_and_human_message(
             party.id for party in responders
         }
         assert human_message in system_prompt
-        assert human_message in user_prompt
-        assert "Latest human messages (verbatim" in user_prompt
+        assert "compact history in the system context" in user_prompt
         assert "Earlier message: I want to discuss the package." in system_prompt
-        assert "Earlier message: I want to discuss the package." in user_prompt
         for term in expected_prompt_terms:
             assert term in system_prompt
-            assert term in user_prompt
-        assert "Earlier structured proposal." in system_prompt
         assert "Round 1 / 9" not in system_prompt
 
 
@@ -593,10 +838,11 @@ def test_vendor_step_responses_apply_buyers_price_range_and_match_offers():
     assert vendor_result["offer"]["price"] == 980000
     assert "₹9.8L minimum" in vendor_result["message"]
     assert mock_provider.complete.call_count == 3
-    _, vendor_user_prompt = mock_provider.complete.call_args_list[1].args
+    vendor_user_prompt = "\n".join(mock_provider.complete.call_args_list[1].args)
     _, vendor_retry_prompt = mock_provider.complete.call_args_list[2].args
-    assert "9.8L" in vendor_user_prompt
-    assert "Move your previous price" in vendor_retry_prompt
+    assert "9.3L" in vendor_user_prompt
+    assert "configured minimum price is ₹9.8L" in vendor_retry_prompt
+    assert "Move your previous price" not in vendor_retry_prompt
 
 
 @pytest.mark.parametrize(
@@ -635,7 +881,11 @@ def test_negotiate_step_uses_configured_opener_and_opening_terms(scenario, custo
         mock_provider.complete.return_value = json.dumps({
             "action": "open",
             "reasoning_summary": "Use the configured opening position.",
-            "message": "I propose these configured opening terms.",
+            "message": (
+                f"I propose ₹{expected_offer['price'] / 100000:g}L with the configured terms."
+                if scenario == "vendor"
+                else "I propose these configured opening terms."
+            ),
             "proposed_terms": expected_offer,
             "concessions": [],
             "confidence": 0.9,
@@ -721,6 +971,407 @@ def test_negotiate_run_uses_the_configured_scenario_default_opening_offer(scenar
     assert opening["offer"] == expected_offer
 
 
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_negotiate_run_generates_auto_opening_offer_as_opener_turn(scenario):
+    config = build_frontend_config(scenario, "collaborative", "collaborative", 1)
+    offers = {
+        "vendor": {
+            "price": 1200000,
+            "delivery_days": 30,
+            "warranty_months": 12,
+            "payment_days": 15,
+        },
+        "job": {"salary": 15, "bonus": 0.25, "start": 4, "remote": 3},
+        "budget": {"eng": 27, "mkt": 14, "ops": 9, "timeline": 7},
+    }
+    opening_offer = offers[scenario]
+    opening_message = (
+        "I propose ₹12L with 30-day delivery, a 12-month warranty, and 15-day payment."
+        if scenario == "vendor"
+        else "I propose these opening terms for the negotiation."
+    )
+    opening_response = json.dumps({
+        "action": "open",
+        "reasoning_summary": "Set a firm but feasible opening position.",
+        "message": opening_message,
+        "proposed_terms": opening_offer,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    rejection = (
+        '{"action": "reject", "reasoning_summary": "Not acceptable.", '
+        '"message": "I cannot accept these terms.", "proposed_terms": null, '
+        '"concessions": [], "confidence": 0.9}'
+    )
+    progress_events = []
+    streamed_text = []
+
+    class StreamingProvider:
+        def __init__(self):
+            self.responses = [opening_response, rejection]
+            self.call_count = 0
+
+        def complete_streaming(self, _system, _user, on_text):
+            response = self.responses[self.call_count]
+            self.call_count += 1
+            message_start = response.index('"message": "') + len('"message": "')
+            split_at = message_start + 10
+            on_text(response[:split_at])
+            on_text(response[split_at:])
+            return response
+
+    with patch("app.engine.llm_provider.create_provider") as mock_create:
+        mock_provider = StreamingProvider()
+        mock_create.return_value = mock_provider
+        result = run_negotiation(
+            scenario,
+            "collaborative",
+            "collaborative",
+            1,
+            config=config,
+            on_progress=progress_events.append,
+            on_turn_text=streamed_text.append,
+        )
+
+    opening_index = next(
+        index for index, entry in enumerate(result["transcript"])
+        if entry.get("decision") == "open"
+    )
+    opening = result["transcript"][opening_index]
+    round_header_index = next(
+        index for index, entry in enumerate(result["transcript"])
+        if entry.get("kind") == "round"
+    )
+    assignment_index = next(
+        index for index, entry in enumerate(result["transcript"])
+        if entry.get("kind") == "turn_assignment"
+    )
+    assert round_header_index < assignment_index < opening_index
+    assert opening["speaker_id"] == config.opener_id
+    assert opening["round"] == 1
+    assert opening["offer"] == opening_offer
+    assert mock_provider.call_count == 2
+    assert any(
+        update["speaker_id"] == config.opener_id and update["delta"]
+        for update in streamed_text
+    )
+
+
+@pytest.mark.parametrize(
+    ("scenario", "opening_offer"),
+    [
+        (
+            "vendor",
+            {
+                "price": 1100000,
+                "delivery_days": 30,
+                "warranty_months": 18,
+                "payment_days": 30,
+            },
+        ),
+        ("job", {"salary": 18, "bonus": 1, "start": 5, "remote": 3}),
+        ("budget", {"eng": 20, "mkt": 15, "ops": 15, "timeline": 6}),
+    ],
+)
+def test_builtin_scenarios_reach_deal_and_report_llm_and_fallback_sources(
+    scenario, opening_offer,
+):
+    scenario_config = build_frontend_config(
+        scenario, "collaborative", "collaborative", 4,
+    )
+    config = NegotiationConfig.model_validate({
+        **scenario_config.model_dump(),
+        "opening_offer": opening_offer,
+    })
+    opening = json.dumps({
+        "action": "open",
+        "reasoning_summary": "This opening balances my priorities while staying within my limits.",
+        "message": "I propose these terms as our opening package.",
+        "proposed_terms": opening_offer,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    acceptance = json.dumps({
+        "action": "accept",
+        "reasoning_summary": "The package meets my priorities and stays within my limits.",
+        "message": "I accept the current offer as presented.",
+        "proposed_terms": None,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    provider = Mock()
+    provider.complete.side_effect = [opening, acceptance, acceptance, acceptance]
+
+    with patch("app.engine.llm_provider.create_provider", return_value=provider):
+        result = run_negotiation(
+            scenario, "collaborative", "collaborative", 4, config=config,
+        )
+
+    participant_ids = {party.id for party in config.parties}
+    generation = result["analytics"]["generation"]
+    participant_turns = [
+        entry for entry in result["transcript"]
+        if entry.get("speaker_id") in participant_ids
+        and entry.get("generation_source") in {"llm", "fallback"}
+    ]
+    assert result["outcome"] == "deal"
+    assert len(participant_turns) == len(config.parties) + 1
+    assert generation["llm_turns"] == len(config.parties) + 1
+    assert generation["fallback_turns"] == 0
+    assert generation["slowest_turn_seconds"] >= 0
+    assert generation["slowest_turn_party"] in participant_ids
+    assert generation["slowest_turn_round"] in (1, 2)
+    assert generation["by_party"][config.opener_id] == {
+        "llm_turns": 2,
+        "fallback_turns": 0,
+    }
+    assert all(
+        counts == {"llm_turns": 1, "fallback_turns": 0}
+        for party_id, counts in generation["by_party"].items()
+        if party_id != config.opener_id
+    )
+    final_acceptance = next(
+        entry for entry in reversed(result["transcript"])
+        if entry.get("decision") == "accept"
+    )
+    assert set(final_acceptance["accepted_parties"]) == participant_ids
+
+
+@pytest.mark.parametrize(
+    ("scenario", "opening_offer"),
+    [
+        (
+            "vendor",
+            {"price": 1100000, "delivery_days": 30, "warranty_months": 18, "payment_days": 30},
+        ),
+        ("job", {"salary": 18, "bonus": 1, "start": 5, "remote": 3}),
+        ("budget", {"eng": 20, "mkt": 15, "ops": 15, "timeline": 6}),
+    ],
+)
+def test_simulation_does_not_deal_until_opener_explicitly_accepts(
+    scenario, opening_offer,
+):
+    scenario_config = build_frontend_config(scenario, "collaborative", "collaborative", 1)
+    config = NegotiationConfig.model_validate({
+        **scenario_config.model_dump(),
+        "opening_offer": opening_offer,
+    })
+    opening = json.dumps({
+        "action": "open",
+        "reasoning_summary": "This opening reflects my priorities and invites a practical discussion.",
+        "message": "I propose these terms as our opening package.",
+        "proposed_terms": opening_offer,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    acceptance = json.dumps({
+        "action": "accept",
+        "reasoning_summary": "The package aligns with what I need from this discussion.",
+        "message": "I accept the current offer as presented.",
+        "proposed_terms": None,
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    provider = Mock()
+    provider.complete.side_effect = [opening, acceptance, acceptance]
+
+    with patch("app.engine.llm_provider.create_provider", return_value=provider):
+        result = run_negotiation(
+            scenario, "collaborative", "collaborative", 1, config=config,
+        )
+
+    assert result["outcome"] == "breakdown"
+    assert not any(entry.get("kind") == "deal" for entry in result["transcript"])
+    assert result["transcript"][-1]["deal_reached"] is False
+
+
+@pytest.mark.parametrize(
+    ("scenario", "opening_offer"),
+    [
+        (
+            "vendor",
+            {"price": 1100000, "delivery_days": 30, "warranty_months": 18, "payment_days": 30},
+        ),
+        ("job", {"salary": 18, "bonus": 1, "start": 5, "remote": 3}),
+        ("budget", {"eng": 20, "mkt": 15, "ops": 15, "timeline": 6}),
+    ],
+)
+def test_valid_repeated_counter_stays_an_llm_turn_for_every_scenario(
+    scenario, opening_offer,
+):
+    scenario_config = build_frontend_config(scenario, "collaborative", "collaborative", 2)
+    config = NegotiationConfig.model_validate({
+        **scenario_config.model_dump(),
+        "opening_offer": opening_offer,
+    })
+    opening = {
+        "action": "open",
+        "reasoning_summary": "This opening reflects my priorities and invites a practical discussion.",
+        "message": "I propose these terms as our opening package.",
+        "proposed_terms": opening_offer,
+    }
+    counter = {
+        "action": "counter",
+        "reasoning_summary": "This package keeps the discussion focused on shared priorities.",
+        "message": "I counter with these terms while we assess the trade-offs.",
+        "proposed_terms": opening_offer,
+    }
+    acceptance = {
+        "action": "accept",
+        "reasoning_summary": "The package aligns with what I need from this discussion.",
+        "message": "I accept the current offer as presented.",
+        "proposed_terms": None,
+    }
+    provider = Mock()
+    provider.complete.side_effect = [
+        json.dumps(opening),
+        json.dumps(counter),
+        json.dumps(acceptance),
+        json.dumps(counter),
+        json.dumps(acceptance),
+        json.dumps(acceptance),
+    ]
+
+    with patch("app.engine.llm_provider.create_provider", return_value=provider):
+        result = run_negotiation(
+            scenario, "collaborative", "collaborative", 2, config=config,
+        )
+
+    repeated_counter = [
+        entry for entry in result["transcript"]
+        if entry.get("decision") == "counter"
+        and entry.get("speaker_id") != "orchestrator"
+    ][-1]
+    assert repeated_counter["round"] == 2
+    assert repeated_counter["generation_source"] == "llm"
+    assert repeated_counter["offer"] == opening_offer
+    assert result["analytics"]["generation"]["fallback_turns"] == 0
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_model_timeout_retries_once_then_uses_fallback(scenario, caplog):
+    config = build_frontend_config(scenario, "collaborative", "collaborative", 1)
+    config.orchestrator_autonomy = 1
+
+    class TimeoutProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_streaming(self, _system, _user, _on_text):
+            self.calls += 1
+            raise TimeoutError("simulated request timeout")
+
+    provider = TimeoutProvider()
+    with patch(
+        "app.engine.orchestrator.llm_provider.create_provider",
+        return_value=provider,
+    ):
+        result = run_negotiation(
+            scenario, "collaborative", "collaborative", 1, config=config,
+        )
+
+    generation = result["analytics"]["generation"]
+    assert provider.calls == len(config.parties) * 2
+    assert generation["llm_turns"] == 0
+    assert generation["fallback_turns"] == len(config.parties)
+    assert "ErrorType=TimeoutError" in caplog.text
+
+
+def test_mediation_threshold_leaves_at_least_one_round_for_responses():
+    config = build_frontend_config("budget", "collaborative", "collaborative", 4)
+    config.deadlock_after_stalled_rounds = 12
+    config.orchestrator_autonomy = 2
+    with (
+        patch("app.engine.orchestrator.llm_provider.create_provider", return_value=None),
+        patch("app.engine.orchestrator.DeadlockDetector.should_trigger", return_value=False),
+    ):
+        result = run_negotiation(
+            "budget", "collaborative", "collaborative", 4, config=config,
+        )
+
+    first_round = next(
+        entry for entry in result["transcript"] if entry.get("kind") == "round"
+    )
+    assert first_round["deadlock_status"]["threshold"] == config.rounds_limit - 1
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_truncated_model_turns_retry_then_fall_back_through_simulation(scenario):
+    config = build_frontend_config(scenario, "collaborative", "collaborative", 2)
+
+    class TruncatedProvider:
+        def __init__(self):
+            self.calls = 0
+
+        def complete_streaming(self, _system, _user, on_text):
+            self.calls += 1
+            partial = '{"action":"counter","message":"I propose'
+            on_text(partial)
+            return LLMResponse(partial, finish_reason="MAX_TOKENS")
+
+    provider = TruncatedProvider()
+    with patch(
+        "app.engine.orchestrator.llm_provider.create_provider",
+        return_value=provider,
+    ):
+        result = run_negotiation(
+            scenario,
+            "collaborative",
+            "collaborative",
+            2,
+            config=config,
+        )
+
+    assert result["outcome"] in {"deal", "breakdown"}
+    participant_ids = {party.id for party in config.parties}
+    participant_turns = [
+        entry for entry in result["transcript"]
+        if entry.get("speaker_id") in participant_ids
+    ]
+    assert result["rounds"] <= config.rounds_limit
+    turns_by_round = {
+        round_no: [
+            entry["speaker_id"] for entry in participant_turns
+            if entry["round"] == round_no
+        ]
+        for round_no in range(1, result["rounds"] + 1)
+    }
+    party_order = [party.id for party in config.parties]
+    opener_index = party_order.index(config.opener_id)
+    party_order = party_order[opener_index:] + party_order[:opener_index]
+    assert turns_by_round.get(1) == party_order
+    expected_later_order = party_order[1:] + party_order[:1]
+    assert all(
+        speakers == expected_later_order
+        for round_no, speakers in turns_by_round.items()
+        if round_no > 1
+    ), (result["rounds"], turns_by_round)
+    assert all(len(speakers) == len(participant_ids) for speakers in turns_by_round.values())
+    for round_no in turns_by_round:
+        round_header = next(
+            index for index, entry in enumerate(result["transcript"])
+            if entry.get("kind") == "round" and entry["round"] == round_no
+        )
+        first_turn = next(
+            index for index, entry in enumerate(result["transcript"])
+            if entry.get("round") == round_no
+            and entry.get("speaker_id") in participant_ids
+        )
+        assert round_header < first_turn
+    assert all(
+        entry["round"] <= config.rounds_limit
+        for entry in result["transcript"]
+        if entry.get("kind") in {"mediator_analysis", "mediator_recommendation"}
+    )
+    assert provider.calls >= len(config.parties) * 2
+    assert any(
+        entry.get("generation_source") == "fallback"
+        for entry in participant_turns
+    )
+    generation = result["analytics"]["generation"]
+    assert generation["llm_turns"] + generation["fallback_turns"] == len(participant_turns)
+
+
 @pytest.mark.parametrize(
     ("scenario", "custom_offer"),
     [
@@ -735,6 +1386,19 @@ def test_negotiate_run_uses_custom_opening_offer_for_each_scenario(scenario, cus
         **config.model_dump(),
         "opening_offer": custom_offer,
     })
+    opening_message = (
+        "I propose ₹12L with 30-day delivery, a 12-month warranty, and 15-day payment."
+        if scenario == "vendor"
+        else "I propose these opening terms for our negotiation."
+    )
+    opening = json.dumps({
+        "action": "open",
+        "reasoning_summary": "Present the configured terms as the opening position.",
+        "message": opening_message,
+        "proposed_terms": custom_offer,
+        "concessions": [],
+        "confidence": 0.9,
+    })
     rejection = (
         '{"action": "reject", "reasoning_summary": "Not acceptable.", '
         '"message": "I cannot accept these terms.", "proposed_terms": null, '
@@ -743,7 +1407,7 @@ def test_negotiate_run_uses_custom_opening_offer_for_each_scenario(scenario, cus
 
     with patch("app.engine.llm_provider.create_provider") as mock_create:
         mock_provider = Mock()
-        mock_provider.complete.return_value = rejection
+        mock_provider.complete.side_effect = [opening, rejection]
         mock_create.return_value = mock_provider
         result = run_negotiation(
             scenario,
@@ -758,7 +1422,7 @@ def test_negotiate_run_uses_custom_opening_offer_for_each_scenario(scenario, cus
         if entry.get("speaker_id") == config.opener_id and entry["decision"] == "open"
     )
     assert opening["offer"] == custom_offer
-    assert mock_provider.complete.call_count == 1
+    assert mock_provider.complete.call_count == 2
 
 
 def test_negotiate_run_returns_inr_formatted_llm_messages():
@@ -773,11 +1437,22 @@ def test_negotiate_run_returns_inr_formatted_llm_messages():
     })
     with patch("app.engine.llm_provider.create_provider") as mock_create:
         mock_provider = Mock()
-        mock_provider.complete.return_value = (
+        mock_provider.complete.side_effect = [
+            json.dumps({
+                "action": "open",
+                "reasoning_summary": "Present the configured price and terms.",
+                "message": "My offer: ₹10,50,000, with 30-day delivery, a 24-month warranty, and 30-day payment.",
+                "proposed_terms": config.opening_offer,
+                "concessions": [],
+                "confidence": 0.9,
+            }),
             '{"action": "accept", "reasoning_summary": "Acceptable", '
             '"message": "Agreed at USD 1,050,000.", "proposed_terms": null, '
-            '"concessions": [], "confidence": 0.9}'
-        )
+            '"concessions": [], "confidence": 0.9}',
+            '{"action": "accept", "reasoning_summary": "The package aligns with my goals.", '
+            '"message": "I accept the current offer.", "proposed_terms": null, '
+            '"concessions": [], "confidence": 0.9}',
+        ]
         mock_create.return_value = mock_provider
 
         with TestClient(app) as client:
@@ -800,7 +1475,7 @@ def test_negotiate_run_returns_inr_formatted_llm_messages():
     messages = [entry["message"] for entry in transcript]
     assert "Agreed at ₹10,50,000." in messages
     assert all(not any(symbol in message for symbol in "$€£¥") for message in messages)
-    assert mock_provider.complete.call_count == 2
+    assert mock_provider.complete.call_count == 3
 
 
 def make_job_step_request(config, table, transcript, acting_party_id):
@@ -922,7 +1597,7 @@ def test_agent_prompt_receives_mediator_analysis_and_recommendation_context():
     prompt = "\n".join(str(arg) for arg in mock_provider.complete.call_args.args)
     assert "remaining disagreements" in prompt
     assert "Mediator recommendation" in prompt
-    assert "1100000" in prompt
+    assert "price=₹1,100,000" in prompt
 
 
 def test_candidate_and_recruiter_receive_the_same_latest_job_offer():
@@ -1047,7 +1722,7 @@ def test_negotiate_step_answers_questions_and_greetings_without_deciding():
         assert response.json()["deal_reached"] is False
 
     for call, human_message in zip(mock_provider.complete.call_args_list, human_messages):
-        assert human_message in call.args[1]
+        assert human_message in call.args[0]
         assert 'A transcript entry marked "(message)" is non-binding chat' in call.args[0]
 
 

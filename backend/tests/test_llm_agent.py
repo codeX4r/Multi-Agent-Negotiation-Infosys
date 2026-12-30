@@ -1,5 +1,6 @@
 """Tests for LLMAgent class."""
 
+import json
 import pytest
 from unittest.mock import Mock
 from app.engine.llm_agent import LLMAgent
@@ -78,11 +79,99 @@ def test_llm_agent_generates_open_offer():
     mock_provider.complete.assert_called_once()
 
 
+def test_llm_prompt_requires_open_action_when_no_offer_exists():
+    agent = LLMAgent(make_vendor_config(), Mock(spec=LLMProvider))
+    context = NegotiationContext(
+        scenario="vendor",
+        round_number=1,
+        max_rounds=4,
+        current_offer=None,
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    system_prompt, _ = agent._build_prompt(context)
+
+    assert "OPENING TURN REQUIREMENT" in system_prompt
+    assert 'must choose the "open" action' in system_prompt
+
+
+def test_llm_agent_treats_first_proposed_terms_as_the_opening_offer():
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.return_value = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "These are my proposed terms.",
+        "message": "I propose these terms.",
+        "proposed_terms": {
+            "price": 1250000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    agent = LLMAgent(make_vendor_config(), mock_provider)
+    context = NegotiationContext(
+        scenario="vendor",
+        round_number=1,
+        max_rounds=4,
+        current_offer=None,
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "open"
+    assert decision.proposed_terms.price == 1250000
+
+
+def test_llm_agent_retries_messages_over_the_turn_length_limit():
+    long_message = "I accept these terms. " * 20
+    concise_message = "I accept these terms because the delivery schedule is workable."
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.side_effect = [
+        json.dumps({
+            "action": "accept",
+            "reasoning_summary": "The complete package works.",
+            "message": long_message,
+            "proposed_terms": None,
+            "concessions": [],
+            "confidence": 0.9,
+        }),
+        json.dumps({
+            "action": "accept",
+            "reasoning_summary": "The complete package works.",
+            "message": concise_message,
+            "proposed_terms": None,
+            "concessions": [],
+            "confidence": 0.9,
+        }),
+    ]
+    agent = LLMAgent(make_vendor_config(), mock_provider)
+    context = make_context(
+        round_number=1,
+        current_offer=Terms(
+            price=1100000,
+            delivery_days=30,
+            warranty_months=18,
+            payment_days=30,
+        ),
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.message == concise_message
+    assert len(decision.message) <= 280
+    assert mock_provider.complete.call_count == 2
+
+
 def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
     mock_provider = Mock(spec=LLMProvider)
     mock_provider.complete.return_value = '''{
         "action": "open",
-        "reasoning_summary": "Counter at $1,250,000",
+        "reasoning_summary": "The package reflects my priorities.",
         "message": "We offer $1,250,000 or €50.",
         "proposed_terms": {"price": 1250000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30},
         "concessions": [],
@@ -93,7 +182,7 @@ def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
     decision = agent.decide(make_context(scenario="vendor", round_number=0))
 
     assert decision.message == "We offer ₹12,50,000 or ₹50."
-    assert decision.reasoning_summary == "Counter at ₹12,50,000"
+    assert decision.reasoning_summary == "The package reflects my priorities."
 
 
 def test_llm_prompt_provides_inr_units_for_all_monetary_scenarios():
@@ -245,9 +334,9 @@ def test_step_agent_answers_questions_and_greetings_without_deciding(human_messa
     assert decision.proposed_terms is None
     system_prompt, user_prompt = mock_provider.complete.call_args.args
     assert human_message in system_prompt
-    assert human_message in user_prompt
-    assert "Latest human messages (verbatim; non-binding" in user_prompt
-    assert human_message in user_prompt.split("Latest human messages", 1)[1]
+    assert "Latest human messages (verbatim; non-binding" in system_prompt
+    assert human_message in system_prompt.split("Latest human messages", 1)[1]
+    assert "compact history in the system context" in user_prompt
     assert '(chat message; non-binding, no structured offer)' in system_prompt
     assert 'A transcript entry marked "(message)" is non-binding chat' in system_prompt
     if "9.3 lakh" in human_message:
@@ -461,6 +550,70 @@ def test_llm_agent_generates_accept():
     assert decision.confidence == 0.85
 
 
+@pytest.mark.parametrize(
+    ("action", "message"),
+    [
+        ("accept", "I accept the mediator recommendation as written."),
+        ("reject", "I reject the mediator recommendation."),
+        ("counter", "I counter the mediator recommendation with these terms."),
+    ],
+)
+def test_agent_explicitly_states_response_to_mediator_recommendation(action, message):
+    agent = LLMAgent(make_vendor_config(), Mock(spec=LLMProvider))
+    offer = Terms(
+        price=1100000,
+        delivery_days=25,
+        warranty_months=18,
+        payment_days=30,
+    )
+    context = make_context(
+        scenario="vendor",
+        round_number=3,
+        current_offer=offer,
+        previous_offer=offer,
+    )
+    context.conversation_history = [{
+        "kind": "mediator_recommendation",
+        "decision": "counter",
+        "offer": offer.model_dump(exclude_none=True),
+        "offer_version": 4,
+    }]
+    decision = LLMAgentDecision(
+        action=action,
+        reasoning_summary="This recommendation addresses my current concern.",
+        message=message,
+        proposed_terms=(
+            offer.model_copy(update={"price": 1090000})
+            if action == "counter"
+            else None
+        ),
+    )
+
+    assert agent._validate_terms(decision, context) == []
+
+
+def test_agent_rejects_ambiguous_mediator_response():
+    agent = LLMAgent(make_vendor_config(), Mock(spec=LLMProvider))
+    offer = Terms(price=1100000, delivery_days=25, warranty_months=18, payment_days=30)
+    context = make_context(scenario="vendor", round_number=3, current_offer=offer)
+    context.conversation_history = [{
+        "kind": "mediator_recommendation",
+        "decision": "counter",
+        "offer": offer.model_dump(exclude_none=True),
+        "offer_version": 4,
+    }]
+    decision = LLMAgentDecision(
+        action="accept",
+        reasoning_summary="The terms seem suitable.",
+        message="That package works.",
+    )
+
+    assert any(
+        "clearly state that you accept the mediator recommendation" in error
+        for error in agent._validate_terms(decision, context)
+    )
+
+
 def test_llm_agent_retries_when_message_is_blank():
     mock_provider = Mock(spec=LLMProvider)
     mock_provider.complete.side_effect = [
@@ -501,7 +654,7 @@ def test_llm_agent_generates_reject():
     mock_provider = Mock(spec=LLMProvider)
     mock_provider.complete.return_value = '''{
         "action": "reject",
-        "reasoning_summary": "Offer below walk-away limit",
+        "reasoning_summary": "This proposal does not meet my needs.",
         "message": "This is not acceptable",
         "proposed_terms": null,
         "concessions": [],
@@ -653,8 +806,8 @@ def test_llm_agent_handles_budget_scenario():
     assert decision.proposed_terms.eng + decision.proposed_terms.mkt + decision.proposed_terms.ops == 50
 
 
-def test_llm_agent_rejects_invalid_budget_sum():
-    """Test agent validation catches invalid budget sum."""
+def test_llm_agent_normalizes_invalid_budget_sum_without_retry():
+    """Repair a model's incomplete derived allocation while keeping it an LLM turn."""
     mock_provider = Mock(spec=LLMProvider)
     # First response: invalid sum (20+15+14=49)
     # Second response: valid sum (20+15+15=50)
@@ -695,20 +848,109 @@ def test_llm_agent_rejects_invalid_budget_sum():
 
     assert decision.action == "counter"
     assert decision.proposed_terms.eng + decision.proposed_terms.mkt + decision.proposed_terms.ops == 50
+    assert decision.proposed_terms.ops == 15
+    assert decision.generation_source == "llm"
+    assert mock_provider.complete.call_count == 1
+
+
+def test_marketing_agent_keeps_normalized_budget_reply_as_llm_turn():
+    config = build_frontend_config("budget", "collaborative", "collaborative", 6)
+    mkt_party = next(party for party in config.parties if party.id == "mkt")
+    provider = Mock(spec=LLMProvider)
+    provider.complete.return_value = '''{
+        "action": "counter",
+        "reasoning_summary": "I need a larger marketing allocation while protecting launch timing.",
+        "message": "I propose 20 for engineering and 20 for marketing, with 10 for operations.",
+        "proposed_terms": {"eng": 20, "mkt": 20, "ops": 20, "timeline": 6},
+        "concessions": [],
+        "confidence": 0.8
+    }'''
+    agent = LLMAgent(
+        _party_to_llm_config(mkt_party, config.issues, config.parties),
+        provider,
+        issues=config.issues,
+        constraint=config.constraint,
+    )
+    context = NegotiationContext(
+        scenario="budget",
+        round_number=1,
+        max_rounds=6,
+        current_offer=Terms(eng=28, mkt=14, ops=8, timeline=9),
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "counter"
+    assert decision.generation_source == "llm"
+    assert decision.proposed_terms == Terms(eng=20, mkt=20, ops=10, timeline=6)
+    assert provider.complete.call_count == 1
+
+
+def test_llm_agent_retries_incomplete_terms_with_a_specific_validation_error(caplog):
+    mock_provider = Mock(spec=LLMProvider)
+    mock_provider.complete.side_effect = [
+        '''{
+            "action": "counter",
+            "reasoning_summary": "Improving the package for both sides.",
+            "message": "I counter with revised terms.",
+            "proposed_terms": {
+                "price": 1100000,
+                "delivery_days": 25,
+                "payment_days": 30
+            },
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+        '''{
+            "action": "counter",
+            "reasoning_summary": "Improving the package for both sides.",
+            "message": "I counter with revised terms.",
+            "proposed_terms": {
+                "price": 1100000,
+                "delivery_days": 25,
+                "warranty_months": 18,
+                "payment_days": 30
+            },
+            "concessions": [],
+            "confidence": 0.8
+        }''',
+    ]
+    agent = LLMAgent(make_vendor_config(), mock_provider, max_retries=2)
+    context = make_context(
+        scenario="vendor",
+        round_number=2,
+        current_offer=Terms(
+            price=1150000,
+            delivery_days=30,
+            warranty_months=18,
+            payment_days=30,
+        ),
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.proposed_terms.warranty_months == 18
     assert mock_provider.complete.call_count == 2
+    assert "warranty value is required" in caplog.text
 
 
 def test_llm_agent_private_context_not_leaked():
-    """Test that private walk-away values are not in the message."""
+    """Retry a public message that reveals a private walk-away value."""
     mock_provider = Mock(spec=LLMProvider)
-    mock_provider.complete.return_value = '''{
+    response = '''{
         "action": "counter",
         "reasoning_summary": "Testing",
-        "message": "I cannot go below 1000000 on price",
+        "message": "{message}",
         "proposed_terms": {"price": 1100000, "delivery_days": 25, "warranty_months": 18, "payment_days": 30},
         "concessions": [],
         "confidence": 0.7
     }'''
+    mock_provider.complete.side_effect = [
+        response.replace("{message}", "I cannot go below 1000000 on price"),
+        response.replace("{message}", "I cannot meet that price. Here is my counteroffer."),
+    ]
 
     config = make_vendor_config()
     agent = LLMAgent(config, mock_provider)
@@ -717,9 +959,8 @@ def test_llm_agent_private_context_not_leaked():
 
     decision = agent.decide(context)
 
-    # The message should not contain walk-away values
-    # (This is a test of the prompt instruction, not enforcement)
-    assert decision.message == "I cannot go below 1000000 on price"
+    assert "1000000" not in decision.message
+    assert mock_provider.complete.call_count == 2
 
 
 def _configured_vendor_scenario_agent(party_id):
@@ -763,8 +1004,12 @@ def _human_price_preference_context():
 
 def test_vendor_price_guidance_classifies_range_against_each_boundary():
     context = _human_price_preference_context()
-    _, vendor_prompt = _configured_vendor_scenario_agent("vendor")._build_prompt(context)
-    _, finance_prompt = _configured_vendor_scenario_agent("finance")._build_prompt(context)
+    vendor_prompt = "\n".join(
+        _configured_vendor_scenario_agent("vendor")._build_prompt(context)
+    )
+    finance_prompt = "\n".join(
+        _configured_vendor_scenario_agent("finance")._build_prompt(context)
+    )
 
     assert '"price_minimum": 930000.0' in vendor_prompt
     assert '"price_maximum": 970000.0' in vendor_prompt
@@ -813,11 +1058,11 @@ def test_human_price_range_enforces_correct_finance_and_vendor_responses():
     )
     errors = vendor._validate_terms(repeated_vendor_counter, context)
     assert any("configured minimum price is ₹9.8L" in error for error in errors)
-    assert any("Move your previous price" in error for error in errors)
+    assert not any("Move your previous price" in error for error in errors)
 
     aligned_vendor_counter = LLMAgentDecision(
         action="counter",
-        reasoning_summary="At reservation floor",
+        reasoning_summary="This package preserves service quality.",
         message=(
             "Your ₹9.3L to ₹9.7L range is below our ₹9.8L minimum. "
             "I can counter at ₹9.8L."

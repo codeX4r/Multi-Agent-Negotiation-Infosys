@@ -13,6 +13,7 @@ class TranscriptEntry(BaseModel):
     message: str
     offer: Optional[dict] = None
     reasoning: str
+    generation_source: Optional[Literal["llm", "fallback"]] = None
     kind: Literal[
         "system",
         "turn_assignment",

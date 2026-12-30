@@ -29,6 +29,10 @@ class LLMProvider(Protocol):
         """Send a completion request and return (response_text, input_tokens, output_tokens)."""
         ...
 
+    def complete_streaming(self, system: str, user: str, on_text) -> LLMResponse:
+        """Stream response text and return its usage and finish reason."""
+        ...
+
     def get_provider_info(self) -> dict:
         """Return provider metadata (name, model, etc.)."""
         ...
@@ -81,6 +85,18 @@ class _ProviderWrapper:
         self._log_token_usage(response)
         return (response.text, response.input_tokens, response.output_tokens)
 
+    def complete_streaming(self, system: str, user: str, on_text) -> LLMResponse:
+        response = self._client.complete_streaming(system, user, on_text)
+        if isinstance(response, str):
+            self._last_token_usage = {"input": 0, "output": 0}
+            return LLMResponse(text=response)
+        self._last_token_usage = {
+            "input": response.input_tokens,
+            "output": response.output_tokens,
+        }
+        self._log_token_usage(response)
+        return response
+
     def _log_token_usage(self, response: LLMResponse) -> None:
         """Log token usage to console after every conversation."""
         if response.input_tokens or response.output_tokens:
@@ -113,7 +129,7 @@ def _resolve_env_vars(config: ProviderConfig) -> ProviderConfig:
     """
     # New standard env vars (read only, do not mutate)
     provider = os.environ.get("LLM_PROVIDER", config.provider)
-    model = os.environ.get("LLM_MODEL", config.model)
+    model = os.environ.get("LLM_TURN_MODEL") or os.environ.get("LLM_MODEL", config.model)
     api_key = os.environ.get("LLM_API_KEY", config.api_key)
     base_url = os.environ.get("LLM_BASE_URL", config.base_url)
     temperature_str = os.environ.get("LLM_TEMPERATURE")

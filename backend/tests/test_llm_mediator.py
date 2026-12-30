@@ -153,12 +153,60 @@ def _scenario_mediation_request(scenario, terms):
     )
 
 
+def test_mediator_context_tracks_acceptance_of_latest_mediator_offer(mediation_request):
+    recommended_terms = {
+        "price": 1080000,
+        "delivery_days": 28,
+        "warranty_months": 24,
+        "payment_days": 30,
+    }
+    mediation_request.table = recommended_terms
+    mediation_request.transcript_so_far.extend([
+        {
+            "round": 4,
+            "speaker": "Mediator",
+            "speaker_id": "orchestrator",
+            "decision": "counter",
+            "kind": "mediator_recommendation",
+            "offer": recommended_terms,
+            "offer_version": 5,
+            "accepted_parties": [],
+        },
+        {
+            "round": 4,
+            "speaker": "Buyer",
+            "speaker_id": "buyer",
+            "decision": "accept",
+            "offer_version": 5,
+            "message": "I accept the mediator recommendation as written.",
+        },
+    ])
+
+    context = _context_for_prompt(mediation_request)
+
+    assert context["current_offer_status"] == {
+        "offer_version": 5,
+        "accepted_by": ["Buyer"],
+        "awaiting_response_from": ["Vendor"],
+        "participant_count": 2,
+    }
+
+
 def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_request):
     provider = Mock()
     provider.complete_with_tokens.return_value = (
         json.dumps({
-            "analysis": "The buyer prioritizes price while the vendor needs margin.",
-            "reasoning": "This package stays inside both parties' reservation values.",
+            "analysis": (
+                "The current price is 1,100,000 and neither participant has accepted it. "
+                "The largest public price gap is 100,000 between the vendor's current offer "
+                "and the buyer's earlier counter, so talks remain stuck on price."
+            ),
+            "recommendation_message": (
+                "The Vendor gives up further price movement and gets 30-day delivery and an "
+                "18-month warranty; the Buyer gets those terms at 1,100,000 and gives up its "
+                "earlier 1,000,000 counter."
+            ),
+            "reasoning": "This package narrows the public price gap while preserving useful service terms.",
             "terms": {
                 "price": 1100000,
                 "delivery_days": 28,
@@ -173,6 +221,14 @@ def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_req
         response = generate_mediation(mediation_request)
 
     assert response["terms"]["price"] == 1100000
+    assert "neither participant has accepted" in response["analysis"]
+    assert "gives up further price movement" in response["recommendation_message"]
+    public_text = f'{response["analysis"]} {response["recommendation_message"]}'
+    for party in mediation_request.config.parties:
+        for private_value in [*party.target.values(), *party.walk_away.values()]:
+            assert str(private_value) not in public_text
+        for constraint in party.constraints:
+            assert constraint not in public_text
     assert response["token_usage"]["total_tokens"] == 160
     sent_context = json.loads(provider.complete_with_tokens.call_args.args[1])["negotiation_context"]
     assert len(sent_context["complete_transcript"]) == 2
@@ -181,6 +237,36 @@ def test_llm_mediator_uses_full_participant_and_transcript_context(mediation_req
         "Delivery cannot be faster than 20 days."
     ]
     assert sent_context["participants"][0]["issue_preferences"]["price"]["weight"] == 0.5
+
+
+def test_simulation_mediator_retries_one_timeout_then_returns_analysis_and_recommendation(
+    mediation_request,
+):
+    valid_response = json.dumps({
+        "analysis": "The participants remain apart on price and no one has accepted the current terms.",
+        "recommendation_message": (
+            "The Vendor gives ground on price and gets a longer payment window; "
+            "the Buyer accepts a smaller price reduction for faster delivery."
+        ),
+        "reasoning": "This package trades price movement for improved delivery terms.",
+        "terms": {
+            "price": 1100000,
+            "delivery_days": 28,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+    })
+    provider = Mock()
+    provider.complete_with_tokens.side_effect = [
+        TimeoutError("request timed out"),
+        (valid_response, 120, 40),
+    ]
+    with patch("app.engine.llm_mediator.create_provider", return_value=provider):
+        response = generate_mediation(mediation_request, request_timeout_seconds=8)
+
+    assert provider.complete_with_tokens.call_count == 2
+    assert response["analysis"] != response["recommendation_message"]
+    assert "remain apart" in response["analysis"]
 
 
 def test_mediator_context_separates_human_preferences_from_configured_limits():
@@ -276,8 +362,13 @@ def test_mediator_prompt_requires_human_preference_reconciliation_without_accept
     provider.complete_with_tokens.return_value = (
         json.dumps({
             "analysis": (
-                "The buyer states ₹9.3L is acceptable and objects to ₹11.3L. "
-                "That preference differs from the configured ₹11.8L reservation ceiling."
+                "The current ₹11.3L package has no recorded acceptances. The buyer's public "
+                "message prefers ₹9.3L, leaving price as the largest gap and talks unresolved."
+            ),
+            "recommendation_message": (
+                "The Vendor gives up further price increase and offers ₹11.3L with 30-day "
+                "delivery and a 24-month warranty; the Buyer gets that package while giving "
+                "up its stated ₹9.3L preference."
             ),
             "reasoning": (
                 "₹11.3L is feasible within configured limits, but it exceeds the buyer's "
@@ -374,7 +465,11 @@ def test_mediator_proposals_are_feasible_and_contextual_in_every_scenario(scenar
     provider = Mock()
     provider.complete_with_tokens.return_value = (
         json.dumps({
-            "analysis": "The recommendation balances each participant's target and reservation.",
+            "analysis": "The current package is unaccepted; the largest gaps are price and timing.",
+            "recommendation_message": (
+                "The first participant gives one term and gets another; each other participant "
+                "also trades one listed term for a specific benefit in the proposed package."
+            ),
             "reasoning": "The terms satisfy the reservation values and explicit hard constraints.",
             "terms": terms,
         }),
@@ -386,6 +481,12 @@ def test_mediator_proposals_are_feasible_and_contextual_in_every_scenario(scenar
         response = generate_mediation(request)
 
     assert response["terms"] == terms
+    public_text = f'{response["analysis"]} {response["recommendation_message"]}'
+    for party in request.config.parties:
+        for private_value in [*party.target.values(), *party.walk_away.values()]:
+            assert str(private_value) not in public_text
+        for constraint in party.constraints:
+            assert constraint not in public_text
     system_prompt, user_prompt = provider.complete_with_tokens.call_args.args
     assert "aspiration, not a hard minimum or maximum" in system_prompt
     assert "Explicit hard_constraints are independently mandatory." in system_prompt
@@ -404,11 +505,55 @@ def test_mediator_proposals_are_feasible_and_contextual_in_every_scenario(scenar
         assert manager["hard_constraints"] == ["Joining ≤ 8 weeks", "Remote ≤ 4 days"]
 
 
+@pytest.mark.parametrize(
+    ("scenario", "terms", "private_value_text"),
+    [
+        (
+            "vendor",
+            {"price": 1110000, "delivery_days": 30, "warranty_months": 24, "payment_days": 30},
+            "The Vendor privately targets ₹12.5L.",
+        ),
+        (
+            "job",
+            {"salary": 18, "bonus": 1.5, "start": 3, "remote": 3},
+            "The Candidate's private target is ₹22 LPA.",
+        ),
+        (
+            "budget",
+            {"eng": 20, "mkt": 14, "ops": 16, "timeline": 6},
+            "Marketing privately targets ₹22L.",
+        ),
+    ],
+)
+def test_mediator_rejects_private_values_in_lakh_units(
+    scenario, terms, private_value_text,
+):
+    request = _scenario_mediation_request(scenario, terms)
+    provider = Mock()
+    provider.complete_with_tokens.return_value = (
+        json.dumps({
+            "analysis": private_value_text,
+            "recommendation_message": (
+                "The first participant gives one listed term and receives another; "
+                "the remaining participants trade specific package terms."
+            ),
+            "reasoning": "This recommendation addresses the current issue trade-offs.",
+            "terms": terms,
+        }),
+        20,
+        10,
+    )
+    with patch("app.engine.llm_mediator.create_provider", return_value=provider):
+        with pytest.raises(MediationProposalError, match="public text reveals a private"):
+            generate_mediation(request)
+
+
 def test_llm_mediator_retries_terms_outside_a_participant_reservation(mediation_request):
     provider = Mock()
     provider.complete_with_tokens.return_value = (
         json.dumps({
             "analysis": "Disagreement remains.",
+            "recommendation_message": "Each party gives and gets a different term in this feasible package.",
             "reasoning": "Attempting a compromise.",
             "terms": {
                 "price": 950000,
@@ -434,6 +579,7 @@ def test_llm_mediator_enforces_explicit_numeric_party_constraints(mediation_requ
     provider.complete_with_tokens.return_value = (
         json.dumps({
             "analysis": "The buyer can tolerate this price.",
+            "recommendation_message": "The vendor gives a delivery concession and the buyer receives it at the proposed price.",
             "reasoning": "This offer is inside the reservation values.",
             "terms": {
                 "price": 1180000,
@@ -466,6 +612,7 @@ def test_mediation_endpoint_returns_reasoned_validated_recommendation(mediation_
     provider.complete_with_tokens.return_value = (
         json.dumps({
             "analysis": "Price and delivery are the remaining disagreements.",
+            "recommendation_message": "The vendor gives a delivery concession and receives the proposed price; the buyer gets faster delivery.",
             "reasoning": "This package stays within both reservation values.",
             "terms": {
                 "price": 1100000,
@@ -486,5 +633,6 @@ def test_mediation_endpoint_returns_reasoned_validated_recommendation(mediation_
 
     assert response.status_code == 200
     assert response.json()["analysis"] == "Price and delivery are the remaining disagreements."
+    assert response.json()["recommendation_message"].startswith("The vendor gives")
     assert response.json()["terms"]["price"] == 1100000
     assert response.json()["token_usage"]["total_tokens"] == 60

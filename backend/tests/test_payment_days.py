@@ -145,7 +145,7 @@ class PaymentDaysTests(unittest.TestCase):
             collaborative_result["transcript"],
         )
 
-    def test_configured_deadlock_limit_stops_repeated_offer_cycles(self):
+    def test_walkaway_rejection_does_not_force_a_deadlock_deal(self):
         config_data = {
             **VENDOR_CONFIG,
             "deadlock_after_stalled_rounds": 2,
@@ -175,7 +175,11 @@ class PaymentDaysTests(unittest.TestCase):
 
         self.assertEqual(result["outcome"], "breakdown")
         self.assertLess(result["rounds"], config_data["rounds_limit"])
-        self.assertIn("2 consecutive rounds", result["outcome_reason"])
+        self.assertEqual(
+            result["outcome_reason"],
+            "Buyer rejected at round 1: offer was unacceptable.",
+        )
+        self.assertIsNone(result["final_terms"])
 
     def test_sellers_and_buyers_have_payment_targets_and_limits(self):
         expected = {

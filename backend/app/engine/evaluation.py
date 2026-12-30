@@ -140,6 +140,8 @@ def first_issue_beyond_batna(
         value = getattr(offer, field)
         target = getattr(agent.target, field)
         walk_away = getattr(agent.batna, field)
+        if value is None or target is None or walk_away is None:
+            continue
         if target > walk_away and value < walk_away:
             return index
         if target < walk_away and value > walk_away:

@@ -1,12 +1,22 @@
 """Provider wiring tested against a local fake HTTP server (no internet or key needed)."""
 import json
 import threading
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
 from llm_wording_engine import WordingEngine
-from llm_wording_engine.llm_client import GeminiClient, OllamaClient
+from llm_wording_engine.llm_client import (
+    ClaudeClient,
+    GeminiClient,
+    LLMError,
+    OllamaClient,
+    OpenAIClient,
+    _post,
+    reset_call_context,
+    set_call_context,
+)
 from llm_wording_engine.tests.test_engine import buyer_req
 
 REPLY = json.dumps({"reasoning": "They anchored high; I counter low but keep warranty.", "decision": "counter",
@@ -14,7 +24,7 @@ REPLY = json.dumps({"reasoning": "They anchored high; I counter low but keep war
                     "offer": {"price": 1000000, "delivery": 20, "warranty": 18}, "tone": "warm"})
 # Responses with token usage for each provider
 REPLY_WITH_TOKENS_GEMINI = json.dumps({
-    "candidates": [{"content": {"parts": [{"text": REPLY}]}}],
+    "candidates": [{"content": {"parts": [{"text": REPLY}]}, "finishReason": "STOP"}],
     "usageMetadata": {"promptTokenCount": 150, "candidatesTokenCount": 75}
 })
 REPLY_WITH_TOKENS_OLLAMA = json.dumps({
@@ -23,6 +33,27 @@ REPLY_WITH_TOKENS_OLLAMA = json.dumps({
     "eval_count": 60
 })
 SEEN = []
+
+
+def test_simulation_request_policy_uses_eight_second_timeout_without_nested_retries(monkeypatch):
+    observed_timeouts = []
+
+    def timeout_request(_request, timeout):
+        observed_timeouts.append(timeout)
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr("llm_wording_engine.llm_client.urllib.request.urlopen", timeout_request)
+    context_token = set_call_context({
+        "request_timeout_seconds": 8,
+        "transport_attempts": 1,
+    })
+    try:
+        with pytest.raises(LLMError, match="timeout after 8s"):
+            _post("http://provider.invalid", {}, {})
+    finally:
+        reset_call_context(context_token)
+
+    assert observed_timeouts == [8]
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -115,3 +146,45 @@ def test_gemini_retries_without_thinking_setting_if_rejected(server, monkeypatch
     assert res.source == "llm"
     assert "thinkingConfig" not in SEEN[-1][2]["generationConfig"]
     assert client._no_thinking_cfg is True
+
+
+def test_turn_generation_has_sufficient_output_budget_and_json_mode(monkeypatch):
+    bodies = []
+
+    def fake_post(url, body, *_args, **_kwargs):
+        bodies.append((url, body))
+        if "generativelanguage" in url:
+            return {"candidates": [{"content": {"parts": [{"text": "{}"}]}, "finishReason": "STOP"}]}
+        if "anthropic" in url:
+            return {"content": [{"type": "text", "text": "{}"}], "stop_reason": "end_turn"}
+        if "openai" in url:
+            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+        return {"message": {"content": "{}"}, "done_reason": "stop"}
+
+    monkeypatch.setattr("llm_wording_engine.llm_client._post", fake_post)
+    clients = [
+        GeminiClient(api_key="test"),
+        ClaudeClient(api_key="test"),
+        OpenAIClient(api_key="test"),
+        OllamaClient(host="http://localhost:11434"),
+    ]
+    responses = [client.complete("system", "user") for client in clients]
+
+    gemini_body = next(body for url, body in bodies if "generativelanguage" in url)
+    claude_body = next(body for url, body in bodies if "anthropic" in url)
+    openai_body = next(body for url, body in bodies if "openai" in url)
+    ollama_body = next(body for url, body in bodies if "/api/chat" in url)
+
+    assert gemini_body["generationConfig"]["maxOutputTokens"] == 2048
+    assert gemini_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert claude_body["max_tokens"] == 2048
+    assert openai_body["max_completion_tokens"] == 2048
+    assert openai_body["response_format"] == {"type": "json_object"}
+    assert ollama_body["options"]["num_predict"] == 2048
+    assert ollama_body["format"] == "json"
+    assert [response.finish_reason for response in responses] == [
+        "STOP",
+        "end_turn",
+        "stop",
+        "stop",
+    ]
