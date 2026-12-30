@@ -6,6 +6,7 @@ import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
 import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
 import './arena.css';
 import { NegotiatorPortrait, portraitForSeat } from './NegotiatorPortrait';
+import { trackStatements, type Statement } from './statementEmotion';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
@@ -26,11 +27,11 @@ import {
   getSatisfactionTitle,
 } from '@/lib/backendResultPresentation';
 import {
-  PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
+  CLIMATES, AUTONOMY, BACKDROPS,
   getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
-import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
+import type { Agent, Offer, SimulationState, Scenario } from '@/engine/types';
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -165,7 +166,7 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking,
+  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking, latest,
 }: {
   agent: Agent;
   state: SimulationState;
@@ -174,6 +175,7 @@ function Seat({
   voiceActive: boolean;
   thinking: boolean;
   playback?: Playback;
+  latest?: Statement;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -184,42 +186,28 @@ function Seat({
     return { x: 50 + 38 * Math.cos(a), y: 49 + 33 * Math.sin(a) };
   })[(idx - rotation + n) % n];
 
-  const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const lastEntry = playback ?? state.transcript.findLast(t =>
-    t.by === agent.id && t.kind !== 'turn_assignment' && (t.decision || t.tone || t.text.trim()));
-  const responseTone = useMemo(() => lastEntry?.tone ||
-    (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined),
-  [lastEntry?.tone, lastEntry?.text]);
-  const responseEmotion = responseTone === 'warm' ? { ...emo, v: Math.max(emo.v, 0.36) }
-    : responseTone === 'pushy' ? { ...emo, v: -0.6, a: Math.max(emo.a, 0.6) }
-    : responseTone === 'wary' ? { ...emo, v: -0.3, a: Math.min(emo.a, 0.5) }
-    : responseTone === 'firm' ? { ...emo, v: -0.1, a: Math.max(emo.a, 0.65) }
-    : playback && responseTone === 'neutral' ? { ...emo, v: 0, a: 0.3 }
-    : emo;
+  const lastEntry = playback?.entry ?? latest;
+  const responseEmotion = lastEntry?.emotion;
   const label = getEmotionLabel(responseEmotion);
   const reducedMotion = useUIStore(state => state.reducedMotion);
   const systemReducedMotion = useReducedMotion();
   const reduce = reducedMotion || systemReducedMotion;
 
-  const dotStyle = {
+  const dotStyle = responseEmotion && {
     left: `${10 + responseEmotion.a * 80}%`,
     top: `${50 - responseEmotion.v * 40}%`,
     background:
       responseEmotion.v > 0.1 ? '#67d6a3' : responseEmotion.v > -0.2 ? '#f4c66a' : '#f08b91',
   };
 
-  const hist = emo.hist.slice(-20);
+  const hist = responseEmotion?.hist ?? [];
   const points = hist
     .map((v, i) =>
       `${((i / Math.max(1, hist.length - 1)) * 62 + 1).toFixed(1)},${(12 - v * 10).toFixed(1)}`,
     )
     .join(' ');
 
-  const tone = responseTone ||
-    (agent.human
-      ? 'neutral'
-      : PERSONALITIES[agent.personality as keyof typeof PERSONALITIES]?.label
-        .toLowerCase() || 'firm');
+  const tone = lastEntry?.tone;
   const toneChipClass = `chipx stc ${tone}`;
 
   let decisionChip: React.ReactNode = null;
@@ -257,7 +245,7 @@ function Seat({
       <div className="portrait" data-voice={voiceActive} data-thinking={thinking} style={{ '--seat-color': agent.color } as React.CSSProperties}>
         <span className="negotiator-character" role="img" aria-label={`${agent.name} is ${label}`}>
           <NegotiatorPortrait seat={idx} mood={label} speaking={voiceActive} thinking={thinking} audio={playback?.audio}
-            reduced={!!reduce} statement={lastEntry && `${'turn' in lastEntry ? lastEntry.turn : 'play'}:${lastEntry.text}`} />
+            emotion={responseEmotion} reduced={!!reduce} statement={lastEntry && `${lastEntry.turn}:${lastEntry.text}`} />
         </span>
         {thinking && (
           <span className="thought-bubble" role="status">
@@ -277,12 +265,12 @@ function Seat({
           {agent.human ? `You (${agent.name})` : agent.name}
         </div>
         <div className="chips">
-          <span className={toneChipClass}>{tone}</span>
+          {tone && <span className={toneChipClass}>{tone}</span>}
           {decisionChip}
         </div>
         <div className="emo" title="Mood history. The dot shows mood vertically and energy horizontally.">
           <div className="orb">
-            <i style={dotStyle as React.CSSProperties}></i>
+            {dotStyle && <i style={dotStyle} />}
           </div>
           <svg className="spark" viewBox="0 0 64 24">
             <line x1="0" x2="64" y1="12" y2="12" stroke="#ffffff18" />
@@ -303,7 +291,7 @@ function Seat({
             )}
           </svg>
           <span className="mini emolbl" style={{ minWidth: 44, textAlign: 'left' }}>
-            {label}
+            {responseEmotion ? label : '—'}
           </span>
         </div>
       </div>
@@ -628,9 +616,9 @@ export function ArenaScreen() {
     return () => observer.disconnect();
   }, [attention, seatCount]);
   const agents = engineState?.agents;
-  const publicTranscript = useMemo(() => {
+  const { messages: publicTranscript, latest } = useMemo(() => {
     const participantIds = new Set(agents?.map(agent => agent.id) ?? []);
-    return transcript.filter(
+    return trackStatements(transcript.filter(
     (entry) =>
       entry.kind !== 'turn_assignment' &&
       (
@@ -641,7 +629,7 @@ export function ArenaScreen() {
         entry.kind === 'mediator_recommendation' ||
         entry.kind === 'deadlock'
       ),
-    );
+    ), participantIds);
   }, [transcript, agents]);
   const transcriptPanelRef = useRef<HTMLDivElement>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -1052,6 +1040,7 @@ export function ArenaScreen() {
                 <Seat
                   key={agent.id}
                   agent={agent}
+                  latest={latest.get(agent.id)}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
                   thinking={pendingAgent === agent.id && !agent.human && voiceSpeaker !== agent.id && engineState.status === 'running'}
@@ -1352,7 +1341,7 @@ export function ArenaScreen() {
 }
 
 /* ── Transcript message bubble ── */
-type Playback = Pick<TranscriptEntry, 'by' | 'tone' | 'text'> & { audio: HTMLAudioElement };
+type Playback = { by: string; entry: Statement; audio: HTMLAudioElement };
 
 const TranscriptMsg = memo(function TranscriptMsg({
   onSpeakerChange,
@@ -1361,7 +1350,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
   scenario,
   showMindReveal,
 }: {
-  entry: TranscriptEntry;
+  entry: Statement;
   onSpeakerChange: (playback: Playback | null) => void;
   agents: Agent[];
   scenario: Scenario | null;
@@ -1376,9 +1365,11 @@ const TranscriptMsg = memo(function TranscriptMsg({
   const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
   const speakerId = isMediator ? 'mediator' : entry.by;
   const voicePreset = isMediator || seat < 0 ? speakerId : portraitForSeat(seat).voicePreset;
+  const statementRef = useRef(entry);
+  useEffect(() => { statementRef.current = entry; }, [entry]);
   const handlePlayback = useCallback((audio: HTMLAudioElement | null) => {
-    onSpeakerChange(audio ? { by: speakerId, text: entry.text, tone: entry.tone, audio } : null);
-  }, [onSpeakerChange, speakerId, entry.text, entry.tone]);
+    onSpeakerChange(audio ? { by: speakerId, entry: statementRef.current, audio } : null);
+  }, [onSpeakerChange, speakerId]);
   const isDeadlock = entry.kind === 'deadlock';
   const isDeadlockMonitor = entry.kind === 'system' && Boolean(entry.deadlockStatus);
   const isEvent = entry.kind === 'event';

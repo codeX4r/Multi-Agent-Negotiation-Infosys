@@ -253,21 +253,21 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
         },
       });
       timeline.addLabel('seat', 0)
-        .to('.bid-slip', { opacity: 0, duration: .14 }, .12)
         .fromTo('.still-table', { scale: .89 }, { scale: 1, duration: .78 }, 0)
-        .to(seat, { progress: 1, duration: .78, onUpdate: () => seat.invalidate?.() }, 0)
-        .to('.home-intro, .table-role', { autoAlpha: 0, y: -16, duration: .26 }, 0)
+        .to(seat, { progress: 4, duration: 4, onUpdate: () => seat.invalidate?.() }, 0)
+        .to('.home-intro', { autoAlpha: 0, y: -16, duration: .26 }, 0)
+        .to('.table-role', { autoAlpha: 0, duration: .22 }, 0)
         .from('#story-title, .price-plot', { autoAlpha: 0, duration: .28 }, .24);
       chapters.forEach((beat, i) => {
         const start = i + .26;
         timeline.addLabel(beat.title, start)
           .from(steps[i], { autoAlpha: 0, y: 16, duration: .24 }, start)
-          .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .2 }, start + .12)
-          .fromTo('.bid-slip', { yPercent: i === 1 ? 95 : -65, opacity: 0 },
-            { yPercent: 0, opacity: 1, duration: .32, immediateRender: false }, start)
+          .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .16 }, beat.speaker === 'Finance' ? 1.8 : start + .12)
+          .fromTo('.bid-slip', { xPercent: i === 1 ? 0 : 23, yPercent: i === 1 ? 55 : -46, opacity: 0 },
+            { xPercent: 0, yPercent: 0, opacity: 1, duration: .3, ease: 'power2.out', immediateRender: false }, start + .18)
           .from(points[i], { opacity: 0, duration: .14 }, start + (i ? .49 : .31))
           .to(steps[i], { autoAlpha: 0, y: -12, duration: .2 }, i + 1.04)
-          .to(bubbles[i], { autoAlpha: 0, duration: .18 }, i + 1.04);
+          .to(bubbles[i], { autoAlpha: 0, duration: .16 }, beat.speaker === 'Finance' ? 2.1 : i + 1.04);
         if (i) {
           const draw = { duration: .56, ease: 'sine.inOut' };
           timeline.fromTo(lines[i - 1], { attr: { 'stroke-dashoffset': 1 } },

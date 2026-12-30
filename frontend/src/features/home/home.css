@@ -77,7 +77,42 @@
     &[data-hidden=true] { opacity: 0; }
   }
   .buyer-scene > div:has(> div > canvas) { position: absolute !important; inset: 0; }
-  .table-role, .bid-slip {
+  .buyer-scene[data-studio=true] {
+    container-type: inline-size;
+    canvas {
+      mask-image:
+        linear-gradient(to right, transparent, black var(--edge-fade, 0%), black calc(100% - var(--edge-fade, 0%)), transparent),
+        linear-gradient(to top, transparent, black calc(var(--edge-fade, 0%) * 1.25));
+      mask-composite: intersect;
+    }
+    .table-role {
+      translate: -50% -100%;
+      font-size: clamp(.72rem, 2.65cqi, 1rem);
+      &.vendor { left: var(--vendor-x); top: var(--vendor-y); }
+      &.finance { left: var(--finance-x); top: var(--finance-y); }
+    }
+    .table-speech { width: 34%; right: 65%; padding: 1.9cqi; }
+    .table-speech[data-speaker=Finance] {
+      right: 1%;
+      top: 10%;
+      width: 33%;
+      border-radius: 16px 16px 16px 2px;
+    }
+    .bid-anchor {
+      left: var(--card-x);
+      top: var(--card-y);
+    }
+    .bid-slip {
+      padding: 1.35cqi 2.3cqi;
+      font-size: clamp(.76rem, 3.25cqi, 1.18rem);
+      line-height: 1.22;
+      background-image: var(--paper);
+      background-blend-mode: multiply;
+      border-radius: 4px;
+      box-shadow: 0 2px 2px #08181245, 0 6px 12px #071e1c38;
+    }
+  }
+  .table-role, .bid-anchor {
     position: absolute;
     z-index: 1;
     pointer-events: none;
@@ -90,10 +125,13 @@
     &.vendor { left: 50%; top: 4%; }
     &.finance { left: 76%; top: 4%; }
   }
-  .bid-slip {
+  .bid-anchor {
     left: 50%;
     top: 62%;
     translate: -50% -50%;
+  }
+  .bid-slip {
+    opacity: 0;
     padding: clamp(7px, 1vw, 15px) clamp(10px, 2vw, 28px);
     background: #fff8e7;
     color: #122f38;

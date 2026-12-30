@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from 'react';
+import type { EmotionState } from '@/engine/types';
 
 // The speech service exposes voice presets through role aliases.
 const portraits = [
@@ -32,7 +33,8 @@ const expressions: Record<string, { brow: string; eye: number; mouth: string }> 
   discouraged: { brow: 'M-7 42Q0 41 7 36', eye: 0, mouth: 'M42 65Q50 58 58 65' },
 };
 
-export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, reduced, statement }: {
+export function NegotiatorPortrait({ seat, mood, emotion, speaking, thinking, audio, reduced, statement }: {
+  emotion?: EmotionState;
   seat: number; mood: string; speaking: boolean; thinking: boolean; audio?: HTMLAudioElement;
   reduced: boolean; statement?: string;
 }) {
@@ -41,7 +43,9 @@ export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, redu
   const lips = useRef<SVGPathElement>(null);
   const { skin, shadow, hair, jacket, cut } = portraitForSeat(seat);
   const { brow, eye, mouth } = expressions[mood] ?? expressions.neutral;
-  const eyeHeight = thinking ? 4.5 : eye || (mood === 'content' ? 3 : 2.5);
+  const energy = emotion?.a ?? 0;
+  const valence = emotion?.v ?? 0;
+  const eyeHeight = thinking ? 4.5 : (eye || (mood === 'content' ? 3 : 2.5)) + energy * 1.1;
   const skinFill = `url(#${id})`;
   useEffect(() => {
     if (reduced || !face.current) return;
@@ -98,8 +102,8 @@ export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, redu
     }
     const smile = ['excited', 'eager', 'content', 'calm'].includes(mood);
     const frown = ['angry', 'discouraged', 'anxious'].includes(mood);
-    const corner = smile ? 59 : frown ? 64 : 61;
-    const center = smile ? 64 : frown ? 58 : 61;
+    const corner = (smile ? 59 : frown ? 64 : 61) - valence;
+    const center = (smile ? 64 : frown ? 58 : 61) + valence;
     let frame = 0;
     let opening = 0;
     function speak(now: number) {
@@ -122,7 +126,7 @@ export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, redu
       stream?.getTracks().forEach(track => track.stop());
       void context?.close().catch(() => undefined);
     };
-  }, [speaking, reduced, audio, mood]);
+  }, [speaking, reduced, audio, mood, valence]);
   return (
     <svg viewBox="0 0 100 100" aria-hidden="true">
       <defs>
@@ -148,7 +152,7 @@ export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, redu
       {[36, 64].map(x => (
         <g key={x} transform={`translate(${x} 0)`} strokeLinecap="round">
           <path d={thinking ? (x === 36 ? 'M-7 39Q0 37 7 40' : 'M-7 37Q0 32 7 36') : brow}
-            transform={x < 50 ? undefined : 'scale(-1 1)'}
+            transform={`translate(0 ${thinking ? 0 : -energy * 1.7}) scale(${x < 50 ? 1 : -1} 1)`}
             stroke={hair} strokeWidth="3.4" fill="none" style={{ transition: reduced ? 'none' : 'd 220ms ease-out' }} />
           <g className="portrait-eye" style={{ transformOrigin: '0px 48px' }}>
             <ellipse cy="48" rx="6" ry={eyeHeight} fill="#fffaf3" />
@@ -166,7 +170,8 @@ export function NegotiatorPortrait({ seat, mood, speaking, thinking, audio, redu
         </g>
       ))}
       <path key={speaking && !reduced ? 'speech' : 'rest'} ref={lips} d={thinking ? 'M45 62Q51 63 56 60' : mouth} stroke="#491d26" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"
-        style={{ transition: reduced || speaking ? 'none' : 'd 180ms ease-out' }}
+        style={{ transformOrigin: '50px 61px', transform: thinking || speaking ? 'none' : `scaleY(${1 + Math.abs(valence) * .23})`,
+          transition: reduced || speaking ? 'none' : 'd 180ms ease-out, transform 180ms ease-out' }}
         fill={(speaking && !reduced) || mouth.endsWith('Z') ? '#491d26' : 'none'} />
       {!thinking && mood === 'excited' && (!speaking || reduced) && <path d="M42 61Q50 63 58 61Q50 68 42 61" fill="white" />}
       </g>
