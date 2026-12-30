@@ -1,6 +1,6 @@
 'use client';
 
-import { ReactNode, useEffect } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArrowLeft, CircleHelp, Moon, Save, Settings2, Sun } from 'lucide-react';
 import { ToastContainer } from '@/components/ui/Toast';
@@ -8,12 +8,12 @@ import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
 import { AmbientCanvas } from '@/components/ui/AmbientCanvas';
 import { NegotiationSounds } from '@/components/ui/NegotiationSounds';
+import { afterPaint } from '@/features/home/afterPaint';
 import { useUIStore } from '@/stores/ui-store';
-import { useSessionStore } from '@/stores/session-store';
-import { useConfigStore } from '@/stores/config-store';
-import { saveNegotiationSession } from '@/features/sessions/session-api';
 
 export function Providers({ children }: { children: ReactNode }) {
+  const [painted, setPainted] = useState(false);
+  useEffect(() => afterPaint(() => setPainted(true)), []);
   const lightMode = useUIStore(state => state.lightMode);
   useEffect(() => {
     document.documentElement.dataset.theme = lightMode ? 'light' : 'dark';
@@ -48,7 +48,7 @@ export function Providers({ children }: { children: ReactNode }) {
           </button>
           <div className="stepper" id="stepper"></div>
           <div className="topright">
-            <span className="pill live" id="enginepill" data-tip="Local negotiation engine and trained tone model">
+            <span className="pill live" id="enginepill" style={{ visibility: painted ? "visible" : "hidden" }} data-tip="Local negotiation engine and trained tone model">
               Engine ready
             </span>
             <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}><ArrowLeft size={18} aria-hidden="true" /></button>
@@ -64,14 +64,16 @@ export function Providers({ children }: { children: ReactNode }) {
             </button>
             <button className="ibtn" aria-label="Save and exit" data-tip="Save and exit" onClick={async () => {
               const ui = useUIStore.getState();
-              const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
-              const { buildEngineConfig } = useConfigStore.getState();
-              const engineConfig = buildEngineConfig();
-              if (!engineState || !engineConfig) {
-                ui.showToast('Start a negotiation first to save');
-                return;
-              }
               try {
+                const [{ useSessionStore }, { useConfigStore }, { saveNegotiationSession }] = await Promise.all([
+                  import('@/stores/session-store'), import('@/stores/config-store'), import('@/features/sessions/session-api'),
+                ]);
+                const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
+                const engineConfig = useConfigStore.getState().buildEngineConfig();
+                if (!engineState || !engineConfig) {
+                  ui.showToast('Start a negotiation first to save');
+                  return;
+                }
                 const satisfaction: Record<string, number> = {};
                 for (const a of engineState.agents) {
                   const lastEntry = [...engineState.uHist].reverse().find((entry) => entry.u?.[a.id] != null);
@@ -108,7 +110,7 @@ export function Providers({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        {children}
+        <main>{children}</main>
 
         <ToastContainer />
       </div>
@@ -123,8 +125,7 @@ export function Providers({ children }: { children: ReactNode }) {
         </div>
       </Drawer>
 
-      {/* Boot screen */}
-      <BootScreen />
+
     </>
   );
 }
@@ -159,25 +160,7 @@ function HelpModal() {
       </div>
       <h3 style={{ marginTop: 14 }}>Shortcuts</h3>
       <p className="mini"><kbd>Space</kbd> play / pause, <kbd>N</kbd> next turn, <kbd>M</kbd> Mind Reveal, <kbd>Enter</kbd> send, <kbd>Esc</kbd> close, <kbd>?</kbd> help</p>
-      <div className="actions"><Button className="primary" onClick={closeModal}>Got it</Button></div>
+      <div className="actions"><button className="btn primary" onClick={closeModal}>Got it</button></div>
     </div>
-  );
-}
-
-function BootScreen() {
-  const { currentScreen } = useUIStore.getState();
-
-  if (currentScreen !== 'home') return null;
-
-  // This would show the boot animation on first load
-  // Simplified for now
-  return null;
-}
-
-function Button({ children, className = '', onClick, disabled, ...props }: any) {
-  return (
-    <button className={`btn ${className}`} onClick={onClick} disabled={disabled} {...props}>
-      {children}
-    </button>
   );
 }
