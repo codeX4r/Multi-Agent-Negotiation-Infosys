@@ -23,6 +23,19 @@ evaluate concessions, detect deadlocks, and generate negotiation outcomes.
 - **Outcome reporting:** Final terms, satisfaction scores, transcript, exports,
   analytics, and replay
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><strong>Home screen</strong><br><img src="docs/screenshots/home-screen.png" alt="Negotiation Arena home screen" width="100%"></td>
+    <td align="center"><strong>Mode selection</strong><br><img src="docs/screenshots/mode-selection.png" alt="Simulation and practice mode selection" width="100%"></td>
+  </tr>
+  <tr>
+    <td align="center"><strong>Live negotiation</strong><br><img src="docs/screenshots/live-negotiation.png" alt="Live negotiation arena with transcript and metrics" width="100%"></td>
+    <td align="center"><strong>Negotiation outcome</strong><br><img src="docs/screenshots/negotiation-outcome.png" alt="Negotiation outcome summary and analytics" width="100%"></td>
+  </tr>
+</table>
+
 ## Technology Stack
 
 | Area | Technology |
