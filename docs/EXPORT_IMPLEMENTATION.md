@@ -48,7 +48,7 @@ Successfully implemented complete export/download functionality for negotiation 
 - Professional dark theme matching application design
 - Page numbers and headers on every page
 - Automatic page breaks for long transcripts
-- Color-coded outcome badges (green=deal, red=breakdown, amber=deadlock)
+- Color-coded final outcome badges (green=agreement, red=breakdown); deadlock remains a transcript event
 - Responsive table layouts
 
 ### B. JSON Export — Complete Structured Data
@@ -199,7 +199,7 @@ Next.js production build completes successfully.
 - ✅ JSON download works with full structured data
 - ✅ CSV download works with 3 files (transcript, offers, agent summary)
 - ✅ All negotiation data accurately represented
-- ✅ Agreement, breakdown, and deadlock outcomes handled
+- ✅ Agreement and breakdown outcomes handled; deadlock detection/intervention events retained in transcripts
 - ✅ Both Simulation and Practice modes supported
 - ✅ Export UI works on mobile and desktop
 - ✅ Tests cover export utilities (existing tests pass)

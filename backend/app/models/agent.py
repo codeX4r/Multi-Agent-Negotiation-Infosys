@@ -57,6 +57,8 @@ class AgentProfile(BaseModel):
     target: Terms                               # ideal deal
     batna: Terms                                # walk-away limits (worst acceptable)
     weights: dict = {"price": 0.4, "delivery": 0.25, "warranty": 0.2, "payment": 0.15}
+    goal: str = ""
+    constraints: list[str] = Field(default_factory=list)
 
 
 class NegotiationContext(BaseModel):

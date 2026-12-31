@@ -39,6 +39,9 @@ export function OutcomeScreen() {
   } : null;
 
   const prac = config?.mode === 'practice';
+  const finalOutcome = engineState?.status === 'deal' ? 'Agreement' : 'Breakdown';
+  const deadlockDetections = engineState?.deadlock.detections ?? [];
+  const mediationRecords = engineState?.mediations ?? [];
 
   // Use backend analytics when available, or compute identical ZOPA & Pareto analytics locally (Practice / custom scenarios)
   const effectiveAnalytics = engineState && scenario
@@ -61,6 +64,11 @@ export function OutcomeScreen() {
   };
 
   const handleOpenReplay = () => {
+    const session = useSessionStore.getState();
+    session.setReplaySession(null);
+    session.setReplayTurn(0);
+    session.setReplayPlaying(false);
+    session.setForkedFrom(null);
     useUIStore.getState().setScreen('replay');
   };
 
@@ -129,10 +137,12 @@ export function OutcomeScreen() {
       <div id="outcomebody">
         <div className={`banner ${report.deal ? 'ok' : 'bad'} ${exportOpen ? 'dropdown-open' : ''}`}>
           <div>
-            <div className="eyebrow" style={{ color: report.deal ? 'var(--green)' : 'var(--red)' }}>
+            <div className="eyebrow" style={{ color: report.deal ? 'var(--color-green)' : 'var(--color-red)' }}>
               Session completed, {scenario.name}
             </div>
-            <div className="big">{report.deal ? `Deal reached in ${report.rounds} rounds` : 'No deal'}</div>
+            <div className="big">
+              {report.deal ? `Agreement reached in ${report.rounds} rounds` : finalOutcome}
+            </div>
             <div className="mini" style={{ fontSize: 13 }}>
               {report.reason}{engineState.forkedFrom != null ? ', forked timeline from turn ' + engineState.forkedFrom : ''}
             </div>
@@ -211,8 +221,8 @@ export function OutcomeScreen() {
 
         <div className="grid g5" style={{ marginTop: 14 }}>
           <Card>
-            <span className={`pill ${report.deal ? 'live' : 'bad'}`}>RESULT</span>
-            <div className="kpi">{report.deal ? 'Agreement' : (/deadlock|stalled|round limit/i.test(report.reason || '') ? 'Deadlock' : 'Breakdown')}</div>
+            <span className={`pill ${report.deal ? 'live' : 'bad'}`}>FINAL OUTCOME</span>
+            <div className="kpi">{finalOutcome}</div>
             <p className="mini">{report.turns} turns, {report.events} events</p>
           </Card>
           <Card>
@@ -239,12 +249,71 @@ export function OutcomeScreen() {
               <p className="mini">
                 Joint: {report.pareto.agreement_joint_utility.toFixed(2)} / {report.pareto.best_feasible_joint_utility.toFixed(2)}
                 {report.pareto.value_left_on_table > 0 && (
-                  <span style={{ color: 'var(--amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
+                  <span style={{ color: 'var(--color-amber)' }}> | {report.pareto.value_left_on_table.toFixed(2)} left</span>
                 )}
               </p>
             </Card>
           )}
         </div>
+
+        {(deadlockDetections.length > 0 || mediationRecords.length > 0) && (
+          <section className="grid g2" style={{ marginTop: 14 }} aria-label="Deadlock and mediation history">
+            {deadlockDetections.map((detection, index) => {
+              const resolution = {
+                pending: 'Awaiting resolution',
+                mediated: 'Mediator intervened',
+                event: 'Event injected',
+                extended: 'Negotiation extended',
+                breakdown: 'Breakdown after deadlock',
+              }[detection.resolution];
+              return (
+                <Card key={`deadlock-${index}`}>
+                  <span className="pill warn">DEADLOCK DETECTED</span>
+                  <h3>Round {detection.round}</h3>
+                  <p className="mini">
+                    {detection.stalledRounds} stalled rounds of {detection.threshold}; risk {Math.round(detection.risk * 100)}%.
+                  </p>
+                  <p className="mini">Resolution: {resolution}</p>
+                </Card>
+              );
+            })}
+            {mediationRecords.map((mediation) => {
+              const acceptedBy = mediation.acceptedBy
+                .map((id) => engineState?.agents.find((agent) => agent.id === id)?.name ?? id)
+                .join(', ');
+              const rejectedBy = mediation.rejectedBy
+                .map((id) => engineState?.agents.find((agent) => agent.id === id)?.name ?? id)
+                .join(', ');
+              const mediationResult = {
+                proposed: 'Awaiting participant responses',
+                accepted: 'Accepted by all participants',
+                rejected: engineState?.status === 'breakdown'
+                  ? 'Participant rejected; mediation failed'
+                  : 'Participant rejected the recommendation',
+                unresolved: 'Mediation unresolved',
+                failed: 'Mediation failed',
+              }[mediation.status];
+              const terms = scenario.issues
+                .map((issue) => `${issue.label}: ${fmtVal(issue, mediation.terms[issue.id] ?? 0)}`)
+                .join(' · ');
+              return (
+                <Card key={`mediation-${mediation.id}`}>
+                  <span className={`pill ${mediation.status === 'accepted' ? 'live' : 'warn'}`}>
+                    MEDIATOR PROPOSAL
+                  </span>
+                  <h3>Round {mediation.round}: {mediationResult}</h3>
+                  <p className="mini">{terms}</p>
+                  {mediation.analysis && <p>{mediation.analysis}</p>}
+                  {mediation.reasoning && (
+                    <p className="mini"><strong>Reasoning:</strong> {mediation.reasoning}</p>
+                  )}
+                  <p className="mini">Accepted by: {acceptedBy || 'None'}</p>
+                  <p className="mini">Explicitly rejected by: {rejectedBy || 'None'}</p>
+                </Card>
+              );
+            })}
+          </section>
+        )}
 
         <div className="grid g2" style={{ marginTop: 14 }}>
           <Card>
@@ -260,13 +329,13 @@ export function OutcomeScreen() {
                     return (
                       <tr key={is.id}>
                         <td>{is.label}</td>
-                        <td style={{ color: report.deal ? 'var(--text)' : 'var(--red)', fontWeight: 700 }}>
+                        <td style={{ color: report.deal ? 'var(--color-text)' : 'var(--color-red)', fontWeight: 700 }}>
                           {fmtVal(is, report.terms?.[is.id] ?? 0)}
                         </td>
                         <td>
                           {bestAgents.length > 0 ? (
                             bestAgents.map((bestAgent: any, i: number) => (
-                              <span key={bestAgent.id} style={{ color: bestAgent.color }}>
+                              <span key={bestAgent.id} style={{ color: `color-mix(in srgb, ${bestAgent.color}, black var(--participant-ink, 0%))` }}>
                                 {i > 0 ? ' / ' : ''}● {bestAgent.human ? 'You' : bestAgent.name}
                               </span>
                             ))
@@ -289,11 +358,11 @@ export function OutcomeScreen() {
               {report.per.map((p: any) => (
                 <div key={p.id} className="gaugebox">
                   <svg viewBox="0 0 160 112" width="150" dangerouslySetInnerHTML={{ __html: createGauge(p.sat / 100, p.color, p.batna) }} />
-                  <div style={{ fontWeight: 800, color: p.color }}>{p.human ? 'You' : p.name}</div>
+                  <div style={{ fontWeight: 800, color: `color-mix(in srgb, ${p.color}, black var(--participant-ink, 0%))` }}>{p.human ? 'You' : p.name}</div>
                   <div className="mini">
                     {report.deal
                       ? (p.aboveBatna ? '✓ above walk-away' : 'below walk-away')
-                      : `last offer ${Math.round(p.finalU * 100)}% (${p.aboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
+                      : `last offer ${Math.round((p.lastU ?? p.finalU) * 100)}% (${p.lastOfferAboveBatna ? 'above' : 'below'} BATNA)`}, {PERSONALITIES[p.personality as keyof typeof PERSONALITIES].label}
                   </div>
                 </div>
               ))}
@@ -324,7 +393,7 @@ export function OutcomeScreen() {
             {report.per.map((p: any) => (
               <div key={p.id}>
                 <div className="metricline">
-                  <span style={{ color: p.color }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
+                  <span style={{ color: `color-mix(in srgb, ${p.color}, black var(--participant-ink, 0%))` }}>{p.name}, {p.offers} offer{p.offers === 1 ? '' : 's'}</span>
                   <strong>{Math.round(p.moved * 100)} pts moved</strong>
                 </div>
                 <div className="bar"><span style={{ width: `${Math.min(100, p.moved * 100)}%`, background: p.color }}></span></div>
@@ -443,6 +512,7 @@ function generateReport(analytics: import('@/features/arena/backend-simulation-a
       batna: a.batnaU,
       firstU,
       lastU,
+      lastOfferAboveBatna: lastU != null ? lastU >= a.batnaU : finalU >= a.batnaU,
       moved: firstU != null && endU != null ? Math.max(0, firstU - endU) : 0,
       offers: offs.length,
       firstGiveTurn: firstGive > 0 ? offs[firstGive].turn : null,
@@ -629,16 +699,20 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     return;
   }
 
-  const totalSteps = offers.length + (isDeal ? 1 : 0);
-  const maxIdx = Math.max(1, totalSteps - 1);
-  const xAt = (idx: number) => padL + (totalSteps === 1 ? plotW / 2 : (idx / maxIdx) * plotW);
+  const lastTurn = Math.max(
+    1,
+    engineState.turnCount,
+    ...offers.map((offer: any) => offer.turn ?? 1),
+  );
+  const xAtTurn = (turn: number) =>
+    padL + (lastTurn === 1 ? plotW / 2 : ((turn - 1) / (lastTurn - 1)) * plotW);
   const yAt = (u: number) => padT + plotH * (1 - Math.max(0, Math.min(1, u)));
 
   // Event markers
   (engineState.events || []).forEach((ev: any) => {
-    const idx = offers.findIndex((o: any) => o.round >= ev.round);
-    if (idx >= 0) {
-      const ex = xAt(idx);
+    const marker = offers.find((offer: any) => offer.round >= ev.round);
+    if (marker) {
+      const ex = xAtTurn(marker.turn);
       parts.push(
         `<line x1="${ex.toFixed(1)}" y1="${padT}" x2="${ex.toFixed(1)}" y2="${padT + plotH}" stroke="#b69cff" stroke-width="1.5" stroke-dasharray="3 3" />`
       );
@@ -653,10 +727,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     );
 
     const pts: { x: number; y: number }[] = [];
-    offers.forEach((off: any, idx: number) => {
+    offers.forEach((off: any) => {
       if (off.by === agent.id) {
         pts.push({
-          x: xAt(idx),
+          x: xAtTurn(off.turn),
           y: yAt(calculateUtility(agent, off.x, scenario)),
         });
       }
@@ -664,7 +738,7 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
 
     if (isDeal && engineState.table) {
       pts.push({
-        x: xAt(offers.length),
+        x: xAtTurn(lastTurn),
         y: yAt(calculateUtility(agent, engineState.table.x, scenario)),
       });
     }
@@ -684,12 +758,10 @@ function drawChart(svg: SVGSVGElement, w: number, h: number) {
     }
   });
 
-  // X-axis round labels
-  const firstRound = offers[0]?.round ?? 1;
-  const lastRound = offers[offers.length - 1]?.round ?? firstRound;
+  // The chart and "Gave ground first" report both use transcript turn numbers.
   parts.push(
-    `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">R${firstRound}</text>`,
-    `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">R${lastRound}</text>`
+    `<text x="${padL}" y="${h - 6}" text-anchor="start" fill="#8ea0c2" font-size="10">Turn 1</text>`,
+    `<text x="${w - padR}" y="${h - 6}" text-anchor="end" fill="#8ea0c2" font-size="10">Turn ${lastTurn}</text>`
   );
 
   svg.innerHTML = parts.join('');

@@ -11,7 +11,8 @@ export interface DrawerProps {
 }
 
 export function Drawer({ id, children, className = '' }: DrawerProps) {
-  const { drawer, closeDrawer } = useUIStore();
+  const drawer = useUIStore(state => state.drawer);
+  const closeDrawer = useUIStore(state => state.closeDrawer);
 
   const isOpen = drawer?.isOpen === true && drawer.id === id;
 
@@ -47,6 +48,7 @@ export function Drawer({ id, children, className = '' }: DrawerProps) {
 }
 
 export function useDrawer() {
-  const { openDrawer, closeDrawer } = useUIStore();
+  const openDrawer = useUIStore(state => state.openDrawer);
+  const closeDrawer = useUIStore(state => state.closeDrawer);
   return { open: openDrawer, close: closeDrawer };
 }

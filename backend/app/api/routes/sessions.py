@@ -8,6 +8,7 @@ from app.services.session_service import (
     create_session,
     get_session,
     list_sessions,
+    list_session_summaries,
     get_session_stats,
     update_session,
     delete_session,
@@ -44,6 +45,16 @@ async def get_negotiation_sessions(
     """List negotiation sessions with optional filters."""
     db = _require_db()
     return await list_sessions(db, scenario, outcome, limit, skip)
+
+
+@router.get("/count")
+async def session_count() -> int:
+    return await _require_db().negotiation_sessions.count_documents({})
+
+
+@router.get("/summaries")
+async def session_summaries(skip: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    return await list_session_summaries(_require_db(), skip, limit)
 
 
 @router.get("/stats", response_model=dict)

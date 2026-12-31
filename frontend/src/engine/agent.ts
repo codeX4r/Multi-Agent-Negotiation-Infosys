@@ -66,6 +66,9 @@ export function phrase(
 ): PhraseResult {
   const issues = scenario.issues.filter(i => (agent.w[i.id] || 0) > 0.001 || i.derived);
   const P = agent.personality;
+  const byPriority = issues.slice().sort((a, b) => (agent.w[b.id] || 0) - (agent.w[a.id] || 0));
+  const label = (is?: import('./types').Issue) => is?.label.toLowerCase() ?? 'the main terms';
+  const top = label(byPriority[0]);
 
   if (decision === 'accept') {
     return {
@@ -83,7 +86,10 @@ export function phrase(
           'Okay, we can accept that. Please confirm the schedule.'
         ]
       }[P]),
-      rationale: 'The package meets enough of this party\'s objectives to close.',
+      rationale: pick([
+        `It gives me enough on ${top}, my top priority, so pushing further would only risk the deal.`,
+        `Holding out would put ${top} at risk again, and that matters most to me.`,
+      ]),
       plan: 'Accept and secure the deal.'
     };
   }
@@ -100,7 +106,7 @@ export function phrase(
         collaborative: ['To get us started, here is a package: ', 'Here is an opening proposal we think is balanced: '],
         risk_averse: ['We would like to start carefully with ', 'Our initial proposal, subject to review: ']
       }[P]) + tops.map(is => `${is.label.toLowerCase()} at ${formatValue(is, x![is.id])}`).join(' and ') + '.',
-      rationale: 'Opening anchored on this party\'s top priorities.',
+      rationale: `I led with a strong position on ${top} because it matters most to me, which leaves me room to trade later.`,
       plan: `Anchor high on ${tops.map(t => t.label).join(' + ')}.`
     };
   }
@@ -151,8 +157,21 @@ export function phrase(
   }[P]);
 
   const rationale = decision === 'reject'
-    ? 'Offer fell below this party\'s walk-away; countered with a firmer package.'
-    : `Offer below this party's target. ${gives.length ? 'Conceded on ' + gives.map(g => g.label).join(', ') + ' (lower priority)' : 'No concession'}; ${asks.length ? 'pushed on ' + asks.map(g => g.label).join(', ') : 'held position'}.`;
+    ? `The offer falls too far short on ${top}, so agreeing would cost me more than having no deal.`
+    : asks.length && gives.length && gives[0].id !== asks[0].id
+      ? pick([
+          `I still need more on ${label(asks[0])}, so I gave ground on ${label(gives[0])} to win movement there.`,
+          `I can live with less on ${label(gives[0])} because ${label(asks[0])} matters more to me.`,
+          `I used ${label(gives[0])} as a bargaining chip, since ${label(asks[0])} is where I need them to move.`,
+        ])
+      : asks.length
+        ? pick([
+            `I still need more on ${label(asks[0])}, so I held firm to test whether they would move.`,
+            `I cannot afford to lose on ${label(asks[0])}, so I kept the pressure there.`,
+          ])
+        : gives.length
+          ? `I could afford to ease off on ${label(gives[0])} because closing the deal matters more to me.`
+          : `I kept the focus on ${top} because it matters most to me and I am not ready to trade it.`;
 
   const plan = gives.length
     ? `Trade ${gives[0].label} to protect ${asks[0] ? asks[0].label : 'my top issue'}.`

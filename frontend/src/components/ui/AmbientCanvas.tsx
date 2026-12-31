@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { useReducedMotion } from '@/features/home/useReducedMotion';
 import { useUIStore } from '@/stores/ui-store';
 
 const BACKDROPS: Record<string, { fx: string; accent: string; c1: string; c2: string; table: [string, string] }> = {
@@ -13,7 +14,9 @@ const BACKDROPS: Record<string, { fx: string; accent: string; c1: string; c2: st
 };
 
 export function AmbientCanvas() {
-  const { ambientEnabled, reducedMotion } = useUIStore();
+  const ambientEnabled = useUIStore(state => state.ambientEnabled);
+  const reducedMotion = useUIStore(state => state.reducedMotion);
+  const systemReduced = useReducedMotion();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const partsRef = useRef<any[]>([]);
   const fxRef = useRef('stars');
@@ -50,29 +53,34 @@ export function AmbientCanvas() {
 
   // Animation loop
   useEffect(() => {
-    if (!ambientEnabled || reducedMotion) return;
-
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animationId: number;
+    if (!ambientEnabled || reducedMotion || systemReduced) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
 
-    const frame = () => {
+    let animationId: number;
+    let lastDraw = 0;
+
+    const frame = (timestamp: number) => {
       const canvas = canvasRef.current;
-      if (!canvas) return;
+      if (!canvas || document.hidden) return;
+      if (timestamp - lastDraw < 1000 / 30) {
+        animationId = requestAnimationFrame(frame);
+        return;
+      }
+      const elapsedFrames = lastDraw ? Math.min(3, (timestamp - lastDraw) / (1000 / 60)) : 1;
+      lastDraw = timestamp;
 
       const W = canvas.width, H = canvas.height;
       ctx.clearRect(0, 0, W, H);
 
-      if (!ambientEnabled || reducedMotion) {
-        animationId = requestAnimationFrame(frame);
-        return;
-      }
-
-      const sp = speedRef.current;
+      const sp = speedRef.current * elapsedFrames;
       const A = accentRef.current;
       tRef.current += 0.016 * sp;
 
@@ -214,9 +222,18 @@ export function AmbientCanvas() {
       animationId = requestAnimationFrame(frame);
     };
 
-    animationId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(animationId);
-  }, [ambientEnabled, reducedMotion]);
+    const onVisibilityChange = () => {
+      cancelAnimationFrame(animationId);
+      lastDraw = 0;
+      if (!document.hidden) animationId = requestAnimationFrame(frame);
+    };
+    onVisibilityChange();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      cancelAnimationFrame(animationId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [ambientEnabled, reducedMotion, systemReduced]);
 
   // Expose methods for external control
   useEffect(() => {
@@ -252,7 +269,7 @@ export function AmbientCanvas() {
         inset: 0,
         zIndex: 0,
         pointerEvents: 'none',
-        opacity: 0.75
+        opacity: 0.28
       }}
     />
   );

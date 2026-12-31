@@ -1,72 +1,79 @@
 'use client';
 
-import { ReactNode } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { ArrowLeft, CircleHelp, Moon, Save, Settings2, Sun } from 'lucide-react';
 import { ToastContainer } from '@/components/ui/Toast';
 import { Modal } from '@/components/ui/Modal';
 import { Drawer } from '@/components/ui/Drawer';
 import { AmbientCanvas } from '@/components/ui/AmbientCanvas';
+import { NegotiationSounds } from '@/components/ui/NegotiationSounds';
+import { afterPaint } from '@/features/home/afterPaint';
 import { useUIStore } from '@/stores/ui-store';
-import { useSessionStore } from '@/stores/session-store';
-import { useConfigStore } from '@/stores/config-store';
-import { saveNegotiationSession } from '@/features/sessions/session-api';
 
 export function Providers({ children }: { children: ReactNode }) {
-  const { modal, drawer, reducedMotion, tooltipsEnabled } = useUIStore();
+  const [painted, setPainted] = useState(false);
+  useEffect(() => afterPaint(() => setPainted(true)), []);
+  const lightMode = useUIStore(state => state.lightMode);
+  useEffect(() => {
+    document.documentElement.dataset.theme = lightMode ? 'light' : 'dark';
+  }, [lightMode]);
+  const { ambientEnabled, soundEnabled, reducedMotion, tooltipsEnabled, setAmbientEnabled, setSoundEnabled, setReducedMotion, setTooltipsEnabled } = useUIStore(useShallow(state => ({
+    ambientEnabled: state.ambientEnabled,
+    soundEnabled: state.soundEnabled,
+    reducedMotion: state.reducedMotion,
+    tooltipsEnabled: state.tooltipsEnabled,
+    setAmbientEnabled: state.setAmbientEnabled,
+    setSoundEnabled: state.setSoundEnabled,
+    setReducedMotion: state.setReducedMotion,
+    setTooltipsEnabled: state.setTooltipsEnabled,
+  })));
+  useEffect(() => {
+    document.body.classList.toggle('reduced', reducedMotion);
+    document.body.classList.toggle('notips', !tooltipsEnabled);
+  }, [reducedMotion, tooltipsEnabled]);
 
   return (
     <>
-      {typeof window !== 'undefined' && (
-        <>
-          <style jsx global>{`
-            body.reduced * {
-              animation: none !important;
-              transition: none !important;
-            }
-            body.notips [data-tip]:hover::after {
-              display: none;
-            }
-          `}</style>
-        </>
-      )}
       <AmbientCanvas />
-      <div className="app" style={{
-        position: 'relative',
-        zIndex: 1,
-        maxWidth: '1480px',
-        margin: 'auto',
-        padding: '18px 22px 40px'
-      }}>
+      <NegotiationSounds />
+      <div className="app">
         <header className="top">
-          <div className="brand" onClick={() => useUIStore.getState().setScreen('home')}>
-            <div className="logo">N</div>
-            <div>
+          <button type="button" className="brand" onClick={() => useUIStore.getState().setScreen('home')}>
+            <span className="logo">N</span>
+            <span>
               <strong>NEGOTIATION ARENA</strong>
               <small>Multi-agent negotiation simulator</small>
-            </div>
-          </div>
+            </span>
+          </button>
           <div className="stepper" id="stepper"></div>
           <div className="topright">
-            <span className="pill live" id="enginepill" data-tip="Local negotiation engine and trained tone model">
+            <span className="pill live" id="enginepill" style={{ visibility: painted ? "visible" : "hidden" }} data-tip="Local negotiation engine and trained tone model">
               Engine ready
             </span>
-            <button className="ibtn" data-tip="Back" onClick={() => useUIStore.getState().go('home')}>←</button>
-            <button className="ibtn" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}>?</button>
-            <button className="ibtn" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
-              </svg>
+            <button className="ibtn" aria-label="Back" data-tip="Back" onClick={() => useUIStore.getState().back()}><ArrowLeft size={18} aria-hidden="true" /></button>
+            <button className="ibtn" aria-label="Help" data-tip="Help (?)" onClick={() => useUIStore.getState().openModal(<HelpModal />, true)}><CircleHelp size={18} aria-hidden="true" /></button>
+            <button type="button" role="switch" className="theme-switch" aria-label="Light mode"
+              aria-checked={lightMode} data-tip={lightMode ? 'Switch to dark mode' : 'Switch to light mode'}
+              onKeyDown={event => { if (event.key === ' ') event.stopPropagation(); }}
+              onClick={() => useUIStore.getState().setLightMode(!lightMode)}>
+              <span aria-hidden="true"><Moon size={15} /><Sun size={16} /></span>
             </button>
-            <button className="ibtn" data-tip="Save and exit" onClick={async () => {
+            <button className="ibtn" aria-label="Settings" data-tip="Settings" onClick={() => useUIStore.getState().openDrawer('settings')}>
+              <Settings2 size={18} aria-hidden="true" />
+            </button>
+            <button className="ibtn" aria-label="Save and exit" data-tip="Save and exit" onClick={async () => {
               const ui = useUIStore.getState();
-              const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
-              const { buildEngineConfig } = useConfigStore.getState();
-              const engineConfig = buildEngineConfig();
-              if (!engineState || !engineConfig) {
-                ui.showToast('Start a negotiation first to save');
-                return;
-              }
               try {
+                const [{ useSessionStore }, { useConfigStore }, { saveNegotiationSession }] = await Promise.all([
+                  import('@/stores/session-store'), import('@/stores/config-store'), import('@/features/sessions/session-api'),
+                ]);
+                const { engineState, transcript, tableOffer, backendAnalytics } = useSessionStore.getState();
+                const engineConfig = useConfigStore.getState().buildEngineConfig();
+                if (!engineState || !engineConfig) {
+                  ui.showToast('Start a negotiation first to save');
+                  return;
+                }
                 const satisfaction: Record<string, number> = {};
                 for (const a of engineState.agents) {
                   const lastEntry = [...engineState.uHist].reverse().find((entry) => entry.u?.[a.id] != null);
@@ -78,7 +85,7 @@ export function Providers({ children }: { children: ReactNode }) {
                   responder_personality: engineState.agents[1]?.personality ?? 'collaborative',
                   max_rounds: engineConfig.rounds,
                   config: null,
-                  outcome: engineState.backendOutcome ?? (engineState.status === 'deal' ? 'deal' : 'deadlock'),
+                  outcome: engineState.backendOutcome ?? (engineState.status === 'deal' ? 'deal' : 'breakdown'),
                   outcome_reason: engineState.endReason || 'Saved manually',
                   rounds: engineState.round,
                   final_terms: (tableOffer as Record<string, unknown> | null) ?? null,
@@ -98,24 +105,27 @@ export function Providers({ children }: { children: ReactNode }) {
                 ui.showToast('Could not save session');
               }
             }}>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
-                <path d="M17 21v-8H7v8M7 3v5h8"/>
-              </svg>
+              <Save size={18} aria-hidden="true" />
             </button>
           </div>
         </header>
 
-        {children}
+        <main>{children}</main>
 
         <ToastContainer />
       </div>
 
-      <Modal children={null} />
-      <Drawer id="settings" children={null} />
+      <Modal />
+      <Drawer id="settings">
+        <div className="grid">
+          <label><input type="checkbox" checked={ambientEnabled} onChange={e => setAmbientEnabled(e.target.checked)} /> Ambient animation</label>
+          <label><input type="checkbox" checked={soundEnabled} onChange={e => setSoundEnabled(e.target.checked)} /> Sound effects</label>
+          <label><input type="checkbox" checked={reducedMotion} onChange={e => setReducedMotion(e.target.checked)} /> Reduce motion</label>
+          <label><input type="checkbox" checked={tooltipsEnabled} onChange={e => setTooltipsEnabled(e.target.checked)} /> Show tooltips</label>
+        </div>
+      </Drawer>
 
-      {/* Boot screen */}
-      <BootScreen />
+
     </>
   );
 }
@@ -150,25 +160,7 @@ function HelpModal() {
       </div>
       <h3 style={{ marginTop: 14 }}>Shortcuts</h3>
       <p className="mini"><kbd>Space</kbd> play / pause, <kbd>N</kbd> next turn, <kbd>M</kbd> Mind Reveal, <kbd>Enter</kbd> send, <kbd>Esc</kbd> close, <kbd>?</kbd> help</p>
-      <div className="actions"><Button className="primary" onClick={closeModal}>Got it</Button></div>
+      <div className="actions"><button className="btn primary" onClick={closeModal}>Got it</button></div>
     </div>
-  );
-}
-
-function BootScreen() {
-  const { currentScreen } = useUIStore.getState();
-
-  if (currentScreen !== 'home') return null;
-
-  // This would show the boot animation on first load
-  // Simplified for now
-  return null;
-}
-
-function Button({ children, className = '', onClick, disabled, ...props }: any) {
-  return (
-    <button className={`btn ${className}`} onClick={onClick} disabled={disabled} {...props}>
-      {children}
-    </button>
   );
 }

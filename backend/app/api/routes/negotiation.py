@@ -1,9 +1,23 @@
 """Negotiation endpoints."""
 
+import asyncio
+import json
+import logging
+import queue
+import time
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 
 from app.schemas.negotiation import (
     AnalyzeRequest,
+    DeadlockCheckRequest,
+    DeadlockCheckResponse,
+    MediationRequest,
+    MediationResponse,
+    MessageIntentRequest,
+    MessageIntentResponse,
     RunRequest,
     StepRequest,
     StepResponse,
@@ -14,7 +28,19 @@ from app.schemas.negotiation import (
 from app.services.negotiation_service import run_negotiation
 from app.engine.orchestrator import (
     LLMProviderUnavailableError,
+    _party_to_profile,
     run_negotiation_step,
+)
+from app.engine.deadlock import DeadlockDetector
+from app.engine.llm_mediator import (
+    MediationProposalError,
+    MediatorProviderUnavailableError,
+    generate_mediation_with_fallback,
+)
+from app.engine.message_intent import (
+    MessageIntentClassificationError,
+    MessageIntentProviderUnavailableError,
+    classify_practice_message,
 )
 from app.services.session_service import create_session as create_session_service
 from app.models.session import NegotiationSessionCreate
@@ -23,6 +49,7 @@ from app.engine.llm_wording import generate_wording, generate_wording_result
 from app.models import AgentProfile, Terms
 
 router = APIRouter(prefix="/negotiate", tags=["negotiation"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/run", response_model=NegotiationResponse)
@@ -34,6 +61,59 @@ async def negotiate(req: RunRequest, background_tasks: BackgroundTasks):
     background_tasks.add_task(_save_negotiation_session, result, req)
 
     return result
+
+
+@router.post("/run/stream")
+async def negotiate_stream(req: RunRequest, background_tasks: BackgroundTasks):
+    """Run a simulation and stream transcript events as participant turns complete."""
+    events: queue.Queue[tuple[str, object]] = queue.Queue()
+
+    def run_in_background():
+        try:
+            def on_progress(entry: dict) -> None:
+                if entry.get("_stream_event") == "round_metrics":
+                    events.put(("round_metrics", {
+                        **entry,
+                        "emitted_at_ms": time.time() * 1000,
+                    }))
+                    return
+                events.put(("transcript", {
+                    "entry": entry,
+                    "emitted_at_ms": time.time() * 1000,
+                }))
+
+            result = run_negotiation(
+                req,
+                on_progress=on_progress,
+                on_turn_text=lambda update: events.put((
+                    "turn_text",
+                    {**update, "emitted_at_ms": time.time() * 1000},
+                )),
+            )
+            events.put(("result", result))
+        except Exception as exc:
+            logger.exception("Streaming negotiation failed")
+            events.put(("error", {"detail": str(exc)}))
+
+    async def stream_events():
+        task = asyncio.create_task(asyncio.to_thread(run_in_background))
+        while True:
+            event_type, payload = await asyncio.to_thread(events.get)
+            encoded = json.dumps(jsonable_encoder(payload), separators=(",", ":"))
+            yield f"event: {event_type}\ndata: {encoded}\n\n"
+            if event_type == "result":
+                background_tasks.add_task(_save_negotiation_session, payload, req)
+                break
+            if event_type == "error":
+                break
+        await task
+
+    return StreamingResponse(
+        stream_events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        background=background_tasks,
+    )
 
 
 @router.post("/analyze")
@@ -69,6 +149,83 @@ async def negotiate_step(req: StepRequest):
         )
     except LLMProviderUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/message-intent", response_model=MessageIntentResponse)
+async def classify_message_intent(req: MessageIntentRequest):
+    """Classify free-text chat without changing negotiation state."""
+    try:
+        return classify_practice_message(req)
+    except MessageIntentProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MessageIntentClassificationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/mediate", response_model=MediationResponse)
+async def mediate_negotiation(req: MediationRequest):
+    """Generate an LLM-backed mediation analysis and validated recommendation."""
+    try:
+        return generate_mediation_with_fallback(req)
+    except MediatorProviderUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except MediationProposalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/deadlock-check", response_model=DeadlockCheckResponse)
+async def check_deadlock(req: DeadlockCheckRequest):
+    """Evaluate one completed Practice-mode round with shared detector logic."""
+    party_ids = {party.id for party in req.config.parties}
+    if req.table_by is not None and req.table_by not in party_ids:
+        raise HTTPException(status_code=422, detail="table_by must identify a configured participant")
+    if any(party_id not in party_ids for party_id in [*req.accepts, *req.last_accepts]):
+        raise HTTPException(status_code=422, detail="acceptance state contains an unknown participant")
+
+    table = Terms(**req.table) if req.table is not None else None
+    previous_table = Terms(**req.previous_table) if req.previous_table is not None else None
+    profiles = [
+        _party_to_profile(party, req.config.issues)
+        for party in req.config.parties
+    ]
+    waiting_profiles = [
+        profile for profile in profiles
+        if profile.id != req.table_by
+    ]
+    margin = DeadlockDetector.compute_margin(
+        waiting_profiles,
+        table,
+        req.config.issues,
+    )
+    detector = DeadlockDetector(
+        threshold=req.config.deadlock_after_stalled_rounds,
+        autonomy=req.config.orchestrator_autonomy,
+        stalled_rounds=req.stalled_rounds,
+        last_progress_score=req.last_progress_score,
+        last_offer_key=DeadlockDetector.offer_key(previous_table),
+        last_accepts=req.last_accepts,
+    )
+    detector.record_progress_round(
+        round_no=req.current_round,
+        max_rounds=req.config.rounds_limit,
+        offer_key=DeadlockDetector.offer_key(table),
+        quality=DeadlockDetector.compute_quality(
+            profiles,
+            table,
+            req.config.issues,
+        ),
+        accepted_ids=req.accepts,
+        margin=margin,
+        repeated_offer=req.repeated_offer,
+    )
+    return DeadlockCheckResponse(
+        stalled_rounds=detector.stalled_rounds,
+        risk=detector.risk,
+        progress_score=detector.last_progress_score,
+        meaningful_progress=detector.last_round_made_progress,
+        detected=detector.should_trigger(),
+        threshold=detector.threshold,
+    )
 
 
 async def _save_negotiation_session(result: dict, req: RunRequest):

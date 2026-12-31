@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     OLLAMA_HOST: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "llama3.2"
 
+    # Voice (optional - Deepgram)
+    DEEPGRAM_API_KEY: Optional[str] = None
+    DEEPGRAM_LANGUAGE: str = "en-IN"
+
     # API
     API_V1_PREFIX: str = "/api/v1"
 

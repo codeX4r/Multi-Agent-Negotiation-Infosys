@@ -1,39 +1,16 @@
-'use client';
-
-import { useEffect } from 'react';
-import { useUIStore } from '@/stores/ui-store';
-import { HomeScreen } from '@/features/home/HomeScreen';
-import { ModeScreen } from '@/features/mode/ModeScreen';
-import { ScenarioScreen } from '@/features/scenario/ScenarioScreen';
-import { SetupScreen } from '@/features/setup/SetupScreen';
-import { BriefingScreen } from '@/features/briefing/BriefingScreen';
-import { ArenaScreen } from '@/features/arena/ArenaScreen';
-import { OutcomeScreen } from '@/features/outcome/OutcomeScreen';
-import { ReplayScreen } from '@/features/replay/ReplayScreen';
-import { BackendSimulationScreen } from '@/features/arena/BackendSimulationScreen';
+import { ScreenRouter } from './ScreenRouter';
 
 export default function Page() {
-  const { currentScreen, renderStepper } = useUIStore();
-
-  // Initialize stepper on mount
-  useEffect(() => {
-    renderStepper?.();
-  }, [renderStepper]);
-
-  const renderScreen = () => {
-    switch (currentScreen) {
-      case 'home': return <HomeScreen />;
-      case 'mode': return <ModeScreen />;
-      case 'scenario': return <ScenarioScreen />;
-      case 'setup': return <SetupScreen />;
-      case 'briefing': return <BriefingScreen />;
-      case 'arena': return <ArenaScreen />;
-      case 'backend-simulation': return <BackendSimulationScreen />;
-      case 'outcome': return <OutcomeScreen />;
-      case 'replay': return <ReplayScreen />;
-      default: return <HomeScreen />;
-    }
-  };
-
-  return renderScreen();
+  return (
+    <ScreenRouter>
+      <div className="eyebrow">
+        AI negotiation simulator
+      </div>
+      <h1 className="heading">What would you <span>offer?</span></h1>
+      <p className="sub">
+        Take a seat across from AI negotiators or watch them bargain.
+        Each has a personality, a goal and a private walk-away point.
+      </p>
+    </ScreenRouter>
+  );
 }

@@ -208,7 +208,6 @@ function drawNegotiationOverview(doc: jsPDF, data: ExportData, y: number): numbe
   const statusColors: Record<string, [number, number, number]> = {
     deal: COLORS.success,
     breakdown: COLORS.danger,
-    deadlock: COLORS.warning,
   };
   const statusColor = statusColors[outcome.status] || COLORS.muted;
 
@@ -216,7 +215,7 @@ function drawNegotiationOverview(doc: jsPDF, data: ExportData, y: number): numbe
   doc.setTextColor(0, 0, 0);
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
-  const statusText = outcome.status.toUpperCase();
+  const statusText = outcome.label.toUpperCase();
   const statusWidth = doc.getTextWidth(statusText) + 8;
   doc.roundedRect(MARGIN, y, statusWidth, 7, 2, 2, 'F');
   doc.text(statusText, MARGIN + 4, y + 5);
@@ -588,7 +587,7 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
     `R${entry.round}`,
     `T${entry.turn}`,
     entry.speaker,
-    entry.action?.toUpperCase() || 'MSG',
+    entry.action?.toUpperCase() || entry.kind.toUpperCase(),
     truncateText(entry.message, 60),
     entry.offer ? 'Yes' : 'No',
     entry.utility !== null ? entry.utility.toFixed(2) : '—',

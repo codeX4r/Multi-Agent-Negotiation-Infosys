@@ -2,6 +2,7 @@
 import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
 import { create } from 'zustand';
 import type { SimulationState, TranscriptEntry, Offer, Agent, AgentThought } from '@/engine/types';
+import type { StoredNegotiationSession } from '@/features/sessions/session-api';
 
 interface SessionState {
   // Running simulation state (not persisted)
@@ -66,6 +67,8 @@ interface SessionState {
   setReplayPlaying: (playing: boolean) => void;
   replayPerspective: string | null; // agentId or 'you'
   setReplayPerspective: (id: string | null) => void;
+  replaySession: StoredNegotiationSession | null;
+  setReplaySession: (session: StoredNegotiationSession | null) => void;
 
   // Fork state
   forkedFrom: number | null;
@@ -94,6 +97,7 @@ const defaultState = {
   replayTurn: 0,
   replayPlaying: false,
   replayPerspective: null,
+  replaySession: null,
   forkedFrom: null,
   backendAnalytics: null,
   tokenUsage: null,
@@ -144,6 +148,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   setReplayTurn: (replayTurn) => set({ replayTurn }),
   setReplayPlaying: (replayPlaying) => set({ replayPlaying }),
   setReplayPerspective: (replayPerspective) => set({ replayPerspective }),
+  setReplaySession: (replaySession) => set({ replaySession }),
 
   setForkedFrom: (forkedFrom) => set({ forkedFrom }),
 

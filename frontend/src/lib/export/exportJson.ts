@@ -5,6 +5,7 @@
 import type { SimulationState, TranscriptEntry, Agent, Offer } from '@/engine/types';
 import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
 import type { ExportData, ExportOptions, ExportMetadata } from './exportTypes';
+import { normalizeFinalOutcomeReason } from '@/lib/backendResultPresentation';
 
 /**
  * Build complete export data from session state
@@ -20,7 +21,6 @@ export function buildExportData(
   const mode = engineState.agents.some(a => a.human) ? 'practice' : 'simulation';
   const modeTyped: 'simulation' | 'practice' = mode;
   const isDeal = engineState.status === 'deal';
-  const isBreakdown = engineState.status === 'breakdown';
 
   // Build metadata
   const metadata: ExportMetadata = {
@@ -101,9 +101,9 @@ export function buildExportData(
 
   // Build outcome export
   const outcomeExport = {
-    status: engineState.status === 'deal' ? 'deal' as const :
-            engineState.status === 'breakdown' ? 'breakdown' as const : 'deadlock' as const,
-    reason: engineState.endReason,
+    status: isDeal ? 'deal' as const : 'breakdown' as const,
+    label: isDeal ? 'Agreement' as const : 'Breakdown' as const,
+    reason: normalizeFinalOutcomeReason(engineState.backendOutcome ?? engineState.status, engineState.endReason),
     roundsCompleted: Math.min(engineState.round, engineState.maxRounds),
     totalRounds: engineState.maxRounds,
     turnsCompleted: engineState.turnCount,
@@ -120,6 +120,7 @@ export function buildExportData(
     speakerId: entry.by,
     role: entry.by === 'orchestrator' ? 'Orchestrator' : (engineState.agents.find(a => a.id === entry.by)?.title || ''),
     message: entry.text,
+    kind: entry.kind,
     action: entry.decision || null,
     offer: entry.x ? { ...entry.x } : null,
     rationale: entry.rationale || null,

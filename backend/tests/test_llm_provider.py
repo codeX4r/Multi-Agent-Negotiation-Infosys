@@ -103,6 +103,16 @@ def test_create_provider_with_gemini(mock_make_client, monkeypatch):
     assert info["model"] == "mock-model"
 
 
+def test_gemini_uses_fast_default_model_without_model_discovery(monkeypatch):
+    from llm_wording_engine.llm_client import GeminiClient
+
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    with patch("llm_wording_engine.llm_client._get", side_effect=AssertionError("model lookup should not run")):
+        client = GeminiClient(api_key="test-key")
+
+    assert client.model == "gemini-flash-lite-latest"
+
+
 @patch("app.engine.llm_provider.make_client")
 def test_create_provider_with_claude(mock_make_client, monkeypatch):
     """Test creating a Claude provider."""

@@ -50,6 +50,7 @@ export function generateCsvTranscript(
     'Speaker',
     'Speaker ID',
     'Role',
+    'Event',
     'Action',
     'Message',
     'Offer Details',
@@ -79,6 +80,7 @@ export function generateCsvTranscript(
       escapeCsvField(entry.speaker),
       escapeCsvField(entry.speakerId),
       escapeCsvField(entry.role),
+      escapeCsvField(entry.kind),
       escapeCsvField(entry.action || ''),
       escapeCsvField(entry.message),
       escapeCsvField(offerDetails),
@@ -87,6 +89,21 @@ export function generateCsvTranscript(
       escapeCsvField(entry.isHuman ? 'Yes' : 'No'),
     ]);
   }
+
+  rows.push([
+    escapeCsvField(String(data.outcome.roundsCompleted)),
+    escapeCsvField(String(data.outcome.turnsCompleted + 1)),
+    escapeCsvField('Final outcome'),
+    escapeCsvField(''),
+    escapeCsvField('System'),
+    escapeCsvField(data.outcome.status),
+    escapeCsvField(data.outcome.label),
+    escapeCsvField(data.outcome.reason),
+    escapeCsvField(''),
+    escapeCsvField(''),
+    escapeCsvField(''),
+    escapeCsvField('No'),
+  ]);
 
   return rows.map(row => row.join(',')).join('\n');
 }

@@ -14,6 +14,7 @@ import type {
   Report
 } from './types';
 
+import { clone } from './types';
 import { NegotiationEngine } from './orchestrator';
 import { getScenario } from './scenarios';
 import { ToneModel, toneModel } from './tone-classifier';
@@ -65,18 +66,22 @@ export class Simulation {
     return { ...result, tone: toneResult };
   }
 
+  recordOffTopicExchange(message: string, response: string): { err?: string; ok?: boolean } {
+    return this.engine.recordOffTopicExchange(message, response);
+  }
+
   /**
    * Get current simulation state
    */
   getState(): SimulationState | null {
-    return (this.engine as any).state;
+    return this.engine.state;
   }
 
   /**
    * Get the scenario definition
    */
   getScenario(): Scenario | null {
-    return (this.engine as any).scenario;
+    return this.engine.scenario;
   }
 
   /**
@@ -84,6 +89,16 @@ export class Simulation {
    */
   getConfig(): EngineConfig | null {
     return this.config;
+  }
+
+  forkAt(turn: number): Simulation | null {
+    const forkedEngine = this.engine.forkAt(turn);
+    if (!forkedEngine) return null;
+
+    const fork = new Simulation();
+    fork.engine = forkedEngine;
+    fork.config = forkedEngine.config ? clone(forkedEngine.config) : null;
+    return fork;
   }
 
   /**
@@ -97,14 +112,14 @@ export class Simulation {
    * Get snapshots for replay
    */
   getSnapshots(): SimulationState[] {
-    return (this.engine as any).snapshots;
+    return this.engine.snapshots;
   }
 
   /**
    * Get transcript
    */
   getTranscript(): TranscriptEntry[] {
-    return (this.engine as any).state?.transcript || [];
+    return this.engine.state?.transcript || [];
   }
 
   /**
@@ -120,21 +135,21 @@ export class Simulation {
    * Get current human agent
    */
   getHumanAgent(): Agent | undefined {
-    return (this.engine as any).human();
+    return this.engine.human();
   }
 
   /**
    * Suggest a concession for the human
    */
   suggestConcession(): Record<string, number> | null {
-    return (this.engine as any).suggestConcession();
+    return this.engine.suggestConcession();
   }
 
   /**
    * Get coach hints for the human
    */
   coach(): string[] {
-    return (this.engine as any).coach();
+    return this.engine.coach();
   }
 
   /**

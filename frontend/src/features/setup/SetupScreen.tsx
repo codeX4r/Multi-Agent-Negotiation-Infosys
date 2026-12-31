@@ -4,7 +4,7 @@ import { useState, useRef, useEffect } from 'react';
 import {
   Grip, Plus, Trash2, ArrowLeft, ArrowRight,
   ChevronLeft, ChevronRight, Settings, LayoutDashboard,
-  Users, Cloud, Zap, Scale, FileText
+  Users, Cloud, Zap, Scale, FileText, Sun, CloudSun, CloudLightning, Check, Timer, ShieldCheck
 } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -18,13 +18,15 @@ import { Stepper } from '@/components/ui/Slider';
 import { fmtVal, getScenario } from '@/engine/scenarios';
 import { BACKDROPS, PERSONALITIES, SKILLS, CLIMATES, ORCH_ROLES, ORCH_ROLE_LABELS, ORCH_ROLE_DESCS, AUTONOMY, SEAT_COLORS } from '@/engine/types';
 import type { Issue, Role } from '@/engine/types';
-import { buildBackendScenarioConfig, toEngineIssueValues } from '@/lib/backendAdapter';
+
+import { ScenarioArt } from '../scenario/ScenarioArt';
+import './setup.css';
 
 export function SetupScreen() {
   const { go, setScreen } = useUIStore();
   const {
     draft,
-    setScenario, setMode, setSeats, setHuman, swapSeats,
+    setScenario, setMode, setSeats, setHuman, swapSeats, setOpener,
     updateRole, setOpeningOffer, setClimate, setEventFreq, setRounds, setDeadlockN,
     setBackdrop, setOrchestratorRoles, setAutonomy, setTab,
     setCustomName, setCustomBlurb, setCustomSeatCount, updateCustomRoleName,
@@ -41,6 +43,7 @@ export function SetupScreen() {
 
   const [dragRole, setDragRole] = useState<string | null>(null);
   const [tapRole, setTapRole] = useState<string | null>(null);
+  const seatList = useRef<HTMLDivElement>(null);
   const [chairOver, setChairOver] = useState<number | null>(null);
   const [editingRole, setEditingRole] = useState<string | null>(null);
   const [roleForm, setRoleForm] = useState<Partial<Role>>({});
@@ -175,6 +178,8 @@ export function SetupScreen() {
   const renderSeatsTab = () => {
     const n = draft.seats.length;
     const prac = draft.mode === 'practice';
+    const configuredOpeningOffer = draft.openingOffer;
+    const showOpeningPreview = prac || Boolean(configuredOpeningOffer);
     const defaultOpeningOffer = (() => {
       if (
         !scenario?.opener ||
@@ -183,32 +188,27 @@ export function SetupScreen() {
       ) {
         return null;
       }
-      const engineConfig = buildEngineConfig();
-      const backendConfig = buildBackendScenarioConfig({
-        ...engineConfig,
-        openingOffer: undefined,
-      });
-      if (!backendConfig.opening_offer) {
-        throw new Error('The configured opener is missing its opening offer.');
-      }
-      return toEngineIssueValues(
-        backendConfig.opening_offer,
-        scenario.id as 'vendor' | 'job' | 'budget',
+      const opener = buildEngineConfig().agents.find((agent) => agent.id === scenario.opener);
+      if (!opener) throw new Error('The configured opener must have a seat at the table.');
+      return Object.fromEntries(
+        scenario.issues.map((issue) => [issue.id, opener.prefs[issue.id].ideal]),
       );
     })();
 
     // Calculate seat positions around a circle
     const seatPositions = Array.from({ length: n }, (_, i) => {
       const a = Math.PI / 2 + i * 2 * Math.PI / n;
-      return { x: 50 + 44 * Math.cos(a), y: 50 + 40 * Math.sin(a) };
+      return { x: 50 + 35 * Math.cos(a), y: 50 + 31 * Math.sin(a) };
     });
 
     const handleDragStart = (e: React.DragEvent, roleId: string) => {
       e.dataTransfer.setData('text', roleId);
+      setTapRole(null);
       setDragRole(roleId);
     };
 
     const handleDragEnd = () => {
+      setChairOver(null);
       setDragRole(null);
     };
 
@@ -224,14 +224,16 @@ export function SetupScreen() {
     const handleDrop = (e: React.DragEvent, chair: number) => {
       e.preventDefault();
       const roleId = e.dataTransfer.getData('text');
-      swapSeats(draft.seats.indexOf(roleId), chair);
+      const from = draft.seats.indexOf(roleId);
+      if (from !== -1) swapSeats(from, chair);
       setChairOver(null);
       setDragRole(null);
     };
 
     const handleChairClick = (chair: number) => {
       if (tapRole) {
-        swapSeats(draft.seats.indexOf(tapRole), chair);
+        const from = draft.seats.indexOf(tapRole);
+        if (from !== -1) swapSeats(from, chair);
         setTapRole(null);
         return;
       }
@@ -240,13 +242,16 @@ export function SetupScreen() {
 
     return (
       <div className="setupgrid">
-        <Card>
+        <Card className="seating">
           <div className="row between">
             <h3>Round table</h3>
-            <span className="mini">Drop a role card on a chair, chairs swap automatically</span>
+            <span className="mini">{n} seats</span>
           </div>
-          <div className="minitable">
-            <div className="tbl"></div>
+          <p className="mini" role="status">
+            {tapRole ? `Choose a seat for ${scenario?.roles.find(r => r.id === tapRole)?.name}. Select the role again to cancel.` : 'Select a seat to edit its agent, or drop a role here to swap seats.'}
+          </p>
+          <div className="minitable" ref={seatList}>
+            <div className="tbl" aria-hidden="true">{scenario?.name}</div>
             {draft.seats.map((rid, i) => {
               const rRaw = scenario?.roles.find((role: Role) => role.id === rid);
               if (!rRaw) return null;
@@ -254,7 +259,8 @@ export function SetupScreen() {
               const P = PERSONALITIES[r.personality];
               const pos = seatPositions[i];
               return (
-                <div
+                <button
+                  type="button"
                   key={rid}
                   className={`chair filled ${chairOver === i ? 'over' : ''}`}
                   style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
@@ -264,44 +270,48 @@ export function SetupScreen() {
                   onClick={() => handleChairClick(i)}
                 >
                   {draft.human === i && <span className="you">YOU</span>}
-                  <div className="row" style={{ justifyContent: 'center', gap: 6 }}>
-                    <span className="dot" style={{ width: 22, height: 22, background: SEAT_COLORS[i], fontSize: 10 }}>
-                      {r.name[0]}
-                    </span>
-                    <span className="nm">{r.name}</span>
-                  </div>
-                  <div className="sm">{r.title}</div>
-                  <div className="statline" style={{ justifyContent: 'center' }}>
-                    <span className="chipx">{P.icon} {P.label}</span>
-                    <span className="chipx">{SKILLS[r.skill as keyof typeof SKILLS]}</span>
-                  </div>
-                  <div className="sm" style={{ marginTop: 4 }}>Seat {i + 1}, click to tune</div>
-                </div>
+                  <span className="seat-name">
+                    <span className="dot" style={{ background: SEAT_COLORS[i] }}>{r.name[0]}</span>
+                    {r.name}
+                  </span>
+                  <span className="sm">{r.title}</span>
+                  <span className="seat-traits">{P.label} · {SKILLS[r.skill]}</span>
+                  <span className="seat-action">Seat {i + 1} · {tapRole ? 'Place here' : 'Edit'} <Settings size={12} aria-hidden="true" /></span>
+                </button>
               );
             })}
           </div>
         </Card>
-        <Card>
+        <Card className="role-settings">
           <h3>Role tray</h3>
           <p className="mini">Drag onto a chair (or tap a card, then tap a chair).</p>
           <div className="tray" style={{ marginTop: 10 }}>
             {scenario?.roles.map((r: Role, i: number) => (
-              <div
+              <button
+                type="button"
                 key={r.id}
+                aria-pressed={tapRole === r.id}
                 className={`roletok ${tapRole === r.id ? 'selected' : ''} ${dragRole === r.id ? 'dragging' : ''}`}
                 draggable
                 onDragStart={(e) => handleDragStart(e, r.id)}
                 onDragEnd={handleDragEnd}
-                onClick={() => { setTapRole(r.id); useUIStore.getState().showToast(`Now tap a chair for ${r.name}`); }}
-                style={{ borderColor: tapRole === r.id ? 'var(--cyan)' : undefined }}
+                onClick={(event) => {
+                  setTapRole(tapRole === r.id ? null : r.id);
+                  if (tapRole === r.id) return;
+                  useUIStore.getState().showToast(`Choose a seat for ${r.name}`);
+                  if (event.detail === 0) seatList.current?.querySelector('button')?.focus();
+                  if (window.matchMedia('(max-width: 1000px)').matches) {
+                    seatList.current?.scrollIntoView({ block: 'center' });
+                  }
+                }}
               >
-                <span className="dot" style={{ background: SEAT_COLORS[i] }}>{r.name[0]}</span>
-                <div>
+                <span className="dot" style={{ background: SEAT_COLORS[draft.seats.indexOf(r.id)] ?? SEAT_COLORS[i] }}>{r.name[0]}</span>
+                <span>
                   <b>{r.name}</b>
-                  <div className="mini">{r.goal}</div>
-                </div>
-                <span className="grip"><Grip size={14} /></span>
-              </div>
+                  <span className="mini">{r.goal}</span>
+                </span>
+                <span className="grip"><Grip size={16} aria-hidden="true" /></span>
+              </button>
             ))}
           </div>
 
@@ -322,139 +332,171 @@ export function SetupScreen() {
             <div className="note info">Simulation: every seat is AI-controlled. You watch.</div>
           )}
 
-          <div className="lbl" style={{ marginTop: 14 }}>Quick personality per seat</div>
+          <h3 className="traits-heading">Personality &amp; skill</h3>
           {draft.seats.map((rid, i) => {
             const rRaw = scenario?.roles.find((role: Role) => role.id === rid);
             if (!rRaw) return null;
             const r = { ...rRaw, ...(draft.roleOverrides?.[rid] || {}) };
             return (
-              <div key={rid} className="row between" style={{ margin: '7px 0' }}>
-                <span style={{ fontSize: 12, fontWeight: 700, minWidth: 70 }}>
-                  {r.name} {draft.human === i && <span className="mini">(you)</span>}
-                </span>
-                <Segmented
-                  options={Object.entries(PERSONALITIES).map(([k, p]) => ({ value: k, label: p.label.slice(0, 4) }))}
-                  value={r.personality}
-                  onChange={(v) => updateRole(rid, { personality: v as any })}
-                />
-                <Segmented
-                  options={Object.entries(SKILLS).map(([k, l]) => ({ value: k, label: l[0] }))}
-                  value={r.skill}
-                  onChange={(v) => updateRole(rid, { skill: v as any })}
-                />
+              <div key={rid} className="traits-row">
+                <b>{r.name} {draft.human === i && <span className="mini">(you)</span>}</b>
+                <Select aria-label={`${r.name} personality`} value={r.personality}
+                  onChange={e => updateRole(rid, { personality: e.target.value as Role['personality'] })}>
+                  {Object.entries(PERSONALITIES).map(([key, p]) => <option key={key} value={key}>{p.label}</option>)}
+                </Select>
+                <Select aria-label={`${r.name} skill`} value={r.skill}
+                  onChange={e => updateRole(rid, { skill: e.target.value as Role['skill'] })}>
+                  {Object.entries(SKILLS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </Select>
               </div>
             );
           })}
-          <p className="mini">Aggr, Coll, Risk = aggressive, collaborative, risk-averse. N, S, E = novice, skilled, expert.</p>
+        </Card>
 
           {scenario && !scenario.custom && scenario.opener && (
-            <div className="field" id="opening-offer-settings" style={{ marginTop: 18 }}>
-              <label>Opening offer</label>
-              {defaultOpeningOffer ? (
-                <>
-                  <p className="mini">
-                    The configured opener starts with its scenario target by default. Customize the terms for this negotiation if needed.
-                  </p>
-                  <label className="row" style={{ justifyContent: 'flex-start', gap: 8 }}>
+            <section className="card" id="opening-offer-settings">
+              <div className="row between">
+                <h3>Opening offer</h3>
+                {defaultOpeningOffer && (
+                  <label className="offer-toggle">
                     <input
                       type="checkbox"
-                      aria-label="Customize opening offer"
+                      aria-label="Customize terms for the opening offer"
                       checked={Boolean(draft.openingOffer)}
                       onChange={(event) => setOpeningOffer(
                         event.target.checked ? { ...defaultOpeningOffer } : null,
                       )}
                     />
-                    <span>Customize opening terms</span>
+                    <span>Customize terms</span>
                   </label>
-                  {(draft.openingOffer ?? defaultOpeningOffer) && scenario.issues.map((issue) => {
-                    const values = draft.openingOffer ?? defaultOpeningOffer;
-                    const value = values?.[issue.id] ?? issue.min;
-                    return (
-                      <div className="of" key={issue.id}>
-                        <label>
-                          {issue.label} <b>{fmtVal(issue, value)}</b>
-                        </label>
-                        {!issue.derived && (
-                          <input
-                            type="range"
-                            min={issue.min}
-                            max={issue.max}
-                            step={issue.step}
-                            value={value}
-                            disabled={draft.openingOffer === null}
-                            aria-label={`Opening ${issue.label}`}
-                            onChange={(event) => {
-                              const next = {
-                                ...(draft.openingOffer ?? defaultOpeningOffer),
-                                [issue.id]: Number(event.target.value),
-                              };
-                              const constraint = scenario.constraint;
-                              if (constraint?.type === 'sum') {
-                                next[constraint.derived] = constraint.total -
-                                  constraint.of.reduce((sum, id) => sum + next[id], 0);
-                              }
-                              setOpeningOffer(next);
-                            }}
-                          />
-                        )}
-                        {issue.derived && <div className="u">auto: remainder</div>}
-                      </div>
-                    );
-                  })}
+                )}
+              </div>
+              <label className="field">
+                <span>Who opens?</span>
+                <Select
+                  aria-label="Opening participant"
+                  value={scenario.opener ?? ''}
+                  onChange={(event) => setOpener(event.target.value)}
+                >
+                  {draft.seats.map((seatId) => (
+                    <option key={seatId} value={seatId}>
+                      {scenario.roles.find((role) => role.id === seatId)?.name ?? seatId}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              {defaultOpeningOffer ? (
+                <>
+                  <p className="mini">
+                    {scenario.roles.find(r => r.id === scenario.opener)?.name} opens with {configuredOpeningOffer
+                      ? 'your exact terms.'
+                      : prac
+                        ? 'Auto template values. Turn on customization to enter exact terms.'
+                        : 'an offer generated when negotiation starts.'}
+                  </p>
+                  {showOpeningPreview && (
+                    <div className="terms-grid">
+                    {scenario.issues.map((issue) => {
+                      const values = configuredOpeningOffer ?? defaultOpeningOffer!;
+                      const value = values[issue.id] ?? issue.min;
+                      return (
+                        <div className="opening-term" key={issue.id}>
+                          <div className="term-label">
+                            <span>{issue.label}</span>
+                            <strong>{fmtVal(issue, value)}</strong>
+                          </div>
+                          {!issue.derived && (
+                            <>
+                            <input
+                              type="range"
+                              aria-valuetext={fmtVal(issue, value)}
+                              style={{ '--fill': `${100 * (value - issue.min) / (issue.max - issue.min || 1)}%` } as React.CSSProperties}
+                              min={issue.min}
+                              max={issue.max}
+                              step={issue.step}
+                              value={value}
+                              disabled={!configuredOpeningOffer}
+                              aria-label={`Opening ${issue.label}`}
+                              onChange={(event) => {
+                                const next = {
+                                  ...values,
+                                  [issue.id]: Number(event.target.value),
+                                };
+                                const constraint = scenario.constraint;
+                                if (constraint?.type === 'sum') {
+                                  next[constraint.derived] = constraint.total -
+                                    constraint.of.reduce((sum, id) => sum + next[id], 0);
+                                }
+                                setOpeningOffer(next);
+                              }}
+                            />
+                            <div className="term-limits" aria-hidden="true">
+                              <span>{fmtVal(issue, issue.min)}</span>
+                              <span>{fmtVal(issue, issue.max)}</span>
+                            </div>
+                            </>
+                          )}
+                          {issue.derived && <p className="mini">Remaining budget · calculated automatically</p>}
+                        </div>
+                      );
+                    })}
+                    </div>
+                  )}
                 </>
               ) : (
-                <p className="mini">
-                  Add the configured opener to the table to set an opening offer.
-                </p>
+                <p className="mini">Add the configured opener to the table to set an opening offer.</p>
               )}
-            </div>
+            </section>
           )}
-        </Card>
       </div>
     );
   };
 
   const renderEnvTab = () => {
     const backdrop = BACKDROPS[draft.backdrop];
-    const climIcons = { stable: '☀️', volatile: '🌤️', crisis: '⛈️' };
+    const climIcons = { stable: Sun, volatile: CloudSun, crisis: CloudLightning };
+    const frequencies = ['Off', 'Low', 'Medium', 'High'];
 
     return (
       <div className="grid g2">
         <Card>
           <h3>Climate preset</h3>
-          <p className="mini">Sets event rate, starting pressure and default round limit.</p>
-          <div className="rcards" style={{ marginTop: 10 }}>
-            {Object.entries(CLIMATES).map(([k, c]) => (
-              <div
-                key={k}
-                className={`rcard ${draft.climate === k ? 'on' : ''}`}
-                onClick={() => { setClimate(k as any); }}
-              >
-                <div className="e">{climIcons[k as keyof typeof climIcons]}</div>
-                <b>{c.label}</b>
-                <small>{c.desc}</small>
-              </div>
-            ))}
+          <p className="mini">Choose the starting pressure and base event rate. Each preset resets the round limit.</p>
+          <div className="climates" role="group" aria-label="Climate preset">
+            {(Object.keys(climIcons) as Array<keyof typeof climIcons>).map(key => {
+              const Icon = climIcons[key];
+              const climate = CLIMATES[key];
+              const selected = draft.climate === key;
+              return (
+                <button key={key} type="button" data-climate={key} aria-pressed={selected}
+                  onClick={() => setClimate(key)}>
+                  <Icon size={24} aria-hidden="true" />
+                  <b>{climate.label} · {climate.rounds} rounds</b>
+                  <span>{climate.desc}</span>
+                  {selected && <Check className="preset-check" size={18} aria-hidden="true" />}
+                </button>
+              );
+            })}
           </div>
-          <div className="field" style={{ marginTop: 16 }}>
-            <label>Event frequency</label>
+          <div className="frequency">
+            <label htmlFor="ev-f">Event frequency</label>
             <Slider
               id="ev-f"
               min={0}
               max={3}
               value={draft.eventFreq}
               onChange={(v: number) => setEventFreq(v as 0 | 1 | 2 | 3)}
-              labels={['Off', 'Low', 'Medium', 'High']}
+              labels={frequencies}
             />
           </div>
-          <div className="grid g2">
-            <div className="field">
-              <label>Rounds limit</label>
-              <Stepper value={draft.rounds} onChange={setRounds} suffix=" rds" min={4} max={24} />
+          <div className="round-settings">
+            <div role="group" aria-label="Round limit">
+              <b>Round limit</b>
+              <Stepper value={draft.rounds} onChange={setRounds} suffix=" rounds" min={4} max={24} />
             </div>
-            <div className="field">
-              <label>Deadlock after N stalled rounds</label>
-              <Stepper value={draft.deadlockN} onChange={setDeadlockN} min={2} max={6} />
+            <div role="group" aria-label="Stalled rounds before deadlock">
+              <b>Deadlock after</b>
+              <Stepper value={draft.deadlockN} onChange={setDeadlockN} suffix=" stalled rounds" min={2} max={6} />
             </div>
           </div>
         </Card>
@@ -468,6 +510,7 @@ export function SetupScreen() {
                   <Card
                     key={k}
                     className={`scard selectable ${draft.backdrop === k ? 'selected' : ''}`}
+                    aria-pressed={draft.backdrop === k}
                     onClick={() => { setBackdrop(k); useUIStore.getState().setAmbientEnabled(true); }}
                   >
                     <div className={`thumb fx-${BACKDROPS[k].fx}`}>
@@ -482,18 +525,20 @@ export function SetupScreen() {
             </>
           ) : (
             <>
-              <p className="mini">Each template has its own environment. This one plays in the <b>{backdrop?.name}</b>.</p>
-              <div className={`envpreview thumb fx-${backdrop?.fx}`} style={{ marginTop: 10 }}>
-                <div className="shine"></div>
-                <span className="pill solid" style={{ position: 'absolute', left: 10, bottom: 10 }}>{backdrop?.name}</span>
+              <div className={`envpreview thumb fx-${backdrop?.fx}`} style={{ color: backdrop?.accent }}>
+                {scenario && <ScenarioArt id={scenario.id} />}
+                <div className="scene-caption">
+                  <span>{scenario?.name}</span>
+                  <strong>{backdrop?.name}</strong>
+                </div>
               </div>
             </>
           )}
-          <div className="row" style={{ marginTop: 14, gap: 18 }}>
+          <div className="ambience-controls">
             <Toggle id="env-amb" label="Ambient animation" checked={useUIStore.getState().ambientEnabled} onChange={useUIStore.getState().setAmbientEnabled} />
             <Toggle id="env-snd" label="Sound effects" checked={useUIStore.getState().soundEnabled} onChange={useUIStore.getState().setSoundEnabled} />
           </div>
-          <div className="note info">Pressure rises each round and jumps when an event is drawn. It speeds up every concession curve.</div>
+          <p className="mini pressure-note">Pressure rises each round and jumps when an event occurs. Higher pressure makes agents concede faster.</p>
         </Card>
       </div>
     );
@@ -501,14 +546,25 @@ export function SetupScreen() {
 
   const renderOrchTab = () => {
     const A = AUTONOMY[draft.autonomy];
+    const icons = { timekeeper: Timer, mediator: Scale, enforcer: ShieldCheck, injector: Zap, auditor: FileText };
 
     return (
       <div className="grid g2">
         <Card>
-          <h3>Roles it plays</h3>
-          <p className="mini">The Orchestrator is a visible referee. Switch off any duty.</p>
-          {ORCH_ROLES.map(r => (
-            <label key={r} className="chk">
+          <div className="duty-heading">
+            <h3>Orchestrator duties</h3>
+            <span>{draft.roles.length} of {ORCH_ROLES.length} on</span>
+          </div>
+          <p className="mini">Choose which duties the Orchestrator handles.</p>
+          {ORCH_ROLES.map(r => {
+            const Icon = icons[r];
+            return (
+            <label key={r} className="duty">
+              <Icon size={21} aria-hidden="true" />
+              <span>
+                <b>{ORCH_ROLE_LABELS[r]}</b>
+                <small>{ORCH_ROLE_DESCS[r]}</small>
+              </span>
               <input
                 type="checkbox"
                 checked={draft.roles.includes(r)}
@@ -519,37 +575,32 @@ export function SetupScreen() {
                   setOrchestratorRoles(roles);
                 }}
               />
-              <span className="bx">✓</span>
-              <span>
-                <b>{ORCH_ROLE_LABELS[r as keyof typeof ORCH_ROLE_LABELS]}</b>
-                <small>{ORCH_ROLE_DESCS[r as keyof typeof ORCH_ROLE_DESCS]}</small>
-              </span>
             </label>
-          ))}
+            );
+          })}
         </Card>
         <Card>
           <h3>Autonomy level</h3>
-          <p className="mini">How much the Orchestrator intervenes on its own.</p>
-          <div style={{ marginTop: 14 }}>
-            <Slider
-              id="au"
-              min={0}
-              max={3}
-              value={draft.autonomy}
-              onChange={(v: number) => setAutonomy(v as 0 | 1 | 2 | 3)}
-              labels={AUTONOMY.map(a => a.n + ' ' + a.label)}
-            />
+          <p className="mini">Select how much the Orchestrator intervenes.</p>
+          <div className="levels" role="group" aria-label="Autonomy presets">
+            {AUTONOMY.map(level => (
+              <button key={level.n} type="button" aria-pressed={level.n === draft.autonomy}
+                onClick={() => setAutonomy(level.n as 0 | 1 | 2 | 3)}>
+                {level.label}
+              </button>
+            ))}
           </div>
-          <div className="note info" style={{ fontSize: 13 }}>
-            <b>{A.n}, {A.label}</b>, {A.desc}
+          <div className="level-detail" aria-live="polite">
+            <b>Level {A.n} · {A.label}</b>
+            <p>{A.desc}</p>
           </div>
-          <div className="lbl" style={{ marginTop: 14 }}>Turn loop (runs every turn)</div>
-          <ol className="mini" style={{ lineHeight: 1.9, paddingLeft: 18 }}>
+          <h4>What happens each turn</h4>
+          <ol>
             <li>Pick next speaker (round-robin)</li>
             <li>Pass history + state to the agent</li>
             <li>Collect move (AI reasoning or your input)</li>
             <li>Update state store: offers, trust, emotions</li>
-            <li>Check events + deadlock {draft.autonomy >= 2 ? '✓' : <span style={{ color: "var(--amber)" }}>(limited at this level)</span>}</li>
+            <li>Check events + deadlock {draft.autonomy >= 2 ? '✓' : <span style={{ color: "var(--color-amber)" }}>(limited at this level)</span>}</li>
             <li>End check: deal, round limit, walk-away</li>
           </ol>
         </Card>
@@ -565,7 +616,11 @@ export function SetupScreen() {
           <h1 className="heading">Set the table</h1>
         </div>
         <div className="note info" style={{ margin: 0, maxWidth: 430 }}>
-          Already playable with template defaults. Drag role cards onto chairs, click a chair to tune that agent, or just press <b>Next</b>.
+          {draft.tab === 'env'
+            ? <>Adjust the pace and ambience, or keep the template settings and press <b>Next</b>.</>
+            : draft.tab === 'orch'
+            ? <>Duties control what the Orchestrator can do. Autonomy controls when it acts on its own.</>
+            : <>Already playable with template defaults. Drag role cards onto chairs, click a chair to tune that agent, or just press <b>Next</b>.</>}
         </div>
       </div>
 
@@ -573,6 +628,7 @@ export function SetupScreen() {
         {tabs.map(([id, label]) => (
           <button
             key={id}
+            aria-pressed={draft.tab === id}
             className={draft.tab === id ? 'on' : ''}
             onClick={() => handleTabChange(id)}
           >

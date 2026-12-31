@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
+import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
+import './arena.css';
+import { NegotiatorPortrait, portraitForSeat } from './NegotiatorPortrait';
+import { expressionFor, speechRate, trackStatements, type Statement } from './statementEmotion';
+import { Scale } from 'lucide-react';
+import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useConfigStore } from '@/stores/config-store';
@@ -17,14 +25,13 @@ import {
   formatOutcomeReason,
   getOutcomeTitle,
   getSatisfactionTitle,
-  shouldShowTurnReasoning,
 } from '@/lib/backendResultPresentation';
 import {
-  PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
-  getEmotionFace, getEmotionLabel,
+  CLIMATES, AUTONOMY, BACKDROPS,
+  getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
-import type { Agent, TranscriptEntry, Offer, SimulationState } from '@/engine/types';
+import type { Agent, Offer, SimulationState, Scenario } from '@/engine/types';
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -60,8 +67,10 @@ function changeOfferValue(
 /* ─────────────────────────── sub-components ─────────────────────────── */
 
 function OfferForm({
-  values, onChange, onClose, onSend, scenario, human,
+  values, onChange, onClose, onSend, scenario, human, sendRef, myTurn,
 }: {
+  sendRef: React.Ref<HTMLButtonElement>;
+  myTurn: boolean;
   values: Record<string, number>;
   onChange: (v: Record<string, number>) => void;
   onClose: () => void;
@@ -88,8 +97,9 @@ function OfferForm({
 
   return (
     <div className="offerform">
-      <div className="mini" role="note">
-        Structured offer: sending these values updates the offer on the table.
+      <div className="offer-heading" role="note">
+        <strong>Structured offer</strong>
+        <span>Sending replaces the current terms and includes your message.</span>
       </div>
       {scenario?.issues.map((is: any) =>
         is.derived ? (
@@ -101,10 +111,12 @@ function OfferForm({
           </div>
         ) : (
           <div key={is.id} className="of">
-            <label>
+            <label htmlFor={`offer-${is.id}`}>
               {is.label} <b>{fmtVal(is, values[is.id])}</b>
             </label>
             <input
+              id={`offer-${is.id}`}
+              aria-describedby={`offer-help-${is.id}`}
               type="range"
               min={is.min}
               max={is.max}
@@ -114,26 +126,33 @@ function OfferForm({
                 changeOfferValue(scenario, values, is.id, Number(e.target.value)),
               )}
             />
-            <div className="u">
+            <div className="u" id={`offer-help-${is.id}`}>
               {human.prefs[is.id] && (human.w[is.id] || 0) > 0.001
-                ? `your best: ${fmtVal(is, human.prefs[is.id].ideal)}, weight ${Math.round(human.w[is.id] * 100)}%`
-                : 'not a priority for you'}
+                ? `Ideal ${fmtVal(is, human.prefs[is.id].ideal)} · Weight ${Math.round(human.w[is.id] * 100)}%`
+                : 'Not a priority for you'}
             </div>
           </div>
         ),
       )}
-      <div className="of">
-        <label>
-          Value to you{' '}
-          <b style={{ color: u < human.batnaU ? 'var(--red)' : 'var(--green)' }}>
-            {Math.round(u * 100)} / 100
-          </b>
-        </label>
-        <div className="bar">
-          <span style={{ width: `${u * 100}%` }}></span>
+      <div className="offer-footer">
+        <div className="of offer-score">
+          <label>
+            Value to you{' '}
+            <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
+              {Math.round(u * 100)} / 100
+            </b>
+          </label>
+          <div className="bar">
+            <span style={{ width: `${u * 100}%` }}></span>
+          </div>
+          {(!isValid || u < human.batnaU) && (
+            <span className="offer-warning">
+              {!isValid ? 'Check the offer terms.' : `Below your minimum of ${Math.ceil(human.batnaU * 100)} / 100`}
+            </span>
+          )}
         </div>
-        <div className="row" style={{ marginTop: 6, gap: 6 }}>
-          <Button className="btn sm primary" onClick={onSend} disabled={!isValid || u < human.batnaU}>
+        <div className="offer-buttons">
+          <Button ref={sendRef} className="btn sm primary" onClick={onSend} disabled={!myTurn || !isValid || u < human.batnaU}>
             Send offer
           </Button>
           <Button className="btn sm ghost" onClick={onClose}>
@@ -147,12 +166,17 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking,
+  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking, latest, preview,
 }: {
   agent: Agent;
   state: SimulationState;
   isHumanTurn: boolean;
   isSpeaking: boolean;
+  voiceActive: boolean;
+  thinking: boolean;
+  playback?: Playback;
+  latest?: Statement;
+  preview?: Pick<Statement, 'tone' | 'emotion'>;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -163,36 +187,33 @@ function Seat({
     return { x: 50 + 38 * Math.cos(a), y: 49 + 33 * Math.sin(a) };
   })[(idx - rotation + n) % n];
 
-  const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const face = getEmotionFace(emo);
-  const label = getEmotionLabel(emo);
+  const lastEntry = playback?.entry ?? latest;
+  const expression = playback?.entry ?? preview ?? latest;
+  const responseEmotion = expression?.emotion;
+  const label = getEmotionLabel(responseEmotion);
+  const reducedMotion = useUIStore(state => state.reducedMotion);
+  const systemReducedMotion = useReducedMotion();
+  const reduce = reducedMotion || systemReducedMotion;
 
-  const dotStyle = {
-    left: `${10 + emo.a * 80}%`,
-    top: `${50 - emo.v * 40}%`,
+  const dotStyle = responseEmotion && {
+    left: `${10 + responseEmotion.a * 80}%`,
+    top: `${50 - responseEmotion.v * 40}%`,
     background:
-      emo.v > 0.1 ? '#67d6a3' : emo.v > -0.2 ? '#f4c66a' : '#f08b91',
+      responseEmotion.v > 0.1 ? '#67d6a3' : responseEmotion.v > -0.2 ? '#f4c66a' : '#f08b91',
   };
 
-  const hist = emo.hist.slice(-20);
+  const hist = lastEntry?.emotion?.hist ?? [];
   const points = hist
     .map((v, i) =>
       `${((i / Math.max(1, hist.length - 1)) * 62 + 1).toFixed(1)},${(12 - v * 10).toFixed(1)}`,
     )
     .join(' ');
 
-  const lastEntry = [...state.transcript]
-    .reverse()
-    .find((t) => t.by === agent.id && t.decision);
-  const tone = lastEntry?.tone ||
-    (agent.human
-      ? 'neutral'
-      : PERSONALITIES[agent.personality as keyof typeof PERSONALITIES]?.label
-        .toLowerCase() || 'firm');
+  const tone = expression?.tone;
   const toneChipClass = `chipx stc ${tone}`;
 
   let decisionChip: React.ReactNode = null;
-  if (lastEntry && lastEntry.decision !== 'message') {
+  if (lastEntry?.decision && lastEntry.decision !== 'message') {
     decisionChip = (
       <span
         className={`chipx dec ${lastEntry.decision === 'open' ? 'open' : lastEntry.decision
@@ -213,24 +234,33 @@ function Seat({
       style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
     >
       <div className="bubble"></div>
-      <div className="thought hidden"></div>
-      <div className="fig">
-        <div className="ring"></div>
-        <svg viewBox="0 0 92 96" style={{ width: '100%', height: '100%' }}>
-          <defs>
-            <linearGradient id={`fg${agent.id}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor={agent.color} />
-              <stop offset="1" stopColor={agent.color + '88'} />
-            </linearGradient>
-          </defs>
-          <rect x="12" y="34" width="68" height="58" rx="16" fill="#0b1426" stroke="#ffffff18" />
-          <path d="M14 94 C14 66 28 54 46 54 C64 54 78 66 78 94 Z" fill={`url(#fg${agent.id})`} />
-          <path d="M38 56 L46 70 L54 56" fill="#ffffff30" />
-          <circle cx="46" cy="24" r="21" fill={agent.color} opacity="0.95" />
-          <circle cx="46" cy="24" r="21" fill={`url(#fg${agent.id})`} opacity="0.4" />
-        </svg>
-        {/* Emotion emoji face — always visible on the avatar */}
-        <div className="face">{face}</div>
+      {isSpeaking && (
+        <m.span
+          className="speaker-light"
+          aria-hidden="true"
+          initial={reduce ? false : { opacity: 0 }}
+          animate={{ opacity: 0.35 }}
+          transition={{ duration: 0.24 }}
+          style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
+        />
+      )}
+      <div className="portrait" data-voice={voiceActive} data-thinking={thinking} style={{ '--seat-color': agent.color } as React.CSSProperties}>
+        <span className="negotiator-character" role="img" aria-label={`${agent.name} is ${label}`}>
+          <NegotiatorPortrait seat={idx} mood={label} speaking={voiceActive} thinking={thinking} audio={playback?.audio}
+            emotion={responseEmotion} reduced={!!reduce}
+            statement={lastEntry && (playback || !preview) ? `${lastEntry.turn}:${lastEntry.text}` : undefined} />
+        </span>
+        {thinking && (
+          <span className="thought-bubble" role="status">
+            <span className="sr-only">{agent.name} is thinking</span>
+            <i /><i /><i />
+          </span>
+        )}
+        {voiceActive && (
+          <span className="voice-badge" role="img" aria-label={agent.human ? 'You are speaking' : `${agent.name} is speaking`}>
+            <i /><i /><i /><i /><i />
+          </span>
+        )}
       </div>
       <div className="plate">
         <div className="nm">
@@ -238,12 +268,12 @@ function Seat({
           {agent.human ? `You (${agent.name})` : agent.name}
         </div>
         <div className="chips">
-          <span className={toneChipClass}>{tone}</span>
+          {tone && <span className={toneChipClass}>{tone}</span>}
           {decisionChip}
         </div>
-        <div className="emo">
+        <div className="emo" title="Mood history. The dot shows mood vertically and energy horizontally.">
           <div className="orb">
-            <i style={dotStyle as React.CSSProperties}></i>
+            {dotStyle && <i style={dotStyle} />}
           </div>
           <svg className="spark" viewBox="0 0 64 24">
             <line x1="0" x2="64" y1="12" y2="12" stroke="#ffffff18" />
@@ -264,7 +294,7 @@ function Seat({
             )}
           </svg>
           <span className="mini emolbl" style={{ minWidth: 44, textAlign: 'left' }}>
-            {label}
+            {responseEmotion ? label : '—'}
           </span>
         </div>
       </div>
@@ -283,14 +313,14 @@ function OfferCard({
     <div className="offercard" id="offercard">
       <div className="hd">
         <span>OFFER ON TABLE</span>
-        <span style={{ color: 'var(--text)' }}>
+        <span style={{ color: 'var(--color-text)' }}>
           by {agents.find((a) => a.id === offer.by)?.name || offer.by}
         </span>
       </div>
       {scenario?.issues.map((is: any) => (
         <div key={is.id} className="tr">
           <span>{is.label}</span>
-          <b>
+          <b key={offer.x[is.id]}>
             {offer.x[is.id] == null
               ? 'Not provided by backend'
               : fmtVal(is, offer.x[is.id])}
@@ -333,69 +363,93 @@ function TrustThreads({ state }: { state: SimulationState }) {
     seatXY[agent.id] = pos;
   });
 
-  let html = '';
+  const connections = [];
   for (let i = 0; i < state.agents.length; i++) {
     for (let j = i + 1; j < state.agents.length; j++) {
       const a = state.agents[i].id;
       const b = state.agents[j].id;
-      const t = ((state.trust[a]?.[b] || 0.5) + (state.trust[b]?.[a] || 0.5)) / 2;
+      const t = ((state.trust[a]?.[b] ?? 0.5) + (state.trust[b]?.[a] ?? 0.5)) / 2;
       const p = seatXY[a];
       const q = seatXY[b];
       if (!p || !q) continue;
       const col = t > 0.6 ? '#67d6a3' : t > 0.4 ? '#7aa7ff' : '#f08b91';
-      html += `<line x1="${(p.x / 100) * W}" y1="${(p.y / 100) * H}" x2="${(q.x / 100) * W}" y2="${(q.y / 100) * H}" stroke="${col}" stroke-opacity=".55" stroke-width="${(1 + t * 7).toFixed(1)}" stroke-linecap="round"${t < 0.38 ? ' stroke-dasharray="6 7"' : ''}><title>Trust ${Math.round(t * 100)}</title></line>`;
+      connections.push({ a: state.agents[i], b: state.agents[j], p, q, t, col });
     }
   }
   return (
-    <svg
-      id="threads"
-      viewBox={`0 0 ${W} ${H}`}
-      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <>
+      <svg id="threads" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+        {connections.map(({ a, b, p, q, t, col }) => (
+          <line key={`${a.id}-${b.id}`} x1={p.x * W / 100} y1={p.y * H / 100}
+            x2={q.x * W / 100} y2={q.y * H / 100} stroke={col} strokeOpacity=".55"
+            strokeWidth={1 + t * 7} strokeLinecap="round" strokeDasharray={t < 0.38 ? '6 7' : undefined} />
+        ))}
+      </svg>
+      <details className="trust-list">
+        <summary>Trust between participants</summary>
+        {connections.map(({ a, b, t, col }) => (
+          <div key={`${a.id}-${b.id}`}>{a.name} &amp; {b.name} <b style={{ color: col }}>{Math.round(t * 100)}%</b></div>
+        ))}
+      </details>
+    </>
   );
 }
 
 /* ── Concession chart ── */
-function ConcessionChart({ lines, agents }: { lines: any[]; agents: any[] }) {
-  const w = 270, ht = 150, pad = 22;
-  const xs = (i: number) =>
-    pad + (i / Math.max(1, (lines[0]?.values?.length || 1) - 1)) * (w - pad - 6);
-  const ys = (v: number) => ht - 18 - v * (ht - 30);
-
-  let g = `<rect x="${pad}" y="${ys(1)}" width="${w - pad - 6}" height="${ys(0) - ys(1)}" fill="#ffffff05"/>`;
-  [0, 0.5, 1].forEach(
-    (v) =>
-      (g += `<line x1="${pad}" x2="${w - 6}" y1="${ys(v)}" y2="${ys(v)}" stroke="#ffffff12"/><text x="2" y="${ys(v) + 3}" fill="#9aa9c2" font-size="8">${v * 100}</text>`),
-  );
-  agents.forEach((a) => {
-    const line = lines.find((l) => l.agentId === a.id);
-    if (!line) return;
-    const poly = line.values
-      .map((v: number | null, i: number) =>
-        v == null ? '' : `${i === 0 ? 'M' : 'L'} ${xs(i).toFixed(1)} ${ys(v).toFixed(1)}`,
-      )
-      .filter(Boolean)
-      .join(' ');
-    if (!poly) return;
-    g += `<path d="${poly}" fill="none" stroke="${a.color}" stroke-width="${a.human ? 2.6 : 1.9}" stroke-linejoin="round"/>`;
-    const li = line.values.length - 1;
-    if (li >= 0 && line.values[li] != null) {
-      g += `<circle cx="${xs(li)}" cy="${ys(line.values[li])}" r="3" fill="${a.color}"/>`;
-    }
-    g += `<line x1="${pad}" x2="${w - 6}" y1="${ys(a.batnaU)}" y2="${ys(a.batnaU)}" stroke="${a.color}" stroke-dasharray="4 4" stroke-opacity=".7"/>`;
+function ConcessionChart({ lines, agents }: {
+  lines: { agentId: string; values: (number | null)[] }[];
+  agents: Agent[];
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const count = Math.max(0, ...lines.map(line => line.values.length));
+  const x = (i: number) => 30 + 234 * i / Math.max(1, count - 1);
+  const y = (v: number) => 124 - 112 * v;
+  const series = agents.map(agent => {
+    const values = lines.find(line => line.agentId === agent.id)?.values ?? [];
+    const points = values.flatMap((value, i) => value == null ? [] : [{ value, i }]);
+    return { agent, points, last: points.at(-1) };
   });
+  const practice = agents.some(agent => agent.human);
   return (
-    <svg
-      id="chart"
-      viewBox={`0 0 ${w} ${ht}`}
-      style={{ width: '100%' }}
-      dangerouslySetInnerHTML={{ __html: g }}
-    />
+    <>
+      {series.some(item => item.last) ? (
+        <svg id="chart" viewBox="0 0 272 148" role="img" aria-label="Offer scores from zero to 100 in chronological order">
+          {[0, 25, 50, 75, 100].map(tick => (
+            <g key={tick} className="chart-grid">
+              <line x1="30" x2="264" y1={y(tick / 100)} y2={y(tick / 100)} stroke="#ffffff18" />
+              <text x="22" textAnchor="end" y={y(tick / 100) + 4}>{tick}</text>
+            </g>
+          ))}
+          {series.map(({ agent, points, last }) => last && (
+            <g key={agent.id} stroke={agent.color} opacity={selected && selected !== agent.id ? 0.15 : 1}>
+              {(!practice || agent.human) && (
+                <line x1="30" x2="264" y1={y(agent.batnaU)} y2={y(agent.batnaU)} strokeDasharray="4 4" opacity=".65" />
+              )}
+              <polyline points={points.map(({ value, i }) => `${x(i)},${y(value)}`).join(' ')}
+                fill="none" strokeWidth={agent.human || selected === agent.id ? 2.6 : 1.8} strokeLinejoin="round" />
+              <circle cx={x(last.i)} cy={y(last.value)} r="3.5" fill={agent.color} stroke="#10232b" />
+            </g>
+          ))}
+          <text x="30" y="143">Start</text>
+          <text x="264" textAnchor="end" y="143">Latest</text>
+        </svg>
+      ) : <p className="mini">Scores appear with the first offer.</p>}
+      <div id="chartleg" role="group" aria-label="Highlight a participant's score history">
+        {series.map(({ agent, last }) => (
+          <button key={agent.id} type="button" aria-pressed={selected === agent.id}
+            onClick={() => setSelected(selected === agent.id ? null : agent.id)}>
+            <i style={{ background: agent.color }} />
+            {agent.human ? 'You' : agent.name}
+            <b>{last ? Math.round(last.value * 100) : '--'}</b>
+          </button>
+        ))}
+      </div>
+      <p className="chart-key">Dashed lines show {practice ? 'your walk-away score' : 'walk-away scores'}.</p>
+    </>
   );
 }
 
-/* ── ZOPA gauge ── */
 function ZOPAGauge({ value }: { value: number }) {
   const v = Math.max(0, Math.min(1, value));
   const a = Math.PI * (1 - v);
@@ -405,7 +459,7 @@ function ZOPAGauge({ value }: { value: number }) {
   // Avoid degenerate zero-length arc (at v=0 needle is already at left edge M18,82)
   const showArc = v > 0.005;
   return (
-    <svg className="gauge" viewBox="0 0 160 92" width="160" style={{ display: 'block', margin: 'auto' }}>
+    <svg className="gauge" viewBox="0 0 160 92" width="160" role="img" aria-label={`Estimated deal zone overlap: ${Math.round(v * 100)}%`}>
       {/* Full background semicircle: left (18,82) → right (142,82) */}
       <path d="M18 82 A62 62 0 0 1 142 82" stroke="#25324c" strokeWidth="12" fill="none" strokeLinecap="round" />
       {/* Active arc from left edge to current needle position */}
@@ -442,14 +496,28 @@ export function ArenaScreen() {
     arenaPlaying, setArenaPlaying,
     simulationSpeed, setSimulationSpeed,
     showToast,
-  } = useUIStore();
+  } = useUIStore(useShallow(state => ({
+    setScreen: state.setScreen,
+    mindReveal: state.mindReveal, setMindReveal: state.setMindReveal,
+    arenaPaused: state.arenaPaused, setArenaPaused: state.setArenaPaused,
+    arenaPlaying: state.arenaPlaying, setArenaPlaying: state.setArenaPlaying,
+    simulationSpeed: state.simulationSpeed, setSimulationSpeed: state.setSimulationSpeed,
+    showToast: state.showToast,
+  })));
 
   const { engineState, transcript, tableOffer, concessionLines, stanceBars,
-    zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore();
+    zopaOverlap, deadlockRisk, agreementLikelihood, currentSpeaker, replayPlaying } = useSessionStore(useShallow(state => ({
+      engineState: state.engineState, transcript: state.transcript, tableOffer: state.tableOffer,
+      concessionLines: state.concessionLines, stanceBars: state.stanceBars,
+      zopaOverlap: state.zopaOverlap, deadlockRisk: state.deadlockRisk,
+      agreementLikelihood: state.agreementLikelihood, currentSpeaker: state.currentSpeaker,
+      replayPlaying: state.replayPlaying,
+    })));
+  const configDraft = useConfigStore(state => state.draft);
 
   const { initialize, togglePlay, stepOnce, togglePause, sendMessage,
     acceptOffer, walkAway, suggestConcession,
-    runLoop } = useSimulation();
+    backendPhase, runLoop } = useSimulation();
 
   const initializationPromiseRef = useRef<ReturnType<typeof initialize> | null>(null);
 
@@ -509,19 +577,88 @@ export function ArenaScreen() {
   }, []);
 
   /* Derived values */
-  const scenario = engineState ? useConfigStore.getState().getResolvedScenario(engineState.scenario) : null;
+  const scenarioId = engineState?.scenario;
+  const scenario = useMemo(() => scenarioId
+    ? useConfigStore.getState().getResolvedScenario(scenarioId) : null, [scenarioId, configDraft]);
   const isSim = !engineState?.agents.some((a) => a.human);
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
+  const [micSpeaking, setMicSpeaking] = useState(false);
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const voiceSpeaker = micSpeaking && human ? human.id : playback?.by;
+  const pendingAgent = useSessionStore(state => {
+    const id = state.currentSpeaker;
+    return id && state.agentStates.get(id)?.lastDecision === 'thinking' ? id : null;
+  });
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
-  const participantIds = new Set(engineState?.agents.map((agent) => agent.id) ?? []);
-  const publicTranscript = transcript.filter((entry) => participantIds.has(entry.by));
-
-  const msgInputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState('');
-  const [showOfferForm, setShowOfferForm] = useState(false);
-  const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
+  const seatsRef = useRef<HTMLDivElement>(null);
+  const attention = voiceSpeaker ?? pendingAgent ?? (myTurn ? human?.id : currentSpeaker);
+  const seatCount = scenario ? engineState?.agents.length : 0;
+  useEffect(() => {
+    const seats = seatsRef.current;
+    if (!seats) return;
+    // The compact table wraps seats into rows instead of using the desktop ellipse.
+    const portraits = Array.from(seats.querySelectorAll<HTMLElement>('.portrait'));
+    const lookAtSpeaker = () => {
+      const positions = portraits.map(portrait => {
+        const rect = portrait.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      const target = positions[portraits.findIndex(p => p.closest('.seat')?.id === `seat-${attention}`)];
+      portraits.forEach((portrait, i) => {
+        const dx = target ? target.x - positions[i].x : 0;
+        const dy = target ? target.y - positions[i].y : 0;
+        const length = Math.hypot(dx, dy) || 1;
+        portrait.style.setProperty('--gaze-x', `${2.6 * dx / length}px`);
+        portrait.style.setProperty('--gaze-y', `${1.8 * dy / length}px`);
+      });
+    };
+    const observer = new ResizeObserver(lookAtSpeaker);
+    observer.observe(seats.parentElement ?? seats);
+    portraits.forEach(portrait => observer.observe(portrait));
+    return () => observer.disconnect();
+  }, [attention, seatCount]);
+  const agents = engineState?.agents;
+  const { messages: publicTranscript, latest } = useMemo(() => {
+    const participantIds = new Set(agents?.map(agent => agent.id) ?? []);
+    return trackStatements(transcript.filter(
+    (entry) =>
+      entry.kind !== 'turn_assignment' &&
+      (
+        entry.by === 'orchestrator' ||
+        participantIds.has(entry.by) ||
+        entry.kind === 'mediator' ||
+        entry.kind === 'mediator_analysis' ||
+        entry.kind === 'mediator_recommendation' ||
+        entry.kind === 'deadlock'
+      ),
+    ), participantIds);
+  }, [transcript, agents]);
+  const transcriptPanelRef = useRef<HTMLDivElement>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const latestMessage = publicTranscript.at(-1)?.text;
+
+  useEffect(() => {
+    const panel = transcriptPanelRef.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  }, [publicTranscript.length, latestMessage, leftCollapsed]);
+
+  const msgInputRef = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraft] = useState('');
+  const [voiceResetKey, setVoiceResetKey] = useState(0);
+  const clearDraft = useCallback(() => {
+    setDraft('');
+    setVoiceResetKey((key) => key + 1);
+  }, []);
+  const lastHumanEmotion = human && latest.get(human.id)?.emotion;
+  const preview = useMemo(() => {
+    if (!myTurn || !draft.trim()) return;
+    const result = toneModel.classify(draft);
+    return { tone: result.label, emotion: expressionFor(draft, result, lastHumanEmotion ?? undefined) };
+  }, [myTurn, draft, lastHumanEmotion]);
+  const [showOfferForm, setShowOfferForm] = useState(false);
+  const sendOfferRef = useRef<HTMLButtonElement>(null);
+  const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
   /* ── Start the simulation loop once initialised (simulation mode only) ──
@@ -549,6 +686,17 @@ export function ArenaScreen() {
     return () => window.removeEventListener('keydown', onKey);
   }, [isSim, togglePlay, stepOnce]);
 
+  useEffect(() => {
+    const el = msgInputRef.current;
+    if (!el) return;
+    const prevScrollTop = el.scrollTop;
+    const wasAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(Math.max(el.scrollHeight, 40), 132);
+    el.style.height = `${nextHeight}px`;
+    el.scrollTop = wasAtBottom ? el.scrollHeight : prevScrollTop;
+  }, [draft]);
+
   /* ── Practice mode: message handlers ── */
   const handleSend = useCallback(async () => {
     if (!draft.trim() && !showOfferForm) return;
@@ -565,13 +713,16 @@ export function ArenaScreen() {
       showToast('The offer was adjusted to meet the scenario constraints. Review it and send again.');
       return;
     }
-    setDraft('');
+    clearDraft();
     setShowOfferForm(false);
     setOfferFormValues({});
-    if (useSessionStore.getState().engineState?.status === 'running') {
+    if (
+      (!('offTopic' in result) || !result.offTopic) &&
+      useSessionStore.getState().engineState?.status === 'running'
+    ) {
       await runLoop(true);
     }
-  }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop]);
+  }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop, clearDraft]);
 
   const handleAccept = useCallback(async () => {
     if (!myTurn) return;
@@ -580,11 +731,11 @@ export function ArenaScreen() {
       showToast(result.err);
       return;
     }
-    setDraft('');
+    clearDraft();
     if (useSessionStore.getState().engineState?.status === 'running') {
       await runLoop(true);
     }
-  }, [draft, myTurn, acceptOffer, showToast, runLoop]);
+  }, [draft, myTurn, acceptOffer, showToast, runLoop, clearDraft]);
 
   const handleWalkAway = useCallback(async () => {
     if (!myTurn) return;
@@ -593,8 +744,8 @@ export function ArenaScreen() {
       showToast(result.err);
       return;
     }
-    setDraft('');
-  }, [draft, myTurn, walkAway, showToast]);
+    clearDraft();
+  }, [draft, myTurn, walkAway, showToast, clearDraft]);
 
   const handleMakeOffer = useCallback(() => {
     if (!human || !scenario) return;
@@ -652,12 +803,6 @@ export function ArenaScreen() {
   const showBackendResult = Boolean(backendOutcome && engineState.status !== 'running');
   const backendOutcomeTitle = backendOutcome ? getOutcomeTitle(backendOutcome) : null;
 
-  /* ── Tone preview (practice only) ── */
-  let tonePreview: { label: string; p: Record<string, number> } | null = null;
-  if (prac && draft) {
-    tonePreview = toneModel.classify(draft);
-  }
-
   /* ───────────────────── JSX ───────────────────── */
   return (
     <section id="arena" className="screen active">
@@ -689,11 +834,12 @@ export function ArenaScreen() {
                   ? 'Live'
                   : engineState.status === 'idle'
                     ? 'Ready'
-                    : backendOutcomeTitle ?? (engineState.status === 'deal' ? 'Deal reached' : 'No deal')}
+                    : backendOutcomeTitle ?? (engineState.status === 'deal' ? 'Agreement' : 'Breakdown')}
               </span>
               <span className="pill" id="a-mode">
                 {isSim ? 'Simulation' : 'Practice'}
               </span>
+              <span role="status">{backendPhase}</span>
               {engineState.forkedFrom && (
                 <span className="pill info" id="a-fork">
                   Forked timeline
@@ -840,6 +986,8 @@ export function ArenaScreen() {
           <button
             className="colbtn"
             onClick={() => setLeftCollapsed((v) => !v)}
+            aria-expanded={!leftCollapsed}
+            aria-label={leftCollapsed ? "Expand transcript" : "Collapse transcript"}
             title={leftCollapsed ? 'Expand' : 'Collapse'}
           >
             {leftCollapsed ? '⟩' : '⟨'}
@@ -848,9 +996,9 @@ export function ArenaScreen() {
             <>
               <h3>Transcript</h3>
               <p className="mini" style={{ marginBottom: 8 }}>
-                Public voice, offers, decisions
+                Public messages, offers and decisions
               </p>
-              <div className="transcript" id="transcript">
+              <div className="transcript" id="transcript" ref={transcriptPanelRef} role="log" aria-label="Public negotiation transcript" tabIndex={0}>
                 {publicTranscript.length === 0 && (
                   <div className="msg sys">
                     {engineState.status === 'idle'
@@ -863,7 +1011,9 @@ export function ArenaScreen() {
                     key={i}
                     entry={entry}
                     agents={engineState.agents}
-                    showReasoning={isSim && mindReveal}
+                    scenario={scenario}
+                    showMindReveal={isSim && mindReveal}
+                    onSpeakerChange={setPlayback}
                   />
                 ))}
               </div>
@@ -874,10 +1024,11 @@ export function ArenaScreen() {
         {/* ── Centre: Round table ── */}
         <main className="card stage">
           {/* Table wrap: seats + offer card */}
-          <div className="tablewrap" id="tablewrap">
+          <div className="tablewrap" id="tablewrap" data-count={engineState.agents.length}>
             <div className="floor"></div>
             <TrustThreads state={engineState} />
             <div className="bigtable" id="bigtable"></div>
+            {voiceSpeaker === 'mediator' && <span className="mediator-speaking" role="status">Mediator speaking</span>}
 
             {tableOffer && (
               <OfferCard
@@ -890,15 +1041,21 @@ export function ArenaScreen() {
 
             <div
               id="seats"
+              ref={seatsRef}
               className={engineState.agents.length >= 4 ? 'many' : ''}
             >
               {engineState.agents.map((agent) => (
                 <Seat
                   key={agent.id}
                   agent={agent}
+                  latest={latest.get(agent.id)}
+                  preview={agent.human ? preview : undefined}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
-                  isSpeaking={currentSpeaker === agent.id}
+                  thinking={pendingAgent === agent.id && !agent.human && voiceSpeaker !== agent.id && engineState.status === 'running'}
+                  isSpeaking={voiceSpeaker ? voiceSpeaker === agent.id : !pendingAgent && currentSpeaker === agent.id}
+                  voiceActive={voiceSpeaker === agent.id}
+                  playback={!micSpeaking && playback?.by === agent.id ? playback : undefined}
                 />
               ))}
             </div>
@@ -907,12 +1064,15 @@ export function ArenaScreen() {
           {/* Composer — shown in Practice mode */}
           {prac && (
             <div id="composer" className="composer">
-              <div className="mini" id="offer-state-note" role="note">
-                Messages are for discussion only and do not change the offer on the table.
-                Use <strong>Make offer</strong> or <strong>Counter</strong> to submit updated terms.
-              </div>
+              {!showOfferForm && (
+                <div className="mini" id="offer-state-note" role="note">
+                  Messages don’t change terms. Use <strong>Make offer</strong> or <strong>Counter</strong> to update them.
+                </div>
+              )}
               {showOfferForm && human && (
                 <OfferForm
+                  sendRef={sendOfferRef}
+                  myTurn={myTurn}
                   values={offerFormValues}
                   onChange={setOfferFormValues}
                   onClose={() => {
@@ -926,16 +1086,59 @@ export function ArenaScreen() {
               )}
 
               <div className="line">
-                <input
+                <textarea
                   ref={msgInputRef}
-                  className="msg"
+                  className="message-input"
+                  aria-label="Message to the other parties"
                   id="msginput"
-                  placeholder="Write a message to the other parties"
+                  rows={1}
+                  placeholder={showOfferForm ? 'Add a message to your offer (optional)' : 'Write a message to the other parties'}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleSend();
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      if (showOfferForm) sendOfferRef.current?.click();
+                      else void handleSend();
+                    }
                   }}
+                  style={{
+                    width: '100%',
+                    minWidth: 0,
+                    minHeight: 40,
+                    maxHeight: 132,
+                    resize: 'none',
+                    overflowX: 'hidden',
+                    overflowY: 'auto',
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    lineHeight: 1.45,
+                    fontFamily: 'inherit',
+                    boxSizing: 'border-box',
+                  }}
+                />
+
+                <VoiceMicButton
+                  onSpeakingChange={setMicSpeaking}
+                  scenarioId={scenario.id}
+                  currentText={draft}
+                  resetKey={voiceResetKey}
+                  disabled={!myTurn}
+                  onTranscriptChange={(nextText) => {
+                    const el = msgInputRef.current;
+                    const nearBottom = el
+                      ? el.scrollHeight - el.scrollTop - el.clientHeight < 36
+                      : true;
+                    setDraft(nextText);
+                    if (nearBottom) {
+                      requestAnimationFrame(() => {
+                        const target = msgInputRef.current;
+                        if (target) target.scrollTop = target.scrollHeight;
+                      });
+                    }
+                  }}
+                  onFinish={() => msgInputRef.current?.focus()}
+                  onError={(msg) => showToast(msg)}
                 />
 
                 <div className="toneprev" data-tip="Live tone preview (trained classifier)">
@@ -943,21 +1146,21 @@ export function ArenaScreen() {
                     className="toneorb"
                     id="toneorb"
                     style={{
-                      background: tonePreview
-                        ? ({ warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' } as any)[tonePreview.label] || '#556'
+                      background: preview
+                        ? { warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' }[preview.tone]
                         : '#556',
                     }}
                   ></div>
                   <div>
                     <div className="mini" id="tonelbl">
-                      tone {tonePreview ? tonePreview.label : '—'}
+                      {preview ? `${preview.tone} · ${Math.round(preview.emotion.a * 100)}%` : 'tone —'}
                     </div>
-                    <div className="meter">
+                    <div className="meter" title="Estimated emotional intensity">
                       <span
                         id="tonemeter"
                         style={{
-                          width: tonePreview
-                            ? `${Math.min(100, (tonePreview.p.pushy || 0) * 100)}%`
+                          width: preview
+                            ? `${preview.emotion.a * 100}%`
                             : '0%',
                         }}
                       ></span>
@@ -965,16 +1168,16 @@ export function ArenaScreen() {
                   </div>
                 </div>
 
-                <button
+                {!showOfferForm && <button
                   className="btn primary"
                   onClick={() => void handleSend()}
-                  disabled={!myTurn || (!draft.trim() && !showOfferForm)}
+                  disabled={!myTurn || !draft.trim()}
                 >
                   Send
-                </button>
+                </button>}
               </div>
 
-              <div className="row" style={{ marginTop: 9, gap: 7 }}>
+              <div className="composer-actions">
                 <button
                   className="btn sm"
                   onClick={handleMakeOffer}
@@ -994,13 +1197,12 @@ export function ArenaScreen() {
                 </button>
                 <button
                   className="btn sm"
-                  style={{ borderColor: '#2f7a59' }}
+                  data-action="accept"
                   onClick={() => void handleAccept()}
                   disabled={!myTurn || !tableOffer || tableOffer.by === human?.id}
                 >
                   Accept
                 </button>
-                <span style={{ flex: 1 }}></span>
                 <span className="mini" id="turnhint">
                   {myTurn
                     ? tableOffer && tableOffer.by !== human?.id
@@ -1028,6 +1230,8 @@ export function ArenaScreen() {
           <button
             className="colbtn"
             onClick={() => setRightCollapsed((v) => !v)}
+            aria-expanded={!rightCollapsed}
+            aria-label={rightCollapsed ? "Expand metrics" : "Collapse metrics"}
             title={rightCollapsed ? 'Expand' : 'Collapse'}
           >
             {rightCollapsed ? '⟨' : '⟩'}
@@ -1036,19 +1240,11 @@ export function ArenaScreen() {
           {!rightCollapsed && (
             <>
               <h3>Metrics</h3>
-              <p className="mini">Live from the state store</p>
-
+              <p className="mini">Round {Math.min(engineState.round, engineState.maxRounds)} &middot; {engineState.agents.length} participants</p>
               <div className="sect">
                 <h4>Concession lines</h4>
+                <p className="mini">Offer scores out of 100. Select a name to highlight its line.</p>
                 <ConcessionChart lines={concessionLines} agents={engineState.agents} />
-                <div className="legend" id="chartleg">
-                  {engineState.agents.map((agent) => (
-                    <span key={agent.id}>
-                      <i style={{ background: agent.color }}></i>
-                      {agent.human ? 'You' : agent.name}
-                    </span>
-                  ))}
-                </div>
               </div>
 
               <div className="sect">
@@ -1071,6 +1267,7 @@ export function ArenaScreen() {
                           ></span>
                         </div>
                       </div>
+                      <b>{Math.round(target * 100)}%</b>
                     </div>
                   );
                 })}
@@ -1082,7 +1279,7 @@ export function ArenaScreen() {
 
               <div className="sect">
                 <h4>ZOPA overlap</h4>
-                <ZOPAGauge value={zopaOverlap} />
+                {tableOffer ? <ZOPAGauge value={zopaOverlap} /> : <p className="mini">Waiting for an offer</p>}
                 <div className="mini" style={{ textAlign: 'center', marginTop: 4 }}>
                   {prac ? 'estimated, opponents hidden' : 'deal zone overlap'}
                 </div>
@@ -1097,6 +1294,11 @@ export function ArenaScreen() {
                   </span>
                   <strong>{Math.round(deadlockRisk * 100)}%</strong>
                 </div>
+                {engineState.deadlock.detections?.at(-1) && (
+                  <div className="metricnote">
+                    Last detected in round {engineState.deadlock.detections.at(-1)!.round}: {engineState.deadlock.detections.at(-1)!.stalledRounds} stalled rounds, {Math.round(engineState.deadlock.detections.at(-1)!.risk * 100)}% risk
+                  </div>
+                )}
                 <div className="bar risk">
                   <span style={{ width: `${deadlockRisk * 100}%` }}></span>
                 </div>
@@ -1149,27 +1351,53 @@ export function ArenaScreen() {
 }
 
 /* ── Transcript message bubble ── */
-function TranscriptMsg({
+type Playback = { by: string; entry: Statement; audio: HTMLAudioElement };
+
+const TranscriptMsg = memo(function TranscriptMsg({
+  onSpeakerChange,
   entry,
   agents,
-  showReasoning,
+  scenario,
+  showMindReveal,
 }: {
-  entry: TranscriptEntry;
+  entry: Statement;
+  onSpeakerChange: (playback: Playback | null) => void;
   agents: Agent[];
-  showReasoning: boolean;
+  scenario: Scenario | null;
+  showMindReveal: boolean;
 }) {
-  const agent = agents.find((item) => item.id === entry.by);
+  const seat = agents.findIndex(item => item.id === entry.by);
+  const agent = agents[seat];
   const isMe = Boolean(agent?.human);
   const isOrchestrator = entry.by === 'orchestrator';
+  const isMediatorAnalysis = entry.kind === 'mediator_analysis';
+  const isMediatorRecommendation = entry.kind === 'mediator_recommendation';
+  const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
+  const speakerId = isMediator ? 'mediator' : entry.by;
+  const voicePreset = isMediator || seat < 0 ? speakerId : portraitForSeat(seat).voicePreset;
+  const statementRef = useRef(entry);
+  useEffect(() => { statementRef.current = entry; }, [entry]);
+  const handlePlayback = useCallback((audio: HTMLAudioElement | null) => {
+    onSpeakerChange(audio ? { by: speakerId, entry: statementRef.current, audio } : null);
+  }, [onSpeakerChange, speakerId]);
+  const isDeadlock = entry.kind === 'deadlock';
+  const isDeadlockMonitor = entry.kind === 'system' && Boolean(entry.deadlockStatus);
   const isEvent = entry.kind === 'event';
   const isRound = entry.kind === 'round';
   const isDeal = entry.kind === 'deal';
   const isBreakdown = entry.kind === 'breakdown';
-  const rationale = entry.rationale?.trim();
-  const showRationale = shouldShowTurnReasoning(showReasoning, rationale);
-
+  const why = agent && showMindReveal
+    ? safeWhy(entry.rationale, entry.decision ?? entry.kind, scenario, agent)
+    : null;
   let className = 'msg';
   if (isMe) className += ' me';
+  else if (isMediator) {
+    className += ' mediator';
+    if (isMediatorAnalysis) className += ' mediator-analysis';
+    if (isMediatorRecommendation) className += ' mediator-recommendation';
+  }
+  else if (isDeadlock) className += ' deadlock';
+  else if (isDeadlockMonitor) className += ' deadlock-monitor';
   else if (isRound) className += ' round';
   else if (isEvent) className += ' ev';
   else if (isDeal) className += ' deal';
@@ -1178,21 +1406,133 @@ function TranscriptMsg({
 
   return (
     <div className={className}>
+      {(isMediator || isDeadlock || isDeadlockMonitor) && (
+        <div className={`mediator-label${isDeadlock ? ' deadlock-label' : isDeadlockMonitor ? ' deadlock-monitor-label' : ''}`}>
+          <Scale size={14} aria-hidden="true" />
+          <span>
+            {isDeadlock
+              ? 'DEADLOCK DETECTED'
+              : isDeadlockMonitor
+                ? `DEADLOCK MONITOR · ROUND ${entry.deadlockStatus?.completedRound ?? entry.round}`
+                : isMediatorAnalysis
+                ? 'MEDIATOR ANALYSIS'
+                : isMediatorRecommendation
+                  ? 'MEDIATOR RECOMMENDATION'
+                  : 'MEDIATOR INTERVENTION'}
+          </span>
+        </div>
+      )}
       <div className="msghead">
-        <strong style={{ color: agent?.color || '#9aa9c2' }}>
-          {agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
+        <strong style={{ color: `color-mix(in srgb, ${isMediator ? '#ffd779' : agent?.color || '#9aa9c2'}, black var(--participant-ink, 0%))` }}>
+          {isMediator ? 'Mediator' : agent?.name || (isOrchestrator ? 'Orchestrator' : entry.by)}
         </strong>
         {entry.tone && <span className={`chipx stc ${entry.tone}`}>{entry.tone}</span>}
         {entry.decision && entry.decision !== 'message' && (
           <span className={`chipx dec ${entry.decision}`}>{entry.decision}</span>
         )}
+        {isMediatorRecommendation && entry.mediationStatus && (
+          <span className={`chipx dec ${entry.mediationStatus}`}>
+            {{
+              proposed: 'awaiting responses',
+              rejected: 'participant rejected',
+              unresolved: 'mediation unresolved',
+              accepted: 'accepted by all participants',
+              failed: 'mediation failed',
+            }[entry.mediationStatus]}
+          </span>
+        )}
+        {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
+          <VoiceListenButton text={entry.text} speakerId={voicePreset} rate={speechRate(entry)} onSpeakerChange={handlePlayback} />
+        )}
       </div>
-      <div className="msgbody">{entry.text}</div>
-      {showRationale && (
+      <div className="msgbody">
+        {entry.text.trim() || <span className="msgempty">No response text was provided.</span>}
+      </div>
+      {why && (
+        <p className="msgreason why">
+          <strong>Why:</strong> {why}
+        </p>
+      )}
+      {isMediatorRecommendation && entry.x && scenario && (
         <p className="msgreason">
-          <strong>Why they chose this:</strong> {rationale}
+          <strong>Proposed terms:</strong>{' '}
+          {scenario.issues
+            .map((issue) => `${issue.label}: ${fmtVal(issue, entry.x![issue.id])}`)
+            .join(' · ')}
+        </p>
+      )}
+      {entry.deadlockStatus && (
+        <p className="msgreason">
+          {entry.deadlockStatus.completedRound !== undefined
+            ? `Round ${entry.deadlockStatus.completedRound} monitor: `
+            : 'Deadlock monitor: '}
+          {entry.deadlockStatus.stalledRounds}/
+          {entry.deadlockStatus.threshold} stalled rounds ·{' '}
+          {Math.round(entry.deadlockStatus.risk * 100)}% risk ·{' '}
+          {entry.deadlockStatus.status === 'mediating'
+            ? 'mediator response pending'
+            : entry.deadlockStatus.status === 'deadlock' || entry.deadlockStatus.detected
+              ? 'deadlock detected'
+              : entry.deadlockStatus.status === 'stalled'
+                ? 'round stalled'
+                : entry.deadlockStatus.status === 'monitoring'
+                  ? 'elevated risk · monitoring'
+                : 'progressing'}
         </p>
       )}
     </div>
   );
+});
+
+function safeWhy(
+  reason: string | undefined,
+  action: string,
+  scenario: Scenario | null,
+  agent: Agent,
+): string {
+  const text = reason?.trim();
+  const privateDetail =
+    /[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b|\b(?:my|our)\s+(?:private\s+|hidden\s+)?target\b|\b(?:system prompt|chain of thought|(?:private|internal|confidential|hidden)\s+(?:instructions?|objectives?|strategy))\b/i;
+  const firstSentence = text?.split(/(?<=[.!?])\s+/)[0].trim();
+  // Descriptions of the move itself. Mind Reveal should explain the motive instead.
+  const restatesMove =
+    /\b(?:in response to the current offer|under discussion|on the table for discussion|works across|without changing the offer)\b/i;
+  const factorTerms = (scenario?.issues ?? []).flatMap((issue) => [
+    issue.label,
+    issue.id.replace(/_/g, ' '),
+    ...(issue.aliases ?? []),
+  ]);
+  const hasFactor = (value: string) => factorTerms.some((factor) => {
+    const escaped = factor.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escaped && new RegExp(`(^|[^\\w])${escaped}($|[^\\w])`, 'i').test(value);
+  });
+  const contradictory =
+    (action === 'accept' && /\b(?:reject|decline|cannot accept|won't accept|not acceptable)\b/i.test(firstSentence ?? '')) ||
+    (action !== 'accept' && /\b(?:i|we)\s+(?:accept|agree|approve)(?:ed|s|d)?\b/i.test(firstSentence ?? ''));
+  if (
+    firstSentence &&
+    firstSentence.length <= 180 &&
+    !privateDetail.test(text ?? '') &&
+    !restatesMove.test(firstSentence) &&
+    !contradictory &&
+    hasFactor(firstSentence)
+  ) {
+    return firstSentence;
+  }
+
+  const top = [...(scenario?.issues ?? [])]
+    .sort((a, b) => (agent.w[b.id] ?? 0) - (agent.w[a.id] ?? 0))[0]?.label.toLowerCase() ?? 'the main terms';
+  if (action === 'open' || action === 'offer') {
+    return `I led with a strong position on ${top} because it matters most to me.`;
+  }
+  if (action === 'counter') {
+    return `I kept the focus on ${top} because it matters most to me and I am not ready to trade it.`;
+  }
+  if (action === 'accept') {
+    return `It gives me enough on ${top}, my top priority, so pushing further would only risk the deal.`;
+  }
+  if (action === 'walk' || action === 'reject') {
+    return `The offer falls too far short on ${top}, so agreeing would cost me more than having no deal.`;
+  }
+  return `I wanted to settle the point raised before moving, because ${top} matters most to me.`;
 }

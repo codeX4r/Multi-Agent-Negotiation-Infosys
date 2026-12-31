@@ -56,6 +56,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class _RetryableRateLimit(LLMError):
+    """A rate limit that has been waited out and may be retried once."""
+
+
 _LOG = None
 
 
@@ -92,10 +96,88 @@ def load_dotenv(path: Optional[str] = None) -> None:
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+class _RequestPacer:
+    """Spread requests out so a per-minute quota is never exceeded.
+
+    Allows a short burst, then one request at a steady pace. In any 60 seconds it
+    lets through at most ``per_minute`` requests.
+    """
+
+    BURST = 4
+
+    def __init__(self, per_minute: int, clock=time.monotonic, sleep=time.sleep):
+        self.per_minute = per_minute
+        self.burst = max(1, min(self.BURST, per_minute // 3))
+        self.interval = 60.0 / max(1, per_minute - self.burst)
+        self._clock, self._sleep = clock, sleep
+        self._tokens = float(self.burst)
+        self._updated = clock()
+        self._lock = threading.Lock()
+
+    def wait(self) -> float:
+        """Block until a request may be sent; return the seconds waited."""
+        with self._lock:
+            now = self._clock()
+            self._tokens = min(
+                float(self.burst), self._tokens + (now - self._updated) / self.interval
+            )
+            self._updated = now
+            self._tokens -= 1
+            delay = max(0.0, -self._tokens * self.interval)
+        if delay > 0:
+            self._sleep(delay)
+        return delay
+
+
+_GEMINI_HOST = "generativelanguage.googleapis.com"
+_RATE_LIMIT_WAIT_SECONDS = 20
+_pacer: Optional[_RequestPacer] = None
+_pacer_lock = threading.Lock()
+
+
+def _pace(url: str) -> None:
+    """Respect the Gemini free-tier limit. Set GEMINI_RPM=0 for a paid key."""
+    global _pacer
+    if _GEMINI_HOST not in url:
+        return
+    try:
+        per_minute = int(os.environ.get("GEMINI_RPM", "") or 14)
+    except ValueError:
+        per_minute = 14
+    if per_minute <= 0:
+        return
+    with _pacer_lock:
+        if _pacer is None or _pacer.per_minute != per_minute:
+            _pacer = _RequestPacer(per_minute)
+        pacer = _pacer
+    waited = pacer.wait()
+    if waited:
+        logger.info("[GEMINI PACING] Waited %.1fs to stay within %d requests/minute", waited, per_minute)
+
+
+def _wait_out_rate_limit(url: str, code: int, attempt: int, attempts: int) -> bool:
+    """Callers that forbid retries still get one after a Gemini rate limit."""
+    if code != 429 or _GEMINI_HOST not in url or attempts > 1 or attempt > 1:
+        return False
+    logger.warning("[GEMINI RATE LIMIT] Waiting %ss before one retry", _RATE_LIMIT_WAIT_SECONDS)
+    time.sleep(_RATE_LIMIT_WAIT_SECONDS)
+    return True
+
+
 def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int = 3) -> dict:
+    call_context = _CALL_CONTEXT.get() or {}
+    request_timeout = call_context.get("request_timeout_seconds")
+    if isinstance(request_timeout, (int, float)) and request_timeout > 0:
+        timeout = min(timeout, request_timeout)
+    transport_attempts = call_context.get("transport_attempts")
+    if isinstance(transport_attempts, int) and transport_attempts > 0:
+        attempts = min(attempts, transport_attempts)
     data = json.dumps(body).encode("utf-8")
     last = None
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, max(attempts, 2) + 1):
+        if attempt > attempts and not isinstance(last, _RetryableRateLimit):
+            break
+        _pace(url)
         req = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json", **headers})
         try:
@@ -104,6 +186,9 @@ def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int 
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:400]
             last = LLMError(f"HTTP {e.code}: {detail}")
+            if _wait_out_rate_limit(url, e.code, attempt, attempts):
+                last = _RetryableRateLimit(str(last))
+                continue
             if e.code in (429, 500, 502, 503, 529) and attempt < attempts:   # rate limit / overloaded
                 wait = 15 * attempt if e.code == 429 else 3 * attempt
                 _log(f"HTTP {e.code} ({'rate limit' if e.code == 429 else 'server busy'}), retry {attempt}/{attempts - 1} in {wait}s")
@@ -116,6 +201,58 @@ def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int 
                 _log(f"no reply within {timeout}s ({e.__class__.__name__}), retry {attempt}/{attempts - 1}")
                 time.sleep(2)
     raise last or LLMError("request failed")
+
+
+def _open_stream(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int = 3):
+    call_context = _CALL_CONTEXT.get() or {}
+    request_timeout = call_context.get("request_timeout_seconds")
+    if isinstance(request_timeout, (int, float)) and request_timeout > 0:
+        timeout = min(timeout, request_timeout)
+    transport_attempts = call_context.get("transport_attempts")
+    if isinstance(transport_attempts, int) and transport_attempts > 0:
+        attempts = min(attempts, transport_attempts)
+    data = json.dumps(body).encode("utf-8")
+    last = None
+    for attempt in range(1, max(attempts, 2) + 1):
+        if attempt > attempts and not isinstance(last, _RetryableRateLimit):
+            break
+        _pace(url)
+        req = urllib.request.Request(
+            url,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json", **headers},
+        )
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+            last = LLMError(f"HTTP {exc.code}: {detail}")
+            if _wait_out_rate_limit(url, exc.code, attempt, attempts):
+                last = _RetryableRateLimit(str(last))
+                continue
+            if exc.code in (429, 500, 502, 503, 529) and attempt < attempts:
+                wait = 15 * attempt if exc.code == 429 else 3 * attempt
+                _log(f"HTTP {exc.code} while streaming, retry {attempt}/{attempts - 1} in {wait}s")
+                time.sleep(wait)
+                continue
+            raise last
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last = LLMError(f"network error or timeout after {timeout}s: {exc}")
+            if attempt < attempts:
+                _log(f"stream interrupted ({exc.__class__.__name__}), retry {attempt}/{attempts - 1}")
+                time.sleep(2)
+    raise last or LLMError("stream request failed")
+
+
+def _sse_json_events(response):
+    for raw_line in response:
+        line = raw_line.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data and data != "[DONE]":
+            yield json.loads(data)
 
 
 def _get(url: str, headers: Optional[dict] = None, timeout: int = 30) -> dict:
@@ -137,6 +274,7 @@ class LLMResponse:
     text: str
     input_tokens: int = 0
     output_tokens: int = 0
+    finish_reason: Optional[str] = None
 
 
 class LLMClient:
@@ -149,6 +287,16 @@ class LLMClient:
     def complete(self, system: str, user: str) -> LLMResponse:  # pragma: no cover - interface
         raise NotImplementedError
 
+    def complete_streaming(
+        self,
+        system: str,
+        user: str,
+        on_text: Callable[[str], None],
+    ) -> LLMResponse:
+        response = self.complete(system, user)
+        on_text(response.text if isinstance(response, LLMResponse) else response)
+        return response if isinstance(response, LLMResponse) else LLMResponse(text=response)
+
 
 class GeminiClient(LLMClient):
     provider = "gemini"
@@ -159,7 +307,11 @@ class GeminiClient(LLMClient):
         self.key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if not self.key:
             raise LLMError("GEMINI_API_KEY is not set")
-        self.model = model or os.environ.get("GEMINI_MODEL") or self._pick_model()
+        self.model = (
+            model
+            or os.environ.get("GEMINI_MODEL")
+            or "gemini-flash-lite-latest"
+        )
 
     def _pick_model(self) -> str:
         """Choose a fast, current text model from the account's model list.
@@ -237,7 +389,11 @@ class GeminiClient(LLMClient):
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"temperature": self.temperature, "responseMimeType": "application/json"},
+            "generationConfig": {
+                "temperature": self.temperature,
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 2048,
+            },
         }
         tc = None if getattr(self, "_no_thinking_cfg", False) else self._thinking_config()
         if tc:
@@ -298,9 +454,82 @@ class GeminiClient(LLMClient):
                 cum_tokens,
             )
 
-            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
+            return LLMResponse(
+                text=text,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                finish_reason=r["candidates"][0].get("finishReason"),
+            )
         except (KeyError, IndexError):
             raise LLMError(f"unexpected Gemini response: {json.dumps(r)[:300]}")
+
+    def complete_streaming(self, system, user, on_text):
+        global _GEMINI_CALL_COUNT, _GEMINI_TOTAL_INPUT_TOKENS, _GEMINI_TOTAL_OUTPUT_TOKENS
+        with _TELEMETRY_LOCK:
+            _GEMINI_CALL_COUNT += 1
+            call_no = _GEMINI_CALL_COUNT
+        ctx = _CALL_CONTEXT.get() or {}
+        logger.info(
+            "[GEMINI STREAM START #%d] Model=%s Scenario=%s Round=%s Agent=%s Attempt=%s",
+            call_no,
+            self.model,
+            ctx.get("scenario", ""),
+            ctx.get("round", ""),
+            ctx.get("agent", ""),
+            ctx.get("attempt", ""),
+        )
+        started = time.perf_counter()
+        body = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+            "generationConfig": {
+                "temperature": self.temperature,
+                "responseMimeType": "application/json",
+                "maxOutputTokens": 2048,
+            },
+        }
+        thinking_config = None if getattr(self, "_no_thinking_cfg", False) else self._thinking_config()
+        if thinking_config:
+            body["generationConfig"]["thinkingConfig"] = thinking_config
+        url = f"{self.BASE}/models/{self.model}:streamGenerateContent?alt=sse"
+        text_parts = []
+        usage = {}
+        finish_reason = None
+        try:
+            with _open_stream(url, body, {"x-goog-api-key": self.key}) as response:
+                for chunk in _sse_json_events(response):
+                    candidate = chunk.get("candidates", [{}])[0]
+                    finish_reason = candidate.get("finishReason", finish_reason)
+                    for part in candidate.get("content", {}).get("parts", []):
+                        text = part.get("text", "")
+                        if text and not part.get("thought"):
+                            text_parts.append(text)
+                            on_text(text)
+                    usage = chunk.get("usageMetadata", usage)
+        except LLMError as exc:
+            if thinking_config and "HTTP 400" in str(exc):
+                self._no_thinking_cfg = True
+                body["generationConfig"].pop("thinkingConfig", None)
+                return self.complete_streaming(system, user, on_text)
+            raise
+
+        if not text_parts:
+            raise LLMError("Gemini streaming response contained no generated text")
+        input_tokens = int(usage.get("promptTokenCount", 0) or 0)
+        output_tokens = int(usage.get("candidatesTokenCount", 0) or 0)
+        with _TELEMETRY_LOCK:
+            _GEMINI_TOTAL_INPUT_TOKENS += input_tokens
+            _GEMINI_TOTAL_OUTPUT_TOKENS += output_tokens
+        logger.info(
+            "[GEMINI STREAM END #%d] Elapsed=%.2fs Tokens=in:%d,out:%d",
+            call_no,
+            time.perf_counter() - started,
+            input_tokens,
+            output_tokens,
+        )
+        return LLMResponse(
+            "".join(text_parts), input_tokens, output_tokens, finish_reason
+        )
 
 
 class ClaudeClient(LLMClient):
@@ -314,7 +543,7 @@ class ClaudeClient(LLMClient):
 
     def complete(self, system, user):
         r = _post("https://api.anthropic.com/v1/messages",
-                  {"model": self.model, "max_tokens": 700, "temperature": self.temperature, "system": system,
+                  {"model": self.model, "max_tokens": 2048, "temperature": self.temperature, "system": system,
                    "messages": [{"role": "user", "content": user}]},
                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
         try:
@@ -325,9 +554,49 @@ class ClaudeClient(LLMClient):
             input_tokens = usage.get("input_tokens", 0)
             output_tokens = usage.get("output_tokens", 0)
 
-            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
+            return LLMResponse(
+                text=text,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                finish_reason=r.get("stop_reason"),
+            )
         except (KeyError, TypeError):
             raise LLMError(f"unexpected Claude response: {json.dumps(r)[:300]}")
+
+    def complete_streaming(self, system, user, on_text):
+        body = {
+            "model": self.model,
+            "max_tokens": 2048,
+            "temperature": self.temperature,
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "stream": True,
+        }
+        text_parts = []
+        input_tokens = output_tokens = 0
+        finish_reason = None
+        with _open_stream(
+            "https://api.anthropic.com/v1/messages",
+            body,
+            {"x-api-key": self.key, "anthropic-version": "2023-06-01"},
+        ) as response:
+            for event in _sse_json_events(response):
+                event_type = event.get("type")
+                if event_type == "message_start":
+                    input_tokens = int(event.get("message", {}).get("usage", {}).get("input_tokens", 0) or 0)
+                elif event_type == "content_block_delta":
+                    text = event.get("delta", {}).get("text", "")
+                    if text:
+                        text_parts.append(text)
+                        on_text(text)
+                elif event_type == "message_delta":
+                    output_tokens = int(event.get("usage", {}).get("output_tokens", 0) or 0)
+                    finish_reason = event.get("delta", {}).get("stop_reason")
+        if not text_parts:
+            raise LLMError("Claude streaming response contained no generated text")
+        return LLMResponse(
+            "".join(text_parts), input_tokens, output_tokens, finish_reason
+        )
 
 
 class OpenAIClient(LLMClient):
@@ -341,20 +610,62 @@ class OpenAIClient(LLMClient):
 
     def complete(self, system, user):
         r = _post("https://api.openai.com/v1/chat/completions",
-                  {"model": self.model, "temperature": self.temperature, "response_format": {"type": "json_object"},
+                  {"model": self.model, "temperature": self.temperature,
+                   "max_completion_tokens": 2048, "response_format": {"type": "json_object"},
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {"Authorization": f"Bearer {self.key}"})
         try:
-            text = r["choices"][0]["message"]["content"]
+            choice = r["choices"][0]
+            text = choice["message"]["content"]
 
             # Extract token usage from OpenAI response
             usage = r.get("usage", {})
             input_tokens = usage.get("prompt_tokens", 0)
             output_tokens = usage.get("completion_tokens", 0)
 
-            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
+            return LLMResponse(
+                text=text,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                finish_reason=choice.get("finish_reason"),
+            )
         except (KeyError, IndexError):
             raise LLMError(f"unexpected OpenAI response: {json.dumps(r)[:300]}")
+
+    def complete_streaming(self, system, user, on_text):
+        body = {
+            "model": self.model,
+            "temperature": self.temperature,
+            "max_completion_tokens": 2048,
+            "response_format": {"type": "json_object"},
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }
+        text_parts = []
+        usage = {}
+        finish_reason = None
+        with _open_stream(
+            "https://api.openai.com/v1/chat/completions",
+            body,
+            {"Authorization": f"Bearer {self.key}"},
+        ) as response:
+            for event in _sse_json_events(response):
+                usage = event.get("usage", usage) or usage
+                for choice in event.get("choices", []):
+                    finish_reason = choice.get("finish_reason", finish_reason)
+                    text = choice.get("delta", {}).get("content", "")
+                    if text:
+                        text_parts.append(text)
+                        on_text(text)
+        if not text_parts:
+            raise LLMError("OpenAI streaming response contained no generated text")
+        return LLMResponse(
+            "".join(text_parts),
+            int(usage.get("prompt_tokens", 0) or 0),
+            int(usage.get("completion_tokens", 0) or 0),
+            finish_reason,
+        )
 
 
 class OllamaClient(LLMClient):
@@ -366,7 +677,8 @@ class OllamaClient(LLMClient):
 
     def complete(self, system, user):
         r = _post(f"{self.host}/api/chat",
-                  {"model": self.model, "stream": False, "format": "json", "options": {"temperature": self.temperature},
+                  {"model": self.model, "stream": False, "format": "json",
+                   "options": {"temperature": self.temperature, "num_predict": 2048},
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {}, timeout=180, attempts=2)
         try:
@@ -377,9 +689,48 @@ class OllamaClient(LLMClient):
             input_tokens = r.get("prompt_eval_count", 0)
             output_tokens = r.get("eval_count", 0)
 
-            return LLMResponse(text=text, input_tokens=input_tokens, output_tokens=output_tokens)
+            return LLMResponse(
+                text=text,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                finish_reason=r.get("done_reason"),
+            )
         except KeyError:
             raise LLMError(f"unexpected Ollama response: {json.dumps(r)[:300]}")
+
+    def complete_streaming(self, system, user, on_text):
+        text_parts = []
+        input_tokens = output_tokens = 0
+        finish_reason = None
+        with _open_stream(
+            f"{self.host}/api/chat",
+            {
+                "model": self.model,
+                "stream": True,
+                "format": "json",
+                "options": {"temperature": self.temperature, "num_predict": 2048},
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            },
+            {},
+            timeout=180,
+            attempts=2,
+        ) as response:
+            for raw_line in response:
+                if not raw_line.strip():
+                    continue
+                chunk = json.loads(raw_line.decode("utf-8"))
+                text = chunk.get("message", {}).get("content", "")
+                if text:
+                    text_parts.append(text)
+                    on_text(text)
+                input_tokens = int(chunk.get("prompt_eval_count", input_tokens) or 0)
+                output_tokens = int(chunk.get("eval_count", output_tokens) or 0)
+                finish_reason = chunk.get("done_reason", finish_reason)
+        if not text_parts:
+            raise LLMError("Ollama streaming response contained no generated text")
+        return LLMResponse(
+            "".join(text_parts), input_tokens, output_tokens, finish_reason
+        )
 
 
 class ScriptedClient(LLMClient):

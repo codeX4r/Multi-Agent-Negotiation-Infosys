@@ -1,7 +1,7 @@
 "use client";
 import { AnalyticsSummaryCard } from "./AnalyticsSummaryCard";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Play, MessageSquare } from "lucide-react";
+import { ArrowLeft, Play } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { useConfigStore } from "@/stores/config-store";
@@ -9,11 +9,13 @@ import { useUIStore } from "@/stores/ui-store";
 import { SCENARIOS } from "@/engine/scenarios";
 import { KIND_FORMATTERS, type PersonalityType } from "@/engine/types";
 import { buildBackendScenarioConfig } from "@/lib/backendAdapter";
+import { formatOutcomeReason, getOutcomeTitle } from "@/lib/backendResultPresentation";
 import {
-  runBackendNegotiation,
+  runBackendNegotiationStream,
   toBackendPersonality,
   type BackendNegotiationRequest,
   type BackendNegotiationResult,
+  type BackendTranscriptEntry,
   type BackendTerms,
 } from "./backend-simulation-api";
 import { saveNegotiationSession } from "@/features/sessions/session-api";
@@ -120,6 +122,8 @@ export function BackendSimulationScreen() {
   const draft = useConfigStore((state) => state.draft);
   const setScreen = useUIStore((state) => state.setScreen);
   const [result, setResult] = useState<BackendNegotiationResult | null>(null);
+  const [streamedTranscript, setStreamedTranscript] = useState<BackendTranscriptEntry[]>([]);
+  const [thinkingSpeaker, setThinkingSpeaker] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
   const [attempt, setAttempt] = useState(0);
@@ -131,9 +135,27 @@ export function BackendSimulationScreen() {
       setBusy(true);
       setError(null);
       setResult(null);
+      setStreamedTranscript([]);
+      setThinkingSpeaker(null);
       try {
         const request = buildRequest(draft);
-        const response = await runBackendNegotiation(request, controller.signal);
+        const response = await runBackendNegotiationStream(
+          request,
+          (entry) => {
+            if (!controller.signal.aborted) {
+              setStreamedTranscript((entries) => [...entries, entry]);
+              if (entry.kind === "turn_assignment" && entry.assigned_party_id) {
+                const assigned = request.config?.parties.find(
+                  (party) => party.id === entry.assigned_party_id,
+                );
+                setThinkingSpeaker(assigned?.role ?? entry.assigned_party_id);
+              } else if (entry.speaker_id && entry.speaker_id !== "orchestrator") {
+                setThinkingSpeaker(null);
+              }
+            }
+          },
+          controller.signal,
+        );
         if (!controller.signal.aborted) {
           setResult(response);
 
@@ -193,11 +215,17 @@ export function BackendSimulationScreen() {
     ? SCENARIO_DESCRIPTIONS[draft.scenarioId] ?? "Negotiate the terms of the selected scenario."
     : "Negotiate the terms of the selected scenario.";
   const participantIds = new Set((result?.parties ?? []).map((party) => party.id));
-  const publicTranscript = result?.transcript.filter((entry) =>
-    entry.speaker_id
-      ? participantIds.has(entry.speaker_id)
-      : result.parties?.some((party) => party.role === entry.speaker) ?? false,
-  ) ?? [];
+  const transcript = result?.transcript ?? streamedTranscript;
+  const publicTranscript = transcript.filter((entry) =>
+    (entry.speaker_id === "orchestrator" && Boolean(entry.kind) && entry.kind !== "turn_assignment") ||
+    (entry.speaker_id
+      ? !participantIds.size || participantIds.has(entry.speaker_id)
+      : result?.parties?.some((party) => party.role === entry.speaker) ?? true),
+  );
+  const transcriptScenario = result?.scenario ??
+    (draft.scenarioId === "vendor" || draft.scenarioId === "job" || draft.scenarioId === "budget"
+      ? draft.scenarioId
+      : "vendor");
 
   return (
     <section className="screen active">
@@ -206,7 +234,13 @@ export function BackendSimulationScreen() {
 
       {busy && (
         <Card>
-          <p role="status">Running negotiation on the backend…</p>
+          <p role="status">
+            {thinkingSpeaker
+              ? `Thinking: ${thinkingSpeaker}`
+              : streamedTranscript.length
+                ? "Preparing the next turn…"
+                : "Starting negotiation…"}
+          </p>
         </Card>
       )}
 
@@ -222,8 +256,8 @@ export function BackendSimulationScreen() {
           <div className="grid g3 backend-summary-grid">
             <Card className="backend-summary-card">
               <span className="pill info">OUTCOME</span>
-              <h3>{result.outcome === "deal" ? "Deal reached" : result.outcome === "breakdown" ? "Negotiation ended" : "Deadlock"}</h3>
-              <p className="mini">{result.outcome_reason}</p>
+              <h3>{getOutcomeTitle(result.outcome)}</h3>
+              <p className="mini">{formatOutcomeReason(result.outcome, result.outcome_reason)}</p>
             </Card>
             <Card className="backend-summary-card">
               <span className="pill info">ROUNDS</span>
@@ -259,6 +293,43 @@ export function BackendSimulationScreen() {
             )}
           </div>
 
+          {result.analytics?.deadlock && (
+            <Card className="backend-satisfaction-card" aria-label="Deadlock and mediation status">
+              <div className="metricline">
+                <h3>Deadlock and mediation</h3>
+                <span className={`pill ${result.analytics.deadlock.detected ? "warn" : "info"}`}>
+                  {result.analytics.deadlock.detected ? "DEADLOCK DETECTED" : "NO DEADLOCK"}
+                </span>
+              </div>
+              <div className="backend-satisfaction-list">
+                <div className="metricline">
+                  <span>Stalled rounds at end</span>
+                  <strong>{result.analytics.deadlock.stalled_rounds}</strong>
+                </div>
+                <div className="metricline">
+                  <span>Peak stalled rounds / trigger</span>
+                  <strong>
+                    {result.analytics.deadlock.stalled_rounds_peak} / {result.analytics.deadlock.threshold}
+                  </strong>
+                </div>
+                <div className="metricline">
+                  <span>Final deadlock risk</span>
+                  <strong>{Math.round(result.analytics.deadlock.final_risk * 100)}%</strong>
+                </div>
+                {result.analytics.deadlock.interventions.map((intervention, index) => (
+                  <div className="metricline" key={`${intervention.round}-${index}`}>
+                    <span>
+                      Round {intervention.round} · {intervention.stalled_rounds} stalled
+                    </span>
+                    <strong>
+                      {intervention.action === "mediate" ? "Mediator intervened" : "Breakdown after deadlock"}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
           <Card className="backend-satisfaction-card">
             <h3>Party satisfaction</h3>
             {result.parties && (
@@ -278,29 +349,57 @@ export function BackendSimulationScreen() {
           </Card>
           <AnalyticsSummaryCard analytics={result.analytics} />
 
-          <Card className="backend-run">
-            <h3>Negotiation transcript</h3>
-            <div className="backend-transcript">
-              {publicTranscript.map((entry, index) => (
-                <article
-                  className={`backend-turn ${index === 0 || entry.speaker === publicTranscript[0]?.speaker ? "opener" : "responder"}`}
-                  key={`${entry.round}-${index}`}
-                >
-                  <div className="metricline">
-                    <strong>{entry.speaker}</strong>
-                    <span>Round {entry.round} · {entry.decision} · utility {entry.utility.toFixed(2)}</span>
-                  </div>
-                  <p>{entry.message}</p>
-                  {entry.offer && (
-                    <p className="mini">
-                      Offer: {formatTerms(result.scenario, entry.offer).map(([label, value]) => `${label}: ${value}`).join(" · ")}
-                    </p>
-                  )}
-                </article>
-              ))}
-            </div>
-          </Card>
         </>
+      )}
+
+      {publicTranscript.length > 0 && (
+        <Card className="backend-run">
+          <h3>Negotiation transcript</h3>
+          <div className="backend-transcript" aria-live="polite">
+            {publicTranscript.map((entry, index) => (
+              entry.kind === "round" ? (
+                <div className="backend-round-separator" key={`${entry.round}-${index}`}>
+                  Round {Math.max(1, entry.round)} / {entry.max_rounds ?? result?.rounds ?? draft.rounds}
+                </div>
+              ) : (
+              <article
+                className={`backend-turn ${entry.speaker_id === "orchestrator" ? "orchestrator-event" : index === 0 || entry.speaker === publicTranscript[0]?.speaker ? "opener" : "responder"}`}
+                key={`${entry.round}-${index}`}
+              >
+                <div className="metricline">
+                  <strong>{entry.speaker_id === "orchestrator" ? "Orchestrator" : entry.speaker}</strong>
+                  <span>Round {Math.max(1, entry.round)} · {entry.decision}{entry.speaker_id === "orchestrator" ? "" : ` · utility ${entry.utility.toFixed(2)}`}</span>
+                </div>
+                {entry.kind && entry.kind !== "system" && (
+                  <span className={`pill ${entry.kind === "deadlock" ? "warn" : "info"}`}>
+                    {entry.kind === "deadlock"
+                      ? "DEADLOCK DETECTED"
+                      : entry.kind === "mediator_analysis"
+                        ? "MEDIATOR ANALYSIS"
+                        : entry.kind === "mediator_recommendation"
+                          ? "MEDIATOR RECOMMENDATION"
+                          : "MEDIATOR EVENT"}
+                  </span>
+                )}
+                <p>{entry.message}</p>
+                {entry.offer && (
+                  <p className="mini">
+                    Offer: {formatTerms(transcriptScenario, entry.offer).map(([label, value]) => `${label}: ${value}`).join(" · ")}
+                  </p>
+                )}
+                {entry.reasoning && <p className="mini">{entry.reasoning}</p>}
+                {entry.deadlock_status && (
+                  <p className="mini">
+                    Deadlock monitor: {entry.deadlock_status.stalled_rounds} stalled round(s) /{" "}
+                    {entry.deadlock_status.threshold} threshold ·{" "}
+                    {Math.round(entry.deadlock_status.risk * 100)}% risk
+                  </p>
+                )}
+              </article>
+              )
+            ))}
+          </div>
+        </Card>
       )}
 
       <div className="actions">

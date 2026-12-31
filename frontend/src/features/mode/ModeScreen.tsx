@@ -1,6 +1,6 @@
 'use client';
 
-import { Bot, Users, ArrowLeft, ArrowRight } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Brain, ChartNoAxesCombined, MessageCircle, Play, SlidersHorizontal, MessagesSquare, AudioLines } from 'lucide-react';
 import { useUIStore } from '@/stores/ui-store';
 import { useConfigStore } from '@/stores/config-store';
 import { Button } from '@/components/ui/Button';
@@ -32,30 +32,43 @@ export function ModeScreen() {
 
       <div className="grid g2">
         <Card
-          className="modecard selectable"
+          variant="mode"
+          selectable
+          aria-pressed={draft.mode === 'simulation'}
           selected={draft.mode === 'simulation'}
           onClick={() => handlePickMode('simulation')}
         >
-          <h3>Simulation, Watch</h3>
+          <span className="mode-art" aria-hidden="true">
+            <span className="mode-face vendor">🤔</span>
+            <span className="mode-face finance">🙂</span>
+            <Play size={24} fill="currentColor" />
+          </span>
+          <h2>Simulation <span>Watch</span></h2>
           <p>AI agents negotiate with each other while you observe.</p>
           <ul>
-            <li>Play / pause / step / speed controls</li>
-            <li>Mind Reveal: peek at each agent's private thoughts</li>
-            <li>Great for studying concession patterns</li>
+            <li><Play aria-hidden="true" />Play / pause / step / speed controls</li>
+            <li><Brain aria-hidden="true" />Mind Reveal: peek at each agent's private thoughts</li>
+            <li><ChartNoAxesCombined aria-hidden="true" />Great for studying concession patterns</li>
           </ul>
         </Card>
 
         <Card
-          className="modecard selectable"
+          variant="mode"
+          selectable
+          aria-pressed={draft.mode === 'practice'}
           selected={draft.mode === 'practice'}
           onClick={() => handlePickMode('practice')}
         >
-          <h3>Practice, You play</h3>
+          <span className="mode-art" aria-hidden="true">
+            <span className="mode-face buyer">😊</span>
+            <MessageCircle size={24} fill="currentColor" />
+          </span>
+          <h2>Practice <span>You play</span></h2>
           <p>Take one seat and negotiate against AI agents in real time.</p>
           <ul>
-            <li>Type freely, tone is analysed live</li>
-            <li>Structured offer builder, concede helper, walk-away</li>
-            <li>Inner Voice coach fades with your skill level</li>
+            <li><MessagesSquare aria-hidden="true" />Type freely, tone is analysed live</li>
+            <li><SlidersHorizontal aria-hidden="true" />Structured offer builder, concede helper, walk-away</li>
+            <li><AudioLines aria-hidden="true" />Inner Voice coach fades with your skill level</li>
           </ul>
         </Card>
       </div>

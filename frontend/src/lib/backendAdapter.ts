@@ -5,8 +5,12 @@ import type {
   SimulationState,
   TranscriptEntry,
 } from '@/engine/types';
+import { CLIMATES } from '@/engine/types';
 import type { BackendAnalytics } from '@/features/arena/backend-simulation-api';
-import { formatTurnReason } from '@/lib/backendResultPresentation';
+import { apiEventStream } from '@/lib/api-client';
+import {
+  normalizeFinalOutcomeReason,
+} from '@/lib/backendResultPresentation';
 
 export type BackendDecision = 'open' | 'counter' | 'accept' | 'reject' | 'message' | 'walk';
 export type BackendOutcome = 'deal' | 'breakdown' | 'deadlock';
@@ -106,8 +110,8 @@ export class BackendApiError extends Error {
 }
 
 export class BackendUnavailableError extends Error {
-  constructor() {
-    super('FastAPI could not be reached.');
+  constructor(message = 'FastAPI could not be reached.') {
+    super(message);
     this.name = 'BackendUnavailableError';
   }
 }
@@ -127,15 +131,24 @@ export interface BackendTerms {
   timeline?: number;
 }
 
-interface BackendTranscriptEntry {
+export interface BackendTranscriptEntry {
   round: number;
   speaker: string;
   speaker_id?: string;
+  assigned_party_id?: string;
+  max_rounds?: number;
   decision: BackendDecision;
+  kind?: TranscriptEntry['kind'] | null;
+  offer_version?: number;
+  accepted_parties?: string[];
+  climate_pressure?: number;
+  event?: TranscriptEntry['event'];
+  deadlock_status?: { stalled_rounds: number; risk: number; threshold: number } | null;
   utility: number;
   message: string;
   offer: BackendTerms | null;
   reasoning: string;
+  generation_source?: 'llm' | 'fallback' | null;
 }
 
 interface BackendRunResponse {
@@ -168,6 +181,9 @@ export interface BackendScenarioConfig {
     target: Record<string, number>;
     walk_away: Record<string, number>;
     weights: Record<string, number>;
+    goal: string;
+    constraints: string[];
+    batna_text: string;
   }>;
   issues: Array<{ id: string; min: number; max: number; step: number; derived?: boolean; unit?: string }>;
   opener_id: string;
@@ -178,6 +194,12 @@ export interface BackendScenarioConfig {
   climate?: 'stable' | 'volatile' | 'crisis';
   event_frequency?: number;
   orchestrator_autonomy?: number;
+  environment_events?: Array<{
+    id: string;
+    title: string;
+    text: string;
+    fx?: Record<string, unknown>;
+  }>;
 }
 
 export interface BackendStepRequest {
@@ -192,6 +214,8 @@ export interface BackendStepRequest {
     decision: BackendDecision;
     message: string;
     offer: BackendTerms | null;
+    human?: boolean;
+    kind?: string;
   }>;
   acting_party_id: string;
 }
@@ -211,6 +235,91 @@ export interface BackendStepResponse {
     output_tokens?: number;
     total_tokens?: number;
   } | null;
+}
+
+export interface BackendTurnText {
+  round: number;
+  speaker: string;
+  speaker_id: string;
+  delta: string;
+  reset: boolean;
+  emitted_at_ms: number;
+}
+
+export interface BackendRoundMetrics {
+  round: number;
+  stalled_rounds: number;
+  risk: number;
+  threshold: number;
+  meaningful_progress: boolean;
+  detected: boolean;
+  status: string;
+  climate_pressure: number;
+  emitted_at_ms: number;
+}
+
+export interface BackendMessageIntentRequest {
+  scenario: BackendScenario;
+  message: string;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: BackendStepRequest['transcript_so_far'];
+}
+
+export interface BackendMessageIntentResponse {
+  intent: 'negotiation_related' | 'off_topic';
+  method: 'rule' | 'llm';
+}
+
+export interface BackendMediationRequest {
+  scenario: BackendScenario;
+  config: BackendScenarioConfig;
+  current_round: number;
+  table: BackendTerms | null;
+  transcript_so_far: Array<{
+    round: number;
+    speaker: string;
+    speaker_id: string;
+    decision: BackendDecision;
+    message: string;
+    offer: BackendTerms | null;
+    human?: boolean;
+    kind?: string;
+  }>;
+}
+
+export interface BackendMediationResponse {
+  analysis: string;
+  reasoning: string;
+  terms: BackendTerms;
+  token_usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  } | null;
+}
+
+export interface BackendDeadlockCheckRequest {
+  scenario: BackendScenario;
+  config: BackendScenarioConfig;
+  current_round: number;
+  table: BackendTerms | null;
+  table_by: string | null;
+  previous_table: BackendTerms | null;
+  stalled_rounds: number;
+  last_progress_score: number | null;
+  accepts: string[];
+  last_accepts: string[];
+  repeated_offer: boolean;
+}
+
+export interface BackendDeadlockCheckResponse {
+  stalled_rounds: number;
+  risk: number;
+  progress_score: number | null;
+  meaningful_progress: boolean;
+  detected: boolean;
+  threshold: number;
 }
 
 export type BackendVendorConfig = BackendScenarioConfig;
@@ -286,6 +395,9 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
       target,
       walk_away: walkAway,
       weights,
+      goal: agent.goal,
+      constraints: [...agent.constraints],
+      batna_text: agent.batnaText,
     };
   });
   const openerId = engineConfig.scenarioDef.opener;
@@ -293,24 +405,26 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
   if (!openerId || !opener) {
     throw new Error('The configured scenario opener must have a seat at the table.');
   }
-  const openingIssueValues = engineConfig.openingOffer ?? opener.target;
-  if (
+  const openingIssueValues = engineConfig.openingOffer;
+  if (openingIssueValues && (
     Object.keys(openingIssueValues).length !== issues.length ||
     issues.some((issue) => !(issue.id in openingIssueValues))
-  ) {
+  )) {
     throw new Error('The opening offer must define every scenario issue exactly once.');
   }
-  for (const issue of engineConfig.scenarioDef.issues) {
-    const value = openingIssueValues[issue.id];
-    if (!isFiniteNumber(value) || value < issue.min || value > issue.max) {
-      throw new Error(`The opening offer has an invalid ${issue.label} value.`);
-    }
-    const stepCount = (value - issue.min) / issue.step;
-    if (Math.abs(stepCount - Math.round(stepCount)) > 1e-8) {
-      throw new Error(`The opening offer ${issue.label} value must align with its step.`);
+  if (openingIssueValues) {
+    for (const issue of engineConfig.scenarioDef.issues) {
+      const value = openingIssueValues[issue.id];
+      if (!isFiniteNumber(value) || value < issue.min || value > issue.max) {
+        throw new Error(`The opening offer has an invalid ${issue.label} value.`);
+      }
+      const stepCount = (value - issue.min) / issue.step;
+      if (Math.abs(stepCount - Math.round(stepCount)) > 1e-8) {
+        throw new Error(`The opening offer ${issue.label} value must align with its step.`);
+      }
     }
   }
-  if (engineConfig.scenarioDef.constraint?.type === 'sum') {
+  if (openingIssueValues && engineConfig.scenarioDef.constraint?.type === 'sum') {
     const { total, derived, of } = engineConfig.scenarioDef.constraint;
     const constrainedTotal = openingIssueValues[derived] +
       of.reduce((sum, id) => sum + openingIssueValues[id], 0);
@@ -318,19 +432,31 @@ export function buildBackendScenarioConfig(engineConfig: EngineConfig): BackendS
       throw new Error('The Budget opening offer must equal the shared total.');
     }
   }
-  const openingOffer = toBackendIssueValues(openingIssueValues, engineConfig.scenario as BackendScenario);
+  const openingOffer = openingIssueValues
+    ? toBackendIssueValues(openingIssueValues, engineConfig.scenario as BackendScenario)
+    : undefined;
+  const practiceEvents = engineConfig.mode === 'practice' &&
+    engineConfig.orchestrator.roles.includes('injector')
+    ? engineConfig.scenarioDef.events.map((event) => ({
+      id: event.id,
+      title: event.title,
+      text: event.text,
+      fx: event.fx as Record<string, unknown>,
+    }))
+    : undefined;
 
   return {
     currency: engineConfig.scenarioDef.currency ?? 'INR',
     parties,
     issues,
     opener_id: openerId,
-    opening_offer: openingOffer,
+    ...(openingOffer ? { opening_offer: openingOffer } : {}),
     rounds_limit: engineConfig.rounds,
     deadlock_after_stalled_rounds: engineConfig.deadlockN,
     climate: engineConfig.climate,
     event_frequency: engineConfig.eventFreq,
     orchestrator_autonomy: engineConfig.orchestrator.autonomy,
+    ...(practiceEvents ? { environment_events: practiceEvents } : {}),
     ...(engineConfig.scenarioDef.constraint
       ? { constraint: engineConfig.scenarioDef.constraint }
       : {}),
@@ -368,11 +494,17 @@ export function getProgressiveStateFromTranscript(
       x: latestOffer.x,
       round: latestOffer.round,
       turn: latestOffer.turn,
+      offerVersion: latestOffer.offerVersion,
     }
     : null;
   const acceptedAfterOffer = new Set(
-    transcript.slice(latestOfferIndex + 1)
-      .filter((entry) => entry.decision === 'accept')
+    transcript
+      .filter((entry, index) =>
+        entry.decision === 'accept' &&
+        (latestOffer?.offerVersion === undefined
+          ? index > latestOfferIndex
+          : entry.offerVersion === latestOffer.offerVersion),
+      )
       .map((entry) => entry.by),
   );
   const accepts = table
@@ -382,7 +514,13 @@ export function getProgressiveStateFromTranscript(
       .map((participant) => participant.id)
     : [];
   const offers = transcript.flatMap((entry) => entry.x
-    ? [{ by: entry.by, x: entry.x, round: entry.round, turn: entry.turn }]
+    ? [{
+      by: entry.by,
+      x: entry.x,
+      round: entry.round,
+      turn: entry.turn,
+      offerVersion: entry.offerVersion,
+    }]
     : []);
   const lastEntry = transcript.at(-1);
 
@@ -395,11 +533,11 @@ export function getProgressiveStateFromTranscript(
 }
 
 // API URL configuration - supports NEXT_PUBLIC_API_URL or NEXT_PUBLIC_API_BASE_URL
-// Defaults to localhost:8000 for development, should be set in production
+// Defaults to the IPv4 loopback address used by the local Uvicorn server.
 const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ??
   process.env.NEXT_PUBLIC_API_BASE_URL ??
-  'http://localhost:8000'
+  'http://127.0.0.1:8000'
 ).replace(/\/api\/v1\/?$/, '').replace(/\/+$/, '');
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -448,6 +586,51 @@ function isBackendTerms(value: unknown, scenario: BackendScenario): value is Bac
     (value.payment_days === undefined || isNonNegativeInteger(value.payment_days));
 }
 
+function isBackendTranscriptEntry(
+  value: unknown,
+  scenario: BackendScenario,
+): value is BackendTranscriptEntry {
+  return isRecord(value) &&
+    isNonNegativeInteger(value.round) &&
+    typeof value.speaker === 'string' &&
+    (value.speaker_id === undefined || typeof value.speaker_id === 'string') &&
+    (value.assigned_party_id === undefined || typeof value.assigned_party_id === 'string') &&
+    (value.max_rounds === undefined ||
+      (isNonNegativeInteger(value.max_rounds) && value.max_rounds >= 1)) &&
+    (value.kind === undefined ||
+      value.kind === null ||
+      ['system', 'turn_assignment', 'round', 'deadlock', 'breakdown', 'deal', 'event', 'mediator_analysis', 'mediator_recommendation']
+        .includes(String(value.kind))) &&
+    (value.offer_version === undefined || isNonNegativeInteger(value.offer_version)) &&
+    (value.accepted_parties === undefined ||
+      (Array.isArray(value.accepted_parties) &&
+        value.accepted_parties.every((partyId) => typeof partyId === 'string'))) &&
+    (value.climate_pressure === undefined ||
+      (isFiniteNumber(value.climate_pressure) &&
+        value.climate_pressure >= 0 &&
+        value.climate_pressure <= 1)) &&
+    (value.event === undefined || isRecord(value.event)) &&
+    (value.deadlock_status === undefined ||
+      value.deadlock_status === null ||
+      (isRecord(value.deadlock_status) &&
+        isNonNegativeInteger(value.deadlock_status.stalled_rounds) &&
+        isFiniteNumber(value.deadlock_status.risk) &&
+        value.deadlock_status.risk >= 0 &&
+        value.deadlock_status.risk <= 1 &&
+        isNonNegativeInteger(value.deadlock_status.threshold) &&
+        value.deadlock_status.threshold >= 1)) &&
+    value.speaker.trim().length > 0 &&
+    isBackendDecision(value.decision) &&
+    (value.generation_source === undefined ||
+      value.generation_source === null ||
+      value.generation_source === 'llm' ||
+      value.generation_source === 'fallback') &&
+    isFiniteNumber(value.utility) &&
+    typeof value.message === 'string' &&
+    typeof value.reasoning === 'string' &&
+    (value.offer === null || isBackendTerms(value.offer, scenario));
+}
+
 function isBackendResponse(
   value: unknown,
   expectedScenario: BackendScenario,
@@ -474,16 +657,7 @@ function isBackendResponse(
     (value.final_terms === null || isBackendTerms(value.final_terms, expectedScenario)) &&
     Array.isArray(value.transcript) &&
     value.transcript.every((entry) =>
-      isRecord(entry) &&
-      isNonNegativeInteger(entry.round) &&
-      typeof entry.speaker === 'string' &&
-      (entry.speaker_id === undefined || typeof entry.speaker_id === 'string') &&
-      entry.speaker.trim().length > 0 &&
-      isBackendDecision(entry.decision) &&
-      isFiniteNumber(entry.utility) &&
-      typeof entry.message === 'string' &&
-      typeof entry.reasoning === 'string' &&
-      (entry.offer === null || isBackendTerms(entry.offer, expectedScenario)),
+      isBackendTranscriptEntry(entry, expectedScenario),
     ) &&
     // Token usage fields are optional but must be non-negative integers if present
     (value.total_input_tokens === undefined || isNonNegativeInteger(value.total_input_tokens)) &&
@@ -657,6 +831,180 @@ export async function runBackendNegotiationStep(
   return payload;
 }
 
+export async function classifyBackendMessageIntent(
+  request: BackendMessageIntentRequest,
+  signal?: AbortSignal,
+): Promise<BackendMessageIntentResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/message-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI message classification failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    (payload.intent !== 'negotiation_related' && payload.intent !== 'off_topic') ||
+    (payload.method !== 'rule' && payload.method !== 'llm')
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the message-intent response contract.',
+    });
+  }
+  return payload as unknown as BackendMessageIntentResponse;
+}
+
+export async function runBackendMediation(
+  request: BackendMediationRequest,
+  signal?: AbortSignal,
+): Promise<BackendMediationResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/mediate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new BackendUnavailableError(
+      `FastAPI mediation endpoint ${API_URL}/api/v1/negotiate/mediate could not be reached (${detail}). Check that the backend is running and reachable.`,
+    );
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI mediation request failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    typeof payload.analysis !== 'string' ||
+    !payload.analysis.trim() ||
+    typeof payload.reasoning !== 'string' ||
+    !payload.reasoning.trim() ||
+    !isBackendTerms(payload.terms, request.scenario) ||
+    (payload.token_usage !== undefined && payload.token_usage !== null &&
+      !isRecord(payload.token_usage))
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the mediation response contract.',
+    });
+  }
+  return payload as unknown as BackendMediationResponse;
+}
+
+export async function checkBackendDeadlock(
+  request: BackendDeadlockCheckRequest,
+  signal?: AbortSignal,
+): Promise<BackendDeadlockCheckResponse> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_URL}/api/v1/negotiate/deadlock-check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+      signal,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new BackendUnavailableError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new BackendApiError(response.status, {
+      error: 'parse_error',
+      message: 'FastAPI returned a response that was not valid JSON.',
+    });
+  }
+
+  if (!response.ok) {
+    const errorResponse = isRecord(payload) && 'error' in payload
+      ? payload as unknown as BackendErrorResponse
+      : {
+        error: 'http_error',
+        message: isRecord(payload) && typeof payload.detail === 'string'
+          ? payload.detail
+          : `FastAPI deadlock check failed (${response.status}).`,
+      };
+    throw new BackendApiError(response.status, errorResponse);
+  }
+
+  if (
+    !isRecord(payload) ||
+    !isNonNegativeInteger(payload.stalled_rounds) ||
+    !isFiniteNumber(payload.risk) ||
+    payload.risk < 0 ||
+    payload.risk > 1 ||
+    (payload.progress_score !== null && !isFiniteNumber(payload.progress_score)) ||
+    typeof payload.meaningful_progress !== 'boolean' ||
+    typeof payload.detected !== 'boolean' ||
+    !isNonNegativeInteger(payload.threshold) ||
+    payload.threshold < 1
+  ) {
+    throw new BackendApiError(response.status, {
+      error: 'invalid_response',
+      message: 'FastAPI returned data that does not match the deadlock-check response contract.',
+    });
+  }
+  return payload as unknown as BackendDeadlockCheckResponse;
+}
+
 async function postBackendNegotiation(
   request: {
     scenario: BackendScenario;
@@ -740,6 +1088,9 @@ export function runBackendScenarioNegotiation(
   scenario: BackendScenario,
   config: BackendScenarioConfig,
   signal?: AbortSignal,
+  onTranscriptEntry?: (entry: BackendTranscriptEntry, emittedAtMs?: number) => void,
+  onTurnText?: (update: BackendTurnText) => void,
+  onRoundMetrics?: (update: BackendRoundMetrics) => void,
 ): Promise<BackendRunResponse> {
   const openerIndex = config.parties.findIndex((party) => party.id === config.opener_id);
   const opener = config.parties[openerIndex];
@@ -747,13 +1098,124 @@ export function runBackendScenarioNegotiation(
   if (!opener || !responder || openerIndex < 0 || config.parties.length < 2) {
     throw new Error('The backend setup needs a configured opener and a responding party.');
   }
-  return postBackendNegotiation({
+  const request = {
     scenario,
     opener_personality: opener.personality,
     responder_personality: responder.personality,
     max_rounds: config.rounds_limit,
     config,
-  }, signal);
+  };
+
+  return (async () => {
+    let result: BackendRunResponse | null = null;
+    try {
+      for await (const { event, data } of apiEventStream(
+        '/api/v1/negotiate/run/stream',
+        request,
+        signal,
+      )) {
+        if (event === 'transcript') {
+          const envelope = isRecord(data) && isRecord(data.entry) ? data : null;
+          const entryData = envelope ? envelope.entry : data;
+          if (!isBackendTranscriptEntry(entryData, scenario)) {
+            throw new BackendApiError(502, {
+              error: 'invalid_response',
+              message: 'FastAPI sent a transcript event that does not match the response contract.',
+            });
+          }
+          onTranscriptEntry?.(
+            entryData,
+            envelope && isFiniteNumber(envelope.emitted_at_ms)
+              ? envelope.emitted_at_ms
+              : undefined,
+          );
+        } else if (event === 'turn_text') {
+          if (
+            !isRecord(data) ||
+            !isNonNegativeInteger(data.round) ||
+            typeof data.speaker !== 'string' ||
+            typeof data.speaker_id !== 'string' ||
+            typeof data.delta !== 'string' ||
+            typeof data.reset !== 'boolean' ||
+            !isFiniteNumber(data.emitted_at_ms)
+          ) {
+            throw new BackendApiError(502, {
+              error: 'invalid_response',
+              message: 'FastAPI sent a malformed streamed participant response.',
+            });
+          }
+          onTurnText?.({
+            round: data.round,
+            speaker: data.speaker,
+            speaker_id: data.speaker_id,
+            delta: data.delta,
+            reset: data.reset,
+            emitted_at_ms: data.emitted_at_ms,
+          });
+        } else if (event === 'round_metrics') {
+          if (
+            !isRecord(data) ||
+            !isNonNegativeInteger(data.round) ||
+            !isNonNegativeInteger(data.stalled_rounds) ||
+            !isFiniteNumber(data.risk) ||
+            data.risk < 0 ||
+            data.risk > 1 ||
+            !isNonNegativeInteger(data.threshold) ||
+            typeof data.meaningful_progress !== 'boolean' ||
+            typeof data.detected !== 'boolean' ||
+            typeof data.status !== 'string' ||
+            !isFiniteNumber(data.climate_pressure) ||
+            data.climate_pressure < 0 ||
+            data.climate_pressure > 1 ||
+            !isFiniteNumber(data.emitted_at_ms)
+          ) {
+            throw new BackendApiError(502, {
+              error: 'invalid_response',
+              message: 'FastAPI sent malformed round metrics.',
+            });
+          }
+          onRoundMetrics?.({
+            round: data.round,
+            stalled_rounds: data.stalled_rounds,
+            risk: data.risk,
+            threshold: data.threshold,
+            meaningful_progress: data.meaningful_progress,
+            detected: data.detected,
+            status: data.status,
+            climate_pressure: data.climate_pressure,
+            emitted_at_ms: data.emitted_at_ms,
+          });
+        } else if (event === 'result') {
+          if (!isBackendResponse(data, scenario)) {
+            throw new BackendApiError(502, {
+              error: 'invalid_response',
+              message: `FastAPI returned data that does not match the ${scenario} response contract.`,
+            });
+          }
+          result = data;
+        } else if (event === 'error') {
+          const detail = isRecord(data) && typeof data.detail === 'string'
+            ? data.detail
+            : 'FastAPI negotiation failed.';
+          throw new BackendApiError(502, {
+            error: 'simulation_error',
+            message: detail,
+          });
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof TypeError) throw new BackendUnavailableError();
+      throw error;
+    }
+    if (!result) {
+      throw new BackendApiError(502, {
+        error: 'invalid_response',
+        message: 'FastAPI ended the negotiation stream without a final result.',
+      });
+    }
+    return result;
+  })();
 }
 
 function normalizeRole(value: string): string {
@@ -790,34 +1252,78 @@ function findSpeakerAgent(
     : undefined;
 }
 
+export function adaptBackendTranscriptEntry(
+  entry: BackendTranscriptEntry,
+  index: number,
+  scenario: BackendScenario,
+  participants: Agent[],
+): TranscriptEntry | null {
+  if (entry.speaker_id === 'orchestrator' && !entry.kind) return null;
+
+  let agent = entry.speaker_id
+    ? participants.find((participant) => participant.id === entry.speaker_id)
+    : undefined;
+  agent ??= findSpeakerAgent(entry.speaker, participants);
+
+  const terms = entry.offer ? toEngineIssueValues(entry.offer, scenario) : null;
+  const isOrchestrator = entry.speaker_id === 'orchestrator';
+  return {
+    turn: index + 1,
+    round: Math.max(1, entry.round),
+    by: isOrchestrator ? 'orchestrator' : agent?.id ?? entry.speaker_id ?? 'orchestrator',
+    name: isOrchestrator ? 'Moderator' : agent?.name ?? entry.speaker,
+    kind: entry.kind ?? (
+      entry.decision === 'accept'
+        ? 'accept'
+        : entry.decision === 'reject'
+          ? 'breakdown'
+          : 'offer'
+    ),
+    decision: entry.decision,
+    text: entry.message,
+    x: terms ?? undefined,
+    rationale: entry.reasoning,
+    ...(entry.generation_source ? {
+      generationSource: entry.generation_source,
+    } : {}),
+    uSelf: entry.utility,
+    ...(entry.offer_version !== undefined ? { offerVersion: entry.offer_version } : {}),
+    ...(entry.accepted_parties ? { acceptedParties: entry.accepted_parties } : {}),
+    ...(entry.assigned_party_id ? { assignedPartyId: entry.assigned_party_id } : {}),
+    ...(entry.max_rounds !== undefined ? { maxRounds: entry.max_rounds } : {}),
+    ...(entry.climate_pressure !== undefined ? { climatePressure: entry.climate_pressure } : {}),
+    ...(entry.event ? { event: entry.event } : {}),
+    ...(entry.deadlock_status ? {
+      deadlockStatus: {
+        stalledRounds: entry.deadlock_status.stalled_rounds,
+        risk: entry.deadlock_status.risk,
+        threshold: entry.deadlock_status.threshold,
+        meaningfulProgress: entry.deadlock_status.stalled_rounds === 0,
+        detected: entry.kind === 'deadlock' ||
+          entry.deadlock_status.stalled_rounds >= entry.deadlock_status.threshold,
+        status: entry.kind === 'mediator_analysis' ||
+          entry.kind === 'mediator_recommendation'
+          ? 'mediating'
+          : entry.kind === 'deadlock'
+            ? 'deadlock'
+            : entry.deadlock_status.stalled_rounds > 0
+              ? 'stalled'
+              : entry.deadlock_status.risk >= 0.5
+                ? 'monitoring'
+                : 'progressing',
+      },
+    } : {}),
+  };
+}
+
 export function adaptBackendResult(
   result: BackendRunResponse,
   baseState: SimulationState,
   participants: Agent[],
 ): BackendArenaUpdate {
-  const transcript = result.transcript.map((entry, index): TranscriptEntry => {
-    let agent = entry.speaker_id
-      ? participants.find((participant) => participant.id === entry.speaker_id)
-      : undefined;
-    agent ??= findSpeakerAgent(entry.speaker, participants);
-
-    const terms = entry.offer ? toEngineIssueValues(entry.offer, result.scenario) : null;
-    return {
-      turn: index + 1,
-      round: entry.round,
-      by: agent?.id ?? entry.speaker_id ?? 'orchestrator',
-      name: agent?.name ?? entry.speaker,
-      kind: entry.decision === 'accept'
-        ? 'accept'
-        : entry.decision === 'reject'
-          ? 'breakdown'
-          : 'offer',
-      decision: entry.decision,
-      text: entry.message,
-      x: terms ?? undefined,
-      rationale: formatTurnReason(entry.decision, entry.reasoning),
-      uSelf: entry.utility,
-    };
+  const transcript = result.transcript.flatMap((entry, index): TranscriptEntry[] => {
+    const adapted = adaptBackendTranscriptEntry(entry, index, result.scenario, participants);
+    return adapted ? [adapted] : [];
   });
 
   const offers: Offer[] = transcript.flatMap((entry) =>
@@ -840,19 +1346,38 @@ export function adaptBackendResult(
       x: finalTerms,
       round: result.rounds,
       turn: transcript.length,
+      offerVersion: lastOffer?.offerVersion,
     }
     : lastOffer;
 
-  const latestDecisionByParty = new Map<string, TranscriptEntry>();
-  for (const entry of transcript) latestDecisionByParty.set(entry.by, entry);
+  const latestOfferTurn = lastOffer?.turn ?? transcript.length;
   const accepts = tableOffer
     ? participants
-      .filter((participant) =>
-        participant.id !== tableOffer.by &&
-        latestDecisionByParty.get(participant.id)?.decision === 'accept',
-      )
+      .filter((participant) => participant.id !== tableOffer.by)
+      .filter((participant) => transcript.some((entry) =>
+        entry.by === participant.id &&
+        entry.decision === 'accept' &&
+        (tableOffer.offerVersion === undefined
+          ? entry.turn > latestOfferTurn
+          : entry.offerVersion === tableOffer.offerVersion),
+      ))
       .map((participant) => participant.id)
     : [];
+  const finalPressure = [...transcript]
+    .reverse()
+    .find((entry) => entry.climatePressure !== undefined)?.climatePressure
+    ?? baseState.pressure;
+  const deadlock = result.analytics?.deadlock;
+  const finalIntervention = deadlock?.interventions.at(-1);
+  const finalDeadlockStatus = result.outcome === 'deal'
+    ? 'progressing'
+    : finalIntervention?.action === 'mediate'
+      ? 'mediating'
+      : deadlock?.interventions.length
+        ? 'deadlock'
+        : (deadlock?.stalled_rounds ?? 0) > 0
+          ? 'stalled'
+          : 'progressing';
   const computeUtilitySnapshot = (termsMap: Record<string, number>): Record<string, number> => {
     const scores: Record<string, number> = {};
     for (const participant of participants) {
@@ -909,19 +1434,35 @@ export function adaptBackendResult(
     ...baseState,
     agents: participants,
     order: participants.map((_, index) => index),
-    round: result.rounds,
+    round: Math.max(1, result.rounds),
+    pressure: finalPressure,
+    pressureBump: finalPressure - CLIMATES[baseState.climate].pressure,
     turnCount: transcript.length,
     offers,
     table: tableOffer,
     accepts,
     transcript,
     uHist,
+    deadlock: {
+      ...baseState.deadlock,
+      stalled: result.analytics?.deadlock?.stalled_rounds ?? baseState.deadlock.stalled,
+      risk: result.analytics?.deadlock?.final_risk ?? baseState.deadlock.risk,
+      status: finalDeadlockStatus,
+      riskHist: result.analytics?.deadlock?.risk_history ?? baseState.deadlock.riskHist,
+      detections: result.analytics?.deadlock?.interventions.map((intervention) => ({
+        round: intervention.round,
+        stalledRounds: intervention.stalled_rounds,
+        threshold: result.analytics?.deadlock?.threshold ?? 3,
+        risk: intervention.risk ?? result.analytics?.deadlock?.final_risk ?? 0,
+        resolution: intervention.action === 'mediate' ? 'mediated' : 'breakdown',
+      })) ?? baseState.deadlock.detections,
+    },
     status: result.outcome === 'deal' ? 'deal' : 'breakdown',
     roundStarted: false,
     waitingHuman: false,
     blocked: false,
-    endReason: result.outcome_reason,
-    backendOutcome: result.outcome,
+    endReason: normalizeFinalOutcomeReason(result.outcome, result.outcome_reason),
+    backendOutcome: result.outcome === 'deal' ? 'deal' : 'breakdown',
   };
 
   return {

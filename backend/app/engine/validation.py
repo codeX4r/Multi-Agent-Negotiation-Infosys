@@ -10,6 +10,7 @@ from typing import Any, Optional, List
 from math import isclose
 
 from app.engine.evaluation import first_issue_beyond_batna
+from app.engine.constraint_validation import stated_constraint_errors
 from app.models import AgentProfile, Terms, NegotiationIssue, SumConstraint, NegotiationContext
 from app.schemas.llm_negotiation import LLMAgentDecision
 
@@ -51,6 +52,9 @@ def validate_terms(
     for issue in issues:
         field = ISSUE_TO_FIELD[issue.id]
         value = getattr(terms, field)
+        if value is None:
+            errors.append(f"{issue.id} value is required")
+            continue
 
         if value < issue.min or value > issue.max:
             errors.append(
@@ -70,9 +74,13 @@ def validate_terms(
         derived_field = ISSUE_TO_FIELD[constraint.derived]
         of_fields = [ISSUE_TO_FIELD[oid] for oid in constraint.of]
 
-        derived_value = getattr(terms, derived_field)
-        of_values = sum(getattr(terms, f) for f in of_fields)
-        total = derived_value + of_values
+        constraint_values = [
+            getattr(terms, field)
+            for field in [derived_field, *of_fields]
+        ]
+        if any(value is None for value in constraint_values):
+            return errors
+        total = sum(constraint_values)
 
         if not isclose(total, constraint.total, abs_tol=1e-8):
             errors.append(
@@ -180,14 +188,30 @@ def validate_decision(
     issues: List[NegotiationIssue],
     constraint: Optional[SumConstraint],
     agent: Optional[AgentProfile] = None,
+    allow_configured_opening: bool = False,
 ) -> ValidationResult:
-    """Validate an LLM agent decision against business rules and optional agent BATNA."""
+    """Validate an LLM decision against business rules, party constraints, and BATNA."""
     errors = []
 
     # Validate proposed terms if present
     if decision.proposed_terms is not None:
         errors.extend(validate_terms(decision.proposed_terms, issues, constraint))
-        if agent is not None and decision.action in ("open", "counter"):
+        configured_opening = (
+            allow_configured_opening
+            and decision.action == "open"
+            and context.current_offer is None
+        )
+        if agent is not None and not configured_opening:
+            for issue in issues:
+                errors.extend(
+                    stated_constraint_errors(
+                        agent.constraints,
+                        agent.role,
+                        issue.id,
+                        getattr(decision.proposed_terms, ISSUE_TO_FIELD[issue.id]),
+                    )
+                )
+        if agent is not None and decision.action in ("open", "counter") and not configured_opening:
             beyond_idx = first_issue_beyond_batna(agent, decision.proposed_terms, issues)
             if beyond_idx is not None:
                 bad_issue = issues[beyond_idx]
@@ -226,6 +250,15 @@ def validate_decision(
                         f"Cannot accept offer: {bad_issue.id} ({getattr(current, field)}) "
                         f"crosses walk-away limit ({getattr(agent.batna, field)})"
                     )
+                for issue in issues:
+                    errors.extend(
+                        stated_constraint_errors(
+                            agent.constraints,
+                            agent.role,
+                            issue.id,
+                            getattr(current, ISSUE_TO_FIELD[issue.id]),
+                        )
+                    )
 
     elif decision.action == "reject":
         if decision.proposed_terms is not None:
@@ -244,6 +277,9 @@ def validate_decision(
             errors.append("open action must include proposed_terms")
         if context.current_offer is not None:
             errors.append("open action only valid when no current offer exists")
+
+    if context.current_offer is None and decision.action != "open":
+        errors.append("the opening turn must use the open action")
 
     return ValidationResult(is_valid=len(errors) == 0, errors=errors)
 

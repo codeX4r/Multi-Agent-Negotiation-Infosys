@@ -1,7 +1,6 @@
-import { apiRequest } from "@/lib/api-client";
+import { apiEventStream, apiRequest } from "@/lib/api-client";
 import type { BackendScenarioConfig } from "@/lib/backendAdapter";
 import type { PersonalityType } from "@/engine/types";
-import { mapUIScenarioToBackend } from "@/lib/backendAdapter";
 
 export type BackendScenario = "vendor" | "job" | "budget";
 export type BackendPersonality = "aggressive" | "collaborative" | "risk_averse";
@@ -38,6 +37,10 @@ export interface BackendTranscriptEntry<Terms = BackendTerms> {
   speaker: string;
   speaker_id?: string;
   decision: string;
+  kind?: 'system' | 'turn_assignment' | 'round' | 'deadlock' | 'breakdown' | 'deal' | 'event' | 'mediator_analysis' | 'mediator_recommendation';
+  assigned_party_id?: string;
+  max_rounds?: number;
+  deadlock_status?: { stalled_rounds: number; risk: number; threshold: number };
   utility: number;
   message: string;
   offer: Terms | null;
@@ -70,6 +73,20 @@ export interface ParetoReport {
 export interface BackendAnalytics {
   zopa: ZopaReport;
   pareto: ParetoReport | null;
+  deadlock?: {
+    detected: boolean;
+    threshold: number;
+    stalled_rounds: number;
+    stalled_rounds_peak: number;
+    final_risk: number;
+    risk_history: number[];
+    interventions: Array<{
+      round: number;
+      action: 'mediate' | 'declare_breakdown' | 'declare_deadlock';
+      stalled_rounds: number;
+      risk?: number;
+    }>;
+  };
 }
 
 export interface TokenUsage {
@@ -187,6 +204,20 @@ function isBackendNegotiationResult(
   );
 }
 
+function isTranscriptEntry(
+  value: unknown,
+  scenario: BackendScenario,
+): value is BackendTranscriptEntry {
+  return isRecord(value) &&
+    typeof value.round === "number" &&
+    typeof value.speaker === "string" &&
+    (value.speaker_id === undefined || typeof value.speaker_id === "string") &&
+    typeof value.decision === "string" &&
+    typeof value.utility === "number" &&
+    typeof value.message === "string" &&
+    (value.offer === null || hasBackendTerms(value.offer, scenario));
+}
+
 function mapPartyName(name: string): string {
   const normalized = name.trim().toLowerCase();
   if (normalized === "supplier" || normalized === "vendor") return "Vendor";
@@ -247,4 +278,57 @@ export function runBackendNegotiation(
         return normalizeBackendResult(result);
     }
   });
+}
+
+export async function runBackendNegotiationStream(
+  request: BackendNegotiationRequest,
+  onTranscriptEntry: (entry: BackendTranscriptEntry) => void,
+  signal?: AbortSignal,
+): Promise<BackendNegotiationResult> {
+  let result: BackendNegotiationResult | null = null;
+
+  for await (const { event, data } of apiEventStream(
+    "/api/v1/negotiate/run/stream",
+    request,
+    signal,
+  )) {
+    if (event === "transcript") {
+      const payload = data;
+      if (!isTranscriptEntry(payload, request.scenario)) {
+        throw new Error("The backend sent an invalid transcript event.");
+      }
+      onTranscriptEntry(payload);
+      continue;
+    }
+    if (event === "error") {
+      const payload = data;
+      const detail = isRecord(payload) && typeof payload.detail === "string"
+        ? payload.detail
+        : "The backend simulation failed.";
+      throw new Error(detail);
+    }
+    if (event === "result") {
+      const payload = data;
+      if (!isBackendNegotiationResult(payload, request.scenario)) {
+        throw new Error(
+          `FastAPI returned an outdated or invalid ${request.scenario} response. Stop and restart the backend so it loads the latest code, then click “Run again.”`,
+        );
+      }
+      switch (payload.scenario) {
+        case "vendor":
+          result = normalizeBackendResult(payload);
+          break;
+        case "job":
+          result = normalizeBackendResult(payload);
+          break;
+        case "budget":
+          result = normalizeBackendResult(payload);
+          break;
+      }
+    }
+  }
+  if (!result) {
+    throw new Error("The backend simulation stream ended without a final result.");
+  }
+  return result;
 }

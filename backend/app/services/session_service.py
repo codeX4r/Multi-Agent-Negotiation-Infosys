@@ -65,6 +65,23 @@ async def list_sessions(
     return sessions
 
 
+async def list_session_summaries(db: AsyncIOMotorDatabase, skip: int, limit: int) -> list[dict]:
+    pipeline = [
+        {"$sort": {"created_at": -1, "_id": -1}},
+        {"$skip": skip},
+        {"$limit": limit},
+        {"$project": {
+            "_id": 0, "id": {"$toString": "$_id"}, "created_at": 1, "scenario": 1,
+            "rounds": 1, "outcome": {"$cond": [{"$eq": ["$outcome", "deadlock"]}, "breakdown", "$outcome"]},
+            "message_count": {"$size": {"$filter": {
+                "input": {"$ifNull": ["$transcript", []]}, "as": "entry",
+                "cond": {"$not": [{"$in": [{"$ifNull": ["$$entry.kind", ""]}, ["system", "turn_assignment"]]}]},
+            }}},
+        }},
+    ]
+    return await db.negotiation_sessions.aggregate(pipeline).to_list(length=limit)
+
+
 async def get_session_stats(db: AsyncIOMotorDatabase) -> dict[str, Any]:
     """Get aggregated statistics about negotiation sessions."""
     pipeline = [
