@@ -14,11 +14,13 @@ import {
 interface VoiceListenButtonProps {
   text: string;
   speakerId?: string;
+  rate?: number;
+  onSpeakerChange: (audio: HTMLAudioElement | null) => void;
 }
 
 let stopActivePlayback: (() => void) | null = null;
 
-export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
+export function VoiceListenButton({ text, speakerId, rate = 1, onSpeakerChange }: VoiceListenButtonProps) {
   const [enabled, setEnabled] = useState(false);
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
   const [errorMsg, setErrorMsg] = useState('');
@@ -33,6 +35,9 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
       const audio = audioRef.current;
       audioRef.current = null;
       audio.onplaying = null;
+      audio.onwaiting = null;
+      audio.onpause = null;
+      onSpeakerChange(null);
       audio.onended = null;
       audio.onerror = null;
       audio.pause();
@@ -46,7 +51,7 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
     if (mountedRef.current) {
       setState('idle');
     }
-  }, []);
+  }, [onSpeakerChange]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -104,11 +109,17 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
     const audio = new Audio();
     audio.preload = 'auto';
     audio.src = targetUrl;
+    audio.preservesPitch = rate === 1;
+    audio.defaultPlaybackRate = audio.playbackRate = rate;
     audioRef.current = audio;
 
     audio.onplaying = () => {
       if (!mountedRef.current || reqIdRef.current !== myReqId) return;
+      onSpeakerChange(audio);
       setState('playing');
+    };
+    audio.onwaiting = audio.onpause = () => {
+      if (audioRef.current === audio) onSpeakerChange(null);
     };
 
     audio.onended = () => {
@@ -135,7 +146,7 @@ export function VoiceListenButton({ text, speakerId }: VoiceListenButtonProps) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not start playback.');
       setState('error');
     }
-  }, [state, text, speakerId, cleanup]);
+  }, [state, text, speakerId, rate, cleanup, onSpeakerChange]);
 
   if (!enabled || !text.trim()) return null;
 

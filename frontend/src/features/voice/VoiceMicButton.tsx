@@ -11,6 +11,7 @@ interface VoiceMicButtonProps {
   onTranscriptChange?: (text: string) => void;
   onTranscript?: (text: string) => void;
   onFinish?: () => void;
+  onSpeakingChange: (speaking: boolean) => void;
   onError: (message: string) => void;
 }
 
@@ -42,6 +43,7 @@ export function VoiceMicButton({
   onTranscriptChange,
   onTranscript,
   onFinish,
+  onSpeakingChange,
   onError,
 }: VoiceMicButtonProps) {
   const [enabled, setEnabled] = useState(false);
@@ -77,6 +79,7 @@ export function VoiceMicButton({
 
   const stopAudioCapture = useCallback(() => {
     if (processorRef.current) {
+      onSpeakingChange(false);
       processorRef.current.onaudioprocess = null;
       try {
         processorRef.current.disconnect();
@@ -109,7 +112,7 @@ export function VoiceMicButton({
       void audioCtxRef.current.close().catch(() => undefined);
       audioCtxRef.current = null;
     }
-  }, []);
+  }, [onSpeakingChange]);
 
   const clearFinishTimer = useCallback(() => {
     if (finishTimerRef.current !== null) {
@@ -244,11 +247,22 @@ export function VoiceMicButton({
       processorRef.current = processor;
       gainRef.current = muteGain;
 
+      let speaking = false;
+      let lastSound = -Infinity;
       processor.onaudioprocess = (event) => {
         if (ws.readyState !== WebSocket.OPEN || sessionIdRef.current !== mySessionId) return;
         const channelData = event.inputBuffer.getChannelData(0);
         if (channelData.length === 0) return;
         ws.send(floatTo16BitPCM(channelData));
+        // Hold through short pauses between words without re-rendering for every buffer.
+        let energy = 0;
+        for (let i = 0; i < channelData.length; i += 8) energy += channelData[i] ** 2;
+        if (energy * 8 / channelData.length > 0.012 ** 2) lastSound = audioCtx.currentTime;
+        const active = audioCtx.currentTime - lastSound < 0.35;
+        if (active !== speaking) {
+          speaking = active;
+          onSpeakingChange(active);
+        }
       };
 
       ws.onopen = () => {
@@ -312,7 +326,7 @@ export function VoiceMicButton({
       }
       finalizeSession(false);
     }
-  }, [state, currentText, scenarioId, stopAudioCapture, clearFinishTimer, emitDraft, finalizeSession]);
+  }, [state, currentText, scenarioId, stopAudioCapture, clearFinishTimer, emitDraft, finalizeSession, onSpeakingChange]);
 
   if (!enabled) return null;
 

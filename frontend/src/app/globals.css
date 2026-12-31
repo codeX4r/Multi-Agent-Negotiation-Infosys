@@ -1940,6 +1940,9 @@
   }
 
   .composer {
+    container: composer / inline-size;
+    max-height: 65dvh;
+    overflow-y: auto;
     padding: 12px 14px;
     border-top: 1px solid var(--color-line);
   }
@@ -1950,26 +1953,45 @@
     align-items: center;
   }
 
-  .composer input.msg {
+  .composer .message-input {
     flex: 1;
     min-width: 0;
-    background: #0a1a21;
-    border: 1px solid var(--color-line);
+    background: var(--color-bg);
+    border: 1px solid var(--color-control);
     border-radius: 11px;
     padding: 12px;
     color: var(--color-text);
     outline: none;
   }
 
-  .composer input.msg:focus {
-    border-color: var(--color-blue);
+  .composer .message-input:focus {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent);
   }
+
+  .composer .message-input::placeholder { color: var(--color-muted); opacity: 1; }
+  .composer .mini, .composer .toneprev, .offer-heading span, .offer-warning {
+    font-size: .8125rem;
+    line-height: 1.45;
+    color: var(--color-muted);
+  }
+  #offer-state-note { margin-bottom: 10px; }
+  .composer-actions, .offer-buttons, .offer-heading, .offer-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .composer-actions { margin-top: 10px; }
+  .composer-actions [data-action=accept] { border-color: var(--color-green); color: var(--color-green); }
+  .composer-actions #turnhint { margin-left: auto; }
+  .composer .line .btn { min-height: 44px; }
 
   .toneprev {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-width: 150px;
+    min-width: 0;
   }
 
   .toneprev .meter {
@@ -1998,31 +2020,67 @@
 
   .offerform {
     display: grid;
-    gap: 10px;
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-    padding: 12px;
-    border: 1px dashed #597883;
+    gap: 12px 20px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), 1fr));
+    padding: 14px;
+    border: 1px solid var(--color-line);
     border-radius: 12px;
     margin-bottom: 10px;
-    background: #0b1d24;
+    background: color-mix(in srgb, var(--color-panel) 92%, var(--color-accent));
     animation: screenIn 300ms var(--ease-out);
   }
+
+  .offer-heading, .offer-footer { grid-column: 1 / -1; }
+  .offer-heading { gap: 2px 12px; color: var(--color-text); font-size: .9375rem; }
+  .offer-footer { border-top: 1px solid var(--color-line); padding-top: 10px; gap: 12px; }
+  .offer-score { flex: 1 1 180px; }
+  .offer-score .bar { margin-top: 6px; }
+  .offer-score .offer-warning { color: var(--color-red); }
+  .offer-buttons { margin-left: auto; }
+  .offerform .of { min-width: 0; font-variant-numeric: tabular-nums; }
+  .offerform .of input[type=range] {
+    display: block;
+    width: 100%;
+    height: 28px;
+    margin: 0;
+    accent-color: var(--color-accent);
+    cursor: pointer;
+  }
+  .offerform .of input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
   .offerform .of label {
     display: flex;
     justify-content: space-between;
-    font-size: 11px;
-    color: var(--color-muted);
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: .875rem;
+    color: var(--color-text);
     font-weight: 700;
   }
 
   .offerform .of label b {
-    color: var(--color-text);
+    color: var(--color-accent);
   }
 
   .offerform .of .u {
-    font-size: 10px;
+    font-size: .775rem;
     color: var(--color-muted);
+  }
+
+  @container composer (max-width: 620px) {
+    .composer .line { flex-wrap: wrap; }
+    .composer .line .message-input { flex-basis: 100%; }
+    .composer .line .toneprev { flex: 1; }
+    .composer-actions #turnhint { order: 1; width: 100%; }
+    .composer-actions .danger { margin-left: auto; }
+    .offerform { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; padding: 10px; }
+    .offerform .of input[type=range] { height: 34px; }
+  }
+
+  @container composer (max-width: 380px) {
+    .offer-buttons { width: 100%; }
+    .offer-buttons .primary { flex: 1; }
+    .composer-actions .btn { flex: 1 1 40%; }
   }
 
   .simctl {
@@ -2838,7 +2896,7 @@
   }
 
   .inp, .field input:not([type=range]):not([type=checkbox]),
-  .field select, .field textarea, .composer input.msg {
+  .field select, .field textarea, .composer .message-input {
     color: var(--color-text);
     background: #0a1a21;
     border-color: var(--color-control);
@@ -3046,7 +3104,7 @@
     .actions .btn { justify-content: center; }
     .tabs { overflow-x: auto; }
     .tabs button { flex-shrink: 0; }
-    .field input, .field select, .field textarea, .composer input.msg { font-size: 16px; }
+    .field input, .field select, .field textarea, .composer .message-input { font-size: 16px; }
     .mode-art { margin-bottom: 12px; }
     .modecard ul { margin-top: 14px; padding-top: 14px; gap: 8px; }
   }

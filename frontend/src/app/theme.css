@@ -180,7 +180,7 @@ html[data-theme="light"] {
   .tgl input:checked + .tr { background: var(--color-accent); }
   .tgl .tr::after, .tgl input:checked + .tr::after { background: white; }
   .inp, .field input:not([type=range]):not([type=checkbox]), .field select,
-  .field textarea, .composer input.msg { background: white; color: var(--color-text); }
+  .field textarea, .composer .message-input { background: white; color: var(--color-text); }
   .note { background: #fcf3de; color: #6a460d; border-color: #b78329; }
   .note.info { background: #e4f0f3; color: #254e5a; border-color: var(--color-accent); }
   .modal, .drawer { border-color: var(--color-line); }

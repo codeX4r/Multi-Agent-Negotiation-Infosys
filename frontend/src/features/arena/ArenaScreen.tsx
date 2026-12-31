@@ -5,6 +5,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { VoiceMicButton } from '@/features/voice/VoiceMicButton';
 import { VoiceListenButton } from '@/features/voice/VoiceListenButton';
 import './arena.css';
+import { NegotiatorPortrait, portraitForSeat } from './NegotiatorPortrait';
+import { expressionFor, speechRate, trackStatements, type Statement } from './statementEmotion';
 import { Scale } from 'lucide-react';
 import { m, useReducedMotion } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
@@ -25,11 +27,11 @@ import {
   getSatisfactionTitle,
 } from '@/lib/backendResultPresentation';
 import {
-  PERSONALITIES, CLIMATES, AUTONOMY, BACKDROPS,
-  getEmotionFace, getEmotionLabel,
+  CLIMATES, AUTONOMY, BACKDROPS,
+  getEmotionLabel,
 } from '@/engine/types';
 import { toneModel } from '@/engine';
-import type { Agent, TranscriptEntry, Offer, SimulationState, Scenario } from '@/engine/types';
+import type { Agent, Offer, SimulationState, Scenario } from '@/engine/types';
 
 /* ─────────────────────────── helpers ─────────────────────────── */
 
@@ -65,8 +67,10 @@ function changeOfferValue(
 /* ─────────────────────────── sub-components ─────────────────────────── */
 
 function OfferForm({
-  values, onChange, onClose, onSend, scenario, human,
+  values, onChange, onClose, onSend, scenario, human, sendRef, myTurn,
 }: {
+  sendRef: React.Ref<HTMLButtonElement>;
+  myTurn: boolean;
   values: Record<string, number>;
   onChange: (v: Record<string, number>) => void;
   onClose: () => void;
@@ -93,8 +97,9 @@ function OfferForm({
 
   return (
     <div className="offerform">
-      <div className="mini" role="note">
-        Structured offer: sending these values updates the offer on the table.
+      <div className="offer-heading" role="note">
+        <strong>Structured offer</strong>
+        <span>Sending replaces the current terms and includes your message.</span>
       </div>
       {scenario?.issues.map((is: any) =>
         is.derived ? (
@@ -106,10 +111,12 @@ function OfferForm({
           </div>
         ) : (
           <div key={is.id} className="of">
-            <label>
+            <label htmlFor={`offer-${is.id}`}>
               {is.label} <b>{fmtVal(is, values[is.id])}</b>
             </label>
             <input
+              id={`offer-${is.id}`}
+              aria-describedby={`offer-help-${is.id}`}
               type="range"
               min={is.min}
               max={is.max}
@@ -119,26 +126,33 @@ function OfferForm({
                 changeOfferValue(scenario, values, is.id, Number(e.target.value)),
               )}
             />
-            <div className="u">
+            <div className="u" id={`offer-help-${is.id}`}>
               {human.prefs[is.id] && (human.w[is.id] || 0) > 0.001
-                ? `your best: ${fmtVal(is, human.prefs[is.id].ideal)}, weight ${Math.round(human.w[is.id] * 100)}%`
-                : 'not a priority for you'}
+                ? `Ideal ${fmtVal(is, human.prefs[is.id].ideal)} · Weight ${Math.round(human.w[is.id] * 100)}%`
+                : 'Not a priority for you'}
             </div>
           </div>
         ),
       )}
-      <div className="of">
-        <label>
-          Value to you{' '}
-          <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
-            {Math.round(u * 100)} / 100
-          </b>
-        </label>
-        <div className="bar">
-          <span style={{ width: `${u * 100}%` }}></span>
+      <div className="offer-footer">
+        <div className="of offer-score">
+          <label>
+            Value to you{' '}
+            <b style={{ color: u < human.batnaU ? 'var(--color-red)' : 'var(--color-green)' }}>
+              {Math.round(u * 100)} / 100
+            </b>
+          </label>
+          <div className="bar">
+            <span style={{ width: `${u * 100}%` }}></span>
+          </div>
+          {(!isValid || u < human.batnaU) && (
+            <span className="offer-warning">
+              {!isValid ? 'Check the offer terms.' : `Below your minimum of ${Math.ceil(human.batnaU * 100)} / 100`}
+            </span>
+          )}
         </div>
-        <div className="row" style={{ marginTop: 6, gap: 6 }}>
-          <Button className="btn sm primary" onClick={onSend} disabled={!isValid || u < human.batnaU}>
+        <div className="offer-buttons">
+          <Button ref={sendRef} className="btn sm primary" onClick={onSend} disabled={!myTurn || !isValid || u < human.batnaU}>
             Send offer
           </Button>
           <Button className="btn sm ghost" onClick={onClose}>
@@ -152,12 +166,17 @@ function OfferForm({
 
 /* ── Seat avatar rendered on the round table ── */
 function Seat({
-  agent, state, isHumanTurn, isSpeaking,
+  agent, state, isHumanTurn, isSpeaking, voiceActive, playback, thinking, latest, preview,
 }: {
   agent: Agent;
   state: SimulationState;
   isHumanTurn: boolean;
   isSpeaking: boolean;
+  voiceActive: boolean;
+  thinking: boolean;
+  playback?: Playback;
+  latest?: Statement;
+  preview?: Pick<Statement, 'tone' | 'emotion'>;
 }) {
   const n = state.agents.length;
   const rot = state.agents.findIndex((a) => a.human);
@@ -168,41 +187,29 @@ function Seat({
     return { x: 50 + 38 * Math.cos(a), y: 49 + 33 * Math.sin(a) };
   })[(idx - rotation + n) % n];
 
-  const emo = state.emo?.[agent.id] || { v: 0.15, a: 0.3, hist: [0.15], ahist: [0.3] };
-  const lastEntry = state.transcript.findLast(t => t.by === agent.id && (t.decision || t.tone || t.text.trim()));
-  const responseTone = useMemo(() => lastEntry?.tone ||
-    (lastEntry?.text.trim() ? toneModel.classify(lastEntry.text).label : undefined),
-  [lastEntry?.tone, lastEntry?.text]);
-  const responseEmotion = responseTone === 'warm' ? { ...emo, v: Math.max(emo.v, 0.36) }
-    : responseTone === 'pushy' ? { ...emo, v: -0.6, a: Math.max(emo.a, 0.6) }
-    : responseTone === 'wary' ? { ...emo, v: -0.3, a: Math.min(emo.a, 0.5) }
-    : responseTone === 'firm' ? { ...emo, v: -0.1, a: Math.max(emo.a, 0.65) }
-    : emo;
+  const lastEntry = playback?.entry ?? latest;
+  const expression = playback?.entry ?? preview ?? latest;
+  const responseEmotion = expression?.emotion;
   const label = getEmotionLabel(responseEmotion);
-  const face = getEmotionFace(responseEmotion);
   const reducedMotion = useUIStore(state => state.reducedMotion);
   const systemReducedMotion = useReducedMotion();
   const reduce = reducedMotion || systemReducedMotion;
 
-  const dotStyle = {
-    left: `${10 + emo.a * 80}%`,
-    top: `${50 - emo.v * 40}%`,
+  const dotStyle = responseEmotion && {
+    left: `${10 + responseEmotion.a * 80}%`,
+    top: `${50 - responseEmotion.v * 40}%`,
     background:
-      emo.v > 0.1 ? '#67d6a3' : emo.v > -0.2 ? '#f4c66a' : '#f08b91',
+      responseEmotion.v > 0.1 ? '#67d6a3' : responseEmotion.v > -0.2 ? '#f4c66a' : '#f08b91',
   };
 
-  const hist = emo.hist.slice(-20);
+  const hist = lastEntry?.emotion?.hist ?? [];
   const points = hist
     .map((v, i) =>
       `${((i / Math.max(1, hist.length - 1)) * 62 + 1).toFixed(1)},${(12 - v * 10).toFixed(1)}`,
     )
     .join(' ');
 
-  const tone = responseTone ||
-    (agent.human
-      ? 'neutral'
-      : PERSONALITIES[agent.personality as keyof typeof PERSONALITIES]?.label
-        .toLowerCase() || 'firm');
+  const tone = expression?.tone;
   const toneChipClass = `chipx stc ${tone}`;
 
   let decisionChip: React.ReactNode = null;
@@ -231,20 +238,29 @@ function Seat({
         <m.span
           className="speaker-light"
           aria-hidden="true"
-          initial={{ opacity: 0 }}
+          initial={reduce ? false : { opacity: 0 }}
           animate={{ opacity: 0.35 }}
           transition={{ duration: 0.24 }}
           style={{ background: `radial-gradient(ellipse, ${agent.color}, transparent 70%)` }}
         />
       )}
-      <div className="portrait" style={{ '--seat-color': agent.color } as React.CSSProperties}>
-        <m.span key={face} className="negotiator-emoji" role="img" aria-label={`${agent.name} is ${label}`}
-          data-energy={responseEmotion.a > 0.55 ? 'high' : 'low'}
-          initial={reduce ? false : { opacity: 0.65, scale: 0.94 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: reduce ? 0 : 0.18, ease: 'easeOut' }}>
-          {face}
-        </m.span>
+      <div className="portrait" data-voice={voiceActive} data-thinking={thinking} style={{ '--seat-color': agent.color } as React.CSSProperties}>
+        <span className="negotiator-character" role="img" aria-label={`${agent.name} is ${label}`}>
+          <NegotiatorPortrait seat={idx} mood={label} speaking={voiceActive} thinking={thinking} audio={playback?.audio}
+            emotion={responseEmotion} reduced={!!reduce}
+            statement={lastEntry && (playback || !preview) ? `${lastEntry.turn}:${lastEntry.text}` : undefined} />
+        </span>
+        {thinking && (
+          <span className="thought-bubble" role="status">
+            <span className="sr-only">{agent.name} is thinking</span>
+            <i /><i /><i />
+          </span>
+        )}
+        {voiceActive && (
+          <span className="voice-badge" role="img" aria-label={agent.human ? 'You are speaking' : `${agent.name} is speaking`}>
+            <i /><i /><i /><i /><i />
+          </span>
+        )}
       </div>
       <div className="plate">
         <div className="nm">
@@ -252,12 +268,12 @@ function Seat({
           {agent.human ? `You (${agent.name})` : agent.name}
         </div>
         <div className="chips">
-          <span className={toneChipClass}>{tone}</span>
+          {tone && <span className={toneChipClass}>{tone}</span>}
           {decisionChip}
         </div>
         <div className="emo" title="Mood history. The dot shows mood vertically and energy horizontally.">
           <div className="orb">
-            <i style={dotStyle as React.CSSProperties}></i>
+            {dotStyle && <i style={dotStyle} />}
           </div>
           <svg className="spark" viewBox="0 0 64 24">
             <line x1="0" x2="64" y1="12" y2="12" stroke="#ffffff18" />
@@ -278,7 +294,7 @@ function Seat({
             )}
           </svg>
           <span className="mini emolbl" style={{ minWidth: 44, textAlign: 'left' }}>
-            {label}
+            {responseEmotion ? label : '—'}
           </span>
         </div>
       </div>
@@ -567,11 +583,45 @@ export function ArenaScreen() {
   const isSim = !engineState?.agents.some((a) => a.human);
   const prac = !isSim;
   const human = engineState?.agents.find((a) => a.human) || null;
+  const [micSpeaking, setMicSpeaking] = useState(false);
+  const [playback, setPlayback] = useState<Playback | null>(null);
+  const voiceSpeaker = micSpeaking && human ? human.id : playback?.by;
+  const pendingAgent = useSessionStore(state => {
+    const id = state.currentSpeaker;
+    return id && state.agentStates.get(id)?.lastDecision === 'thinking' ? id : null;
+  });
   const myTurn = Boolean(prac && engineState?.waitingHuman && human);
+  const seatsRef = useRef<HTMLDivElement>(null);
+  const attention = voiceSpeaker ?? pendingAgent ?? (myTurn ? human?.id : currentSpeaker);
+  const seatCount = scenario ? engineState?.agents.length : 0;
+  useEffect(() => {
+    const seats = seatsRef.current;
+    if (!seats) return;
+    // The compact table wraps seats into rows instead of using the desktop ellipse.
+    const portraits = Array.from(seats.querySelectorAll<HTMLElement>('.portrait'));
+    const lookAtSpeaker = () => {
+      const positions = portraits.map(portrait => {
+        const rect = portrait.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      });
+      const target = positions[portraits.findIndex(p => p.closest('.seat')?.id === `seat-${attention}`)];
+      portraits.forEach((portrait, i) => {
+        const dx = target ? target.x - positions[i].x : 0;
+        const dy = target ? target.y - positions[i].y : 0;
+        const length = Math.hypot(dx, dy) || 1;
+        portrait.style.setProperty('--gaze-x', `${2.6 * dx / length}px`);
+        portrait.style.setProperty('--gaze-y', `${1.8 * dy / length}px`);
+      });
+    };
+    const observer = new ResizeObserver(lookAtSpeaker);
+    observer.observe(seats.parentElement ?? seats);
+    portraits.forEach(portrait => observer.observe(portrait));
+    return () => observer.disconnect();
+  }, [attention, seatCount]);
   const agents = engineState?.agents;
-  const publicTranscript = useMemo(() => {
+  const { messages: publicTranscript, latest } = useMemo(() => {
     const participantIds = new Set(agents?.map(agent => agent.id) ?? []);
-    return transcript.filter(
+    return trackStatements(transcript.filter(
     (entry) =>
       entry.kind !== 'turn_assignment' &&
       (
@@ -582,7 +632,7 @@ export function ArenaScreen() {
         entry.kind === 'mediator_recommendation' ||
         entry.kind === 'deadlock'
       ),
-    );
+    ), participantIds);
   }, [transcript, agents]);
   const transcriptPanelRef = useRef<HTMLDivElement>(null);
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -595,7 +645,14 @@ export function ArenaScreen() {
 
   const msgInputRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
+  const lastHumanEmotion = human && latest.get(human.id)?.emotion;
+  const preview = useMemo(() => {
+    if (!myTurn || !draft.trim()) return;
+    const result = toneModel.classify(draft);
+    return { tone: result.label, emotion: expressionFor(draft, result, lastHumanEmotion ?? undefined) };
+  }, [myTurn, draft, lastHumanEmotion]);
   const [showOfferForm, setShowOfferForm] = useState(false);
+  const sendOfferRef = useRef<HTMLButtonElement>(null);
   const [offerFormValues, setOfferFormValues] = useState<Record<string, number>>({});
   const [rightCollapsed, setRightCollapsed] = useState(false);
 
@@ -740,12 +797,6 @@ export function ArenaScreen() {
   const backendOutcome = engineState.backendOutcome;
   const showBackendResult = Boolean(backendOutcome && engineState.status !== 'running');
   const backendOutcomeTitle = backendOutcome ? getOutcomeTitle(backendOutcome) : null;
-
-  /* ── Tone preview (practice only) ── */
-  let tonePreview: { label: string; p: Record<string, number> } | null = null;
-  if (prac && draft) {
-    tonePreview = toneModel.classify(draft);
-  }
 
   /* ───────────────────── JSX ───────────────────── */
   return (
@@ -957,6 +1008,7 @@ export function ArenaScreen() {
                     agents={engineState.agents}
                     scenario={scenario}
                     showMindReveal={isSim && mindReveal}
+                    onSpeakerChange={setPlayback}
                   />
                 ))}
               </div>
@@ -971,6 +1023,7 @@ export function ArenaScreen() {
             <div className="floor"></div>
             <TrustThreads state={engineState} />
             <div className="bigtable" id="bigtable"></div>
+            {voiceSpeaker === 'mediator' && <span className="mediator-speaking" role="status">Mediator speaking</span>}
 
             {tableOffer && (
               <OfferCard
@@ -983,15 +1036,21 @@ export function ArenaScreen() {
 
             <div
               id="seats"
+              ref={seatsRef}
               className={engineState.agents.length >= 4 ? 'many' : ''}
             >
               {engineState.agents.map((agent) => (
                 <Seat
                   key={agent.id}
                   agent={agent}
+                  latest={latest.get(agent.id)}
+                  preview={agent.human ? preview : undefined}
                   state={engineState}
                   isHumanTurn={prac && (engineState.waitingHuman ?? false) && human?.id === agent.id}
-                  isSpeaking={currentSpeaker === agent.id}
+                  thinking={pendingAgent === agent.id && !agent.human && voiceSpeaker !== agent.id && engineState.status === 'running'}
+                  isSpeaking={voiceSpeaker ? voiceSpeaker === agent.id : !pendingAgent && currentSpeaker === agent.id}
+                  voiceActive={voiceSpeaker === agent.id}
+                  playback={!micSpeaking && playback?.by === agent.id ? playback : undefined}
                 />
               ))}
             </div>
@@ -1000,12 +1059,15 @@ export function ArenaScreen() {
           {/* Composer — shown in Practice mode */}
           {prac && (
             <div id="composer" className="composer">
-              <div className="mini" id="offer-state-note" role="note">
-                Messages are for discussion only and do not change the offer on the table.
-                Use <strong>Make offer</strong> or <strong>Counter</strong> to submit updated terms.
-              </div>
+              {!showOfferForm && (
+                <div className="mini" id="offer-state-note" role="note">
+                  Messages don’t change terms. Use <strong>Make offer</strong> or <strong>Counter</strong> to update them.
+                </div>
+              )}
               {showOfferForm && human && (
                 <OfferForm
+                  sendRef={sendOfferRef}
+                  myTurn={myTurn}
                   values={offerFormValues}
                   onChange={setOfferFormValues}
                   onClose={() => {
@@ -1018,23 +1080,24 @@ export function ArenaScreen() {
                 />
               )}
 
-              <div className="line" style={{ alignItems: 'flex-end' }}>
+              <div className="line">
                 <textarea
                   ref={msgInputRef}
-                  className="msg"
+                  className="message-input"
+                  aria-label="Message to the other parties"
                   id="msginput"
                   rows={1}
-                  placeholder="Write a message to the other parties"
+                  placeholder={showOfferForm ? 'Add a message to your offer (optional)' : 'Write a message to the other parties'}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
-                      void handleSend();
+                      if (showOfferForm) sendOfferRef.current?.click();
+                      else void handleSend();
                     }
                   }}
                   style={{
-                    flex: 1,
                     width: '100%',
                     minWidth: 0,
                     minHeight: 40,
@@ -1051,6 +1114,7 @@ export function ArenaScreen() {
                 />
 
                 <VoiceMicButton
+                  onSpeakingChange={setMicSpeaking}
                   scenarioId={scenario.id}
                   currentText={draft}
                   disabled={!myTurn}
@@ -1076,21 +1140,21 @@ export function ArenaScreen() {
                     className="toneorb"
                     id="toneorb"
                     style={{
-                      background: tonePreview
-                        ? ({ warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' } as any)[tonePreview.label] || '#556'
+                      background: preview
+                        ? { warm: '#67d6a3', firm: '#7aa7ff', wary: '#f4c66a', pushy: '#f08b91', neutral: '#556' }[preview.tone]
                         : '#556',
                     }}
                   ></div>
                   <div>
                     <div className="mini" id="tonelbl">
-                      tone {tonePreview ? tonePreview.label : '—'}
+                      {preview ? `${preview.tone} · ${Math.round(preview.emotion.a * 100)}%` : 'tone —'}
                     </div>
-                    <div className="meter">
+                    <div className="meter" title="Estimated emotional intensity">
                       <span
                         id="tonemeter"
                         style={{
-                          width: tonePreview
-                            ? `${Math.min(100, (tonePreview.p.pushy || 0) * 100)}%`
+                          width: preview
+                            ? `${preview.emotion.a * 100}%`
                             : '0%',
                         }}
                       ></span>
@@ -1098,16 +1162,16 @@ export function ArenaScreen() {
                   </div>
                 </div>
 
-                <button
+                {!showOfferForm && <button
                   className="btn primary"
                   onClick={() => void handleSend()}
-                  disabled={!myTurn || (!draft.trim() && !showOfferForm)}
+                  disabled={!myTurn || !draft.trim()}
                 >
                   Send
-                </button>
+                </button>}
               </div>
 
-              <div className="row" style={{ marginTop: 9, gap: 7 }}>
+              <div className="composer-actions">
                 <button
                   className="btn sm"
                   onClick={handleMakeOffer}
@@ -1127,13 +1191,12 @@ export function ArenaScreen() {
                 </button>
                 <button
                   className="btn sm"
-                  style={{ borderColor: '#2f7a59' }}
+                  data-action="accept"
                   onClick={() => void handleAccept()}
                   disabled={!myTurn || !tableOffer || tableOffer.by === human?.id}
                 >
                   Accept
                 </button>
-                <span style={{ flex: 1 }}></span>
                 <span className="mini" id="turnhint">
                   {myTurn
                     ? tableOffer && tableOffer.by !== human?.id
@@ -1282,23 +1345,35 @@ export function ArenaScreen() {
 }
 
 /* ── Transcript message bubble ── */
+type Playback = { by: string; entry: Statement; audio: HTMLAudioElement };
+
 const TranscriptMsg = memo(function TranscriptMsg({
+  onSpeakerChange,
   entry,
   agents,
   scenario,
   showMindReveal,
 }: {
-  entry: TranscriptEntry;
+  entry: Statement;
+  onSpeakerChange: (playback: Playback | null) => void;
   agents: Agent[];
   scenario: Scenario | null;
   showMindReveal: boolean;
 }) {
-  const agent = agents.find((item) => item.id === entry.by);
+  const seat = agents.findIndex(item => item.id === entry.by);
+  const agent = agents[seat];
   const isMe = Boolean(agent?.human);
   const isOrchestrator = entry.by === 'orchestrator';
   const isMediatorAnalysis = entry.kind === 'mediator_analysis';
   const isMediatorRecommendation = entry.kind === 'mediator_recommendation';
   const isMediator = entry.kind === 'mediator' || isMediatorAnalysis || isMediatorRecommendation;
+  const speakerId = isMediator ? 'mediator' : entry.by;
+  const voicePreset = isMediator || seat < 0 ? speakerId : portraitForSeat(seat).voicePreset;
+  const statementRef = useRef(entry);
+  useEffect(() => { statementRef.current = entry; }, [entry]);
+  const handlePlayback = useCallback((audio: HTMLAudioElement | null) => {
+    onSpeakerChange(audio ? { by: speakerId, entry: statementRef.current, audio } : null);
+  }, [onSpeakerChange, speakerId]);
   const isDeadlock = entry.kind === 'deadlock';
   const isDeadlockMonitor = entry.kind === 'system' && Boolean(entry.deadlockStatus);
   const isEvent = entry.kind === 'event';
@@ -1361,7 +1436,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
           </span>
         )}
         {!isOrchestrator && !isRound && !isEvent && !isDeal && !isBreakdown && !isDeadlock && !isDeadlockMonitor && entry.text.trim() && (
-          <VoiceListenButton text={entry.text} speakerId={isMediator ? 'mediator' : entry.by} />
+          <VoiceListenButton text={entry.text} speakerId={voicePreset} rate={speechRate(entry)} onSpeakerChange={handlePlayback} />
         )}
       </div>
       <div className="msgbody">

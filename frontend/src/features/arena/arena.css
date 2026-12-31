@@ -43,20 +43,57 @@
     transition: transform 240ms var(--ease-out);
     overflow: hidden;
   }
-  .portrait .negotiator-emoji {
-    display: grid;
-    place-items: center;
+  .portrait .negotiator-character {
+    display: block;
     width: 100%;
     height: 100%;
-    font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
-    font-size: 52px;
-    line-height: 1;
-    filter: drop-shadow(0 3px 3px #0003);
+    border-radius: inherit;
+    overflow: hidden;
   }
   .seat:is(.speaking, .waiting) .portrait {
     outline: 2px solid var(--color-accent);
     outline-offset: 3px;
   }
+  .seat .portrait[data-voice=true] {
+    overflow: visible;
+    outline: 3px solid var(--seat-color);
+    box-shadow: 0 0 0 5px var(--color-panel), 0 0 24px color-mix(in srgb, var(--seat-color) 65%, transparent);
+  }
+  .seat .portrait[data-thinking=true] {
+    overflow: visible;
+    outline: 2px solid var(--seat-color);
+    outline-offset: 3px;
+  }
+  .thought-bubble, .voice-badge, .mediator-speaking {
+    position: absolute;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--color-action);
+    color: var(--color-action-ink);
+    border: 2px solid var(--color-panel);
+    border-radius: 99px;
+    box-shadow: 0 3px 10px #0003;
+    pointer-events: none;
+  }
+  .thought-bubble { top: -5px; right: -14px; width: 38px; height: 23px; gap: 3px; }
+  .thought-bubble::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    bottom: -6px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: inherit;
+  }
+  .thought-bubble i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .mediator-speaking { top: 10px; left: 50%; transform: translateX(-50%); padding: 5px 12px; font-size: .8rem; font-weight: 700; }
+  .voice-badge { right: -10px; bottom: 0; width: 34px; height: 26px; gap: 2px; }
+  .voice-badge i { width: 3px; height: 6px; background: currentColor; border-radius: 4px; }
+  .voice-badge i:nth-child(even) { height: 11px; }
+  .voice-badge i:nth-child(3) { height: 16px; }
   .seat.waiting .plate { border-color: var(--color-focus); }
   .plate { margin: 0; padding: 7px; overflow-wrap: anywhere; }
   .plate .nm { font-size: 0.8125rem; }
@@ -122,8 +159,29 @@
   from { color: var(--color-accent); transform: translateY(3px); }
   to { color: var(--color-text); transform: none; }
 }
+@keyframes arena-thought {
+  0%, 65%, 100% { transform: translateY(0); opacity: .5; }
+  32% { transform: translateY(-3px); opacity: 1; }
+}
+@keyframes arena-ponder {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(-7deg) translateY(-1px); }
+}
+@keyframes arena-voice {
+  from { transform: scaleY(.4); }
+  to { transform: scaleY(1.1); }
+}
 @media (prefers-reduced-motion: no-preference) {
   body:not(.reduced) #arena {
+    .thought-bubble i { animation: arena-thought 1.15s ease-in-out infinite; }
+    .thought-bubble i:nth-of-type(2) { animation-delay: .14s; }
+    .thought-bubble i:nth-of-type(3) { animation-delay: .28s; }
+    .portrait[data-thinking=true] .negotiator-character { animation: arena-ponder 3s ease-in-out infinite; }
+    .voice-badge i { animation: arena-voice 420ms ease-in-out infinite alternate; }
+    .voice-badge i:nth-child(2) { animation-delay: -310ms; }
+    .voice-badge i:nth-child(3) { animation-delay: -140ms; }
+    .voice-badge i:nth-child(4) { animation-delay: -480ms; }
+    .voice-badge i:nth-child(5) { animation-delay: -230ms; }
     .speaking .portrait { transform: translateY(-4px) scale(1.045); }
     .offercard .tr b { animation: offer-change 360ms var(--ease-out); }
   }
@@ -170,7 +228,6 @@
     width: min(175px, calc(50% - 5px));
   }
   #arena .portrait { width: 68px; }
-  #arena .portrait .negotiator-emoji { font-size: 42px; }
   #arena .seat .plate { min-width: 0; }
   #arena .seat .bubble { max-width: 100%; top: auto; bottom: 50%; overflow-wrap: anywhere; }
   #arena .bubble::after { display: none; }

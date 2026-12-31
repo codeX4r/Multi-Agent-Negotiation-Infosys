@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from './useReducedMotion';
-import { ArrowDown, ArrowRight, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
+import { ArrowDown, ArrowRight, History, Users, Layers, SlidersHorizontal, Scale, MessagesSquare, Mic, ChartNoAxesCombined, GitFork, FolderOpen, Settings } from 'lucide-react';
 import type { ScrollTrigger } from 'gsap/ScrollTrigger';
 type Runtime = typeof import('./scrollRuntime');
 import './home.css';
@@ -112,13 +112,14 @@ const features = [
   ['Roles, priorities and opening offers', 'Assign seats, tune personalities and skill levels, then choose who opens and set the terms. Check the briefing for your goals, constraints and best alternative to a deal.'],
   ['Events, pressure and mediation', 'Set the climate, event frequency, round limit and deadlock rules. Choose how much autonomy the orchestrator has to manage turns, introduce events, audit moves and mediate.'],
   ['Live offers and coaching', 'Follow the transcript and changing expressions. Make an offer, counter, accept or walk away. Track concessions, agreement likelihood and deadlock risk as the terms change.'],
+  ['Voice input and playback', 'Speak your reply, then review and edit the text before sending. Use the speaker button to hear the other negotiators’ messages aloud.'],
   ['Outcome and deal analysis', 'Compare final terms, individual goals and joint scores. See where acceptable ranges overlap (ZOPA), whether both sides could do better (Pareto efficiency) and how your messages shaped the outcome.'],
   ['Replay Lab and alternate decisions', 'Scrub through rounds, switch perspectives and trace concessions. Fork a running local snapshot to try another move. Saved sessions and backend replays are read-only.'],
   ['Saved sessions and exports', 'Open previous negotiations, review transcripts and results, or delete old sessions. Download a PDF report, CSV files or structured JSON data.'],
   ['Appearance, motion and sound', 'Switch between light and dark themes, reduce motion or turn off expression sounds. Pause the live preview whenever you like.'],
 ];
 
-const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, ChartNoAxesCombined, GitFork, FolderOpen, Settings];
+const featureIcons = [Users, Layers, SlidersHorizontal, Scale, MessagesSquare, Mic, ChartNoAxesCombined, GitFork, FolderOpen, Settings];
 
 function FeatureGuide({ runtime }: { runtime?: Runtime }) {
   const guide = useRef<HTMLElement>(null);
@@ -170,7 +171,7 @@ function FeatureGuide({ runtime }: { runtime?: Runtime }) {
                 window.scrollTo({ top: trigger.start + (trigger.end - trigger.start) * i / last, behavior: 'instant' });
               }}>
                 <div className="guide-card">
-                  <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /> 0{i + 1}</div>
+                  <div aria-hidden="true"><Icon size={36} strokeWidth={1.5} /></div>
                   <h3>{title}</h3>
                   <p>{description}</p>
                 </div>
@@ -230,6 +231,7 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
       const steps = gsap.utils.toArray<HTMLElement>('.story-step');
       const bubbles = gsap.utils.toArray<HTMLElement>('.table-speech');
       const lines = gsap.utils.toArray<SVGPathElement>('.price-line');
+      const tips = gsap.utils.toArray<SVGPathElement>('.price-tip');
       const points = gsap.utils.toArray<SVGGElement>('.price-point');
       const price = stage.querySelector<HTMLElement>('.bid-price')!;
       const days = stage.querySelector<HTMLElement>('.bid-days')!;
@@ -251,25 +253,30 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
         },
       });
       timeline.addLabel('seat', 0)
-        .to('.bid-slip', { opacity: 0, duration: .14 }, .12)
         .fromTo('.still-table', { scale: .89 }, { scale: 1, duration: .78 }, 0)
-        .to(seat, { progress: 1, duration: .78, onUpdate: () => seat.invalidate?.() }, 0)
-        .to('.home-intro, .table-role', { autoAlpha: 0, y: -16, duration: .26 }, 0)
+        .to(seat, { progress: 4, duration: 4, onUpdate: () => seat.invalidate?.() }, 0)
+        .to('.home-intro', { autoAlpha: 0, y: -16, duration: .26 }, 0)
+        .to('.table-role', { autoAlpha: 0, duration: .22 }, 0)
         .from('#story-title, .price-plot', { autoAlpha: 0, duration: .28 }, .24);
       chapters.forEach((beat, i) => {
         const start = i + .26;
         timeline.addLabel(beat.title, start)
           .from(steps[i], { autoAlpha: 0, y: 16, duration: .24 }, start)
-          .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .2 }, start + .12)
-          .fromTo('.bid-slip', { yPercent: i === 1 ? 95 : -65, opacity: 0 },
-            { yPercent: 0, opacity: 1, duration: .32, immediateRender: false }, start)
-          .from(points[i], { opacity: 0, duration: .14 }, start + .31)
+          .from(bubbles[i], { autoAlpha: 0, y: 8, duration: .16 }, beat.speaker === 'Finance' ? 1.8 : start + .12)
+          .fromTo('.bid-slip', { xPercent: i === 1 ? 0 : 23, yPercent: i === 1 ? 55 : -46, opacity: 0 },
+            { xPercent: 0, yPercent: 0, opacity: 1, duration: .3, ease: 'power2.out', immediateRender: false }, start + .18)
+          .from(points[i], { opacity: 0, duration: .14 }, start + (i ? .49 : .31))
           .to(steps[i], { autoAlpha: 0, y: -12, duration: .2 }, i + 1.04)
-          .to(bubbles[i], { autoAlpha: 0, duration: .18 }, i + 1.04);
+          .to(bubbles[i], { autoAlpha: 0, duration: .16 }, beat.speaker === 'Finance' ? 2.1 : i + 1.04);
         if (i) {
-          timeline.from(lines[i - 1], { strokeDashoffset: 1, duration: .4 }, start)
+          const draw = { duration: .56, ease: 'sine.inOut' };
+          timeline.fromTo(lines[i - 1], { attr: { 'stroke-dashoffset': 1 } },
+            { attr: { 'stroke-dashoffset': 0 }, ...draw }, start)
+            .from(tips[i - 1], { opacity: 0, duration: .04 }, start)
+            .fromTo(tips[i - 1], { attr: { 'stroke-dashoffset': 0 } },
+              { attr: { 'stroke-dashoffset': -1 }, ...draw }, start)
             .to(terms, {
-              price: beat.price, days: beat.days, duration: .36,
+              price: beat.price, days: beat.days, ...draw,
               onUpdate: () => {
                 price.textContent = String(Math.round(terms.price * 10) / 10);
                 days.textContent = String(Math.round(terms.days));
@@ -303,14 +310,20 @@ function OfferStory({ children, runtime }: { children: React.ReactNode; runtime?
               <figcaption>Offer history <span>INR · lakh</span></figcaption>
               <svg viewBox="0 0 480 126" fill="none">
                 <path d="M52 36H428 M52 68H428 M52 84H428" stroke="currentColor" opacity=".18" strokeDasharray="2 5" />
-                <path className="price-line" pathLength="1" d="M52 36 C144 36 148 68 240 68" />
-                <path className="price-line" pathLength="1" d="M240 68 C332 68 336 84 428 84" />
-                {chapters.map(({ price }, i) => (
+                {['M52 36 C144 36 148 68 240 68', 'M240 68 C332 68 336 84 428 84'].map(d => (
+                  <g key={d} stroke="currentColor" strokeLinecap="round">
+                    <path className="price-line" pathLength="1" d={d} strokeWidth="3" strokeDasharray="1 2" />
+                    <path className="price-tip" pathLength="1" d={d} strokeWidth="8" strokeDasharray="0 2" />
+                  </g>
+                ))}
+                {chapters.map(({ price, days }, i) => (
                   <g className="price-point" key={price} transform={`translate(${52 + i * 188} ${36 + (12 - price) * 40})`}>
                     <circle r="10" fill="currentColor" opacity=".16" />
                     <circle r="4" fill="currentColor" />
                     <text y="-14">₹{price}</text>
-                    <text y="27">{i === 1 ? 'Buyer' : 'Vendor'}</text>
+                    <text x={(1 - i) * 10} y="25">
+                      {i === 1 ? 'Buyer' : 'Vendor'} · {days} days
+                    </text>
                   </g>
                 ))}
               </svg>

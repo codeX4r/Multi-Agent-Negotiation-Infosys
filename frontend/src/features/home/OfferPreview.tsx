@@ -104,7 +104,7 @@ export function OfferPreview({ beats, chapter, seat, children, interactive }: {
 
   return (
     <section className="buyer-table" aria-label="Vendor negotiation">
-      <div className="buyer-scene" ref={stage}>
+      <div className="buyer-scene" ref={stage} data-studio={ready && !still}>
         <svg className="still-table" aria-hidden="true" width="720" height="474" viewBox="0 0 720 474" data-hidden={ready && !still}>
           <defs>
             <radialGradient id="felt"><stop stopColor="#518e83" /><stop offset="1" stopColor="#103f43" /></radialGradient>
@@ -127,9 +127,11 @@ export function OfferPreview({ beats, chapter, seat, children, interactive }: {
             <strong>{speaker}</strong> {line}
           </div>
         ))}
-        <div className="bid-slip">
-          <small>{chapter === 1 ? 'Your offer' : 'Vendor offer'}</small>
-          <strong>₹<span className="bid-price">{beats[0].price}</span>L · <span className="bid-days">{beats[0].days}</span> days</strong>
+        <div className="bid-anchor" hidden={chapter < 0 || reduced || systemReduced}>
+          <div className="bid-slip">
+            <small>{chapter === 1 ? 'Your offer' : 'Vendor offer'}</small>
+            <strong>₹<span className="bid-price">{beats[0].price}</span>L · <span className="bid-days">{beats[0].days}</span> days</strong>
+          </div>
         </div>
       </div>
       {children}
