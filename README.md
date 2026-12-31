@@ -1,112 +1,211 @@
-# Multi-Agent Negotiation Simulator
+# Multi-Agent Negotiation Arena
 
-## Project Statement
+Multi-Agent Negotiation Arena is an AI-powered negotiation training and
+simulation platform. It supports AI-versus-AI simulation and human-versus-AI
+practice across vendor pricing, job offer, and project budget scenarios.
 
-Negotiation is a critical component of business operations, procurement,
-sales, contract discussions, and strategic decision-making. Training
-individuals in negotiation skills is difficult due to the lack of
-realistic, scalable, and repeatable simulation environments.
+The repository contains a Next.js frontend and a FastAPI backend. Agents use
+personas, goals, constraints, and personality traits to create offers,
+evaluate concessions, detect deadlocks, and generate negotiation outcomes.
 
-The objective of this project is to develop a Multi-Agent Negotiation
-Simulator powered by Generative AI, where multiple autonomous
-LLM-powered agents represent different stakeholders with unique goals,
-constraints, and negotiation personalities.
+## Features
 
-The platform operates in two modes:
+- **Simulation Mode:** Observe autonomous AI agents negotiate
+- **Practice Mode:** Participate as a human negotiator against AI agents
+- **Three scenarios:** Vendor pricing, job offer, and project budget
+- **Negotiation engine:** Turn orchestration, offer evaluation, concessions,
+  utility scoring, mediation, and deadlock detection
+- **LLM providers:** Gemini, Anthropic Claude, OpenAI, or local Ollama
+- **Offline fallback:** Template-based wording when no LLM provider is available
+- **Session management:** Create, retrieve, update, summarize, and delete sessions
+- **Optional persistence:** MongoDB session storage through Motor
+- **Voice support:** Speech transcription and text-to-speech through the API
+- **Outcome reporting:** Final terms, satisfaction scores, transcript, exports,
+  analytics, and replay
 
--   **Simulation Mode:** The user observes AI agents negotiate with each
-    other.
--   **Practice Mode:** The user participates directly as one of the
-    negotiating parties against AI agents.
+## Technology Stack
 
-An Orchestrator Agent manages turn-taking, tracks negotiation state, and
-handles deadlocks.
+| Area | Technology |
+|---|---|
+| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS 4 |
+| Frontend state | Zustand |
+| Frontend forms | React Hook Form and Zod |
+| Frontend testing | Vitest and Playwright |
+| Backend | Python, FastAPI, Pydantic |
+| Database | MongoDB with Motor |
+| LLM providers | Gemini, Anthropic, OpenAI, Ollama |
+| Voice | Deepgram integration |
 
-The platform ships with three pre-built scenario templates:
+## Repository Structure
 
-1.  Vendor pricing negotiation
-2.  Job offer negotiation
-3.  Project budget allocation
+```text
+.
+├── frontend/                 # Next.js application
+│   ├── src/app/              # Application routes
+│   ├── src/components/       # Shared components
+│   ├── src/features/         # Arena feature modules
+│   ├── src/lib/              # API, export, and utility code
+│   ├── src/stores/           # Zustand stores
+│   └── tests/                # Unit and Playwright tests
+├── backend/                  # FastAPI application
+│   ├── app/api/              # REST and WebSocket routes
+│   ├── app/engine/           # Negotiation engine
+│   ├── app/models/           # Internal domain models
+│   ├── app/schemas/          # API request and response models
+│   ├── app/services/         # Session and negotiation services
+│   └── llm_wording_engine/   # LLM wording engine
+├── docs/                     # Architecture and implementation documents
+├── m4-llm-integration/       # LLM integration assets
+└── LICENSE                   # MIT license
+```
 
-The UI centers around a **Negotiation Arena** --- a chat-style
-transcript interface with live agent stance indicators and negotiation
-metrics. Users configure agent personas, goals, and personalities before
-starting, and receive a structured outcome report at the end.
+## Getting Started
 
-The platform provides an engaging environment for studying negotiation
-dynamics and practicing negotiation skills against intelligent AI
-agents.
+### Prerequisites
 
-## Outcomes
+- Python 3.10 or newer
+- Node.js 18 or newer
+- npm
+- MongoDB (optional)
+- An LLM API key or local Ollama installation (optional)
 
-1.  Develop a multi-agent simulation where autonomous LLM-powered agents
-    negotiate with unique personas, objectives, and negotiation
-    personalities.
-2.  Support Simulation Mode (AI vs AI) and Practice Mode (Human vs AI)
-    within a clean, chat-style negotiation interface.
-3.  Implement three pre-built negotiation scenario templates for
-    immediate use without manual configuration.
-4.  Provide structured outcome analysis including agreement terms,
-    concession patterns, and per-agent performance.
+### Start the Backend
 
-## Modules to be Implemented
+```bash
+cd backend
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
 
-1.  Scenario Selection and Agent Configuration Module
-2.  Orchestrator Agent and Negotiation Turn Management Module
-3.  LLM-Powered Agent Reasoning and Offer Generation Engine
-4.  Counteroffer Evaluation and Concession Decision Module
-5.  Deadlock Detection and Resolution Module
-6.  Negotiation Arena UI --- Chat Transcript and Live Metrics Panel
-7.  Human Participant Interface (Practice Mode)
-8.  Outcome Evaluation and Report Generation Module
+Backend URLs:
 
-## Milestones
+- API documentation: <http://127.0.0.1:8000/docs>
+- Browser demo: <http://127.0.0.1:8000/demo>
+- Health check: <http://127.0.0.1:8000/api/v1/health>
 
-### Milestone 1 (Week 1--2 \| \~10 Hours)
+### Start the Frontend
 
-1.  Study negotiation theory, multi-agent design patterns, and LLM-based
-    agent reasoning.
-2.  Design system architecture, orchestration flow, agent persona model,
-    and UI wireframes.
-3.  Implement scenario selection module with three pre-built templates
-    --- define agents, roles, goals, and constraints per scenario.
-4.  Build agent configuration screen --- role cards with personality
-    selection (aggressive, collaborative, risk-averse) and goal display.
+Open a second terminal:
 
-### Milestone 2 (Week 3--4 \| \~10 Hours)
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
-1.  Develop Orchestrator Agent --- manages turn order, passes
-    negotiation history, tracks current state and round count.
-2.  Implement LLM-Powered Agent Reasoning Engine --- each agent receives
-    its persona, goals, and full conversation history to generate
-    contextually reasoned offers.
-3.  Build Counteroffer Evaluation and Concession Module --- agent
-    evaluates incoming offer against its objectives and decides to
-    accept, counter, or reject.
-4.  Test end-to-end AI vs AI negotiation loop across all three scenario
-    templates.
+Open <http://localhost:3000>.
 
-### Milestone 3 (Week 5--6 \| \~10 Hours)
+The frontend uses `http://127.0.0.1:8000` by default. Configure another
+backend with `NEXT_PUBLIC_API_URL` or `NEXT_PUBLIC_API_BASE_URL` in
+`frontend/.env.local`.
 
-1.  Build Negotiation Arena UI --- chat-style transcript with per-turn
-    agent reasoning display, live stance indicators, and round metrics
-    panel.
-2.  Implement Human Participant Interface for Practice Mode --- user
-    types offers and responses, AI agents react intelligently in real
-    time.
-3.  Develop Deadlock Detection Module --- identifies stalled
-    negotiations after N rounds and triggers resolution or declares
-    breakdown.
-4.  Validate Practice Mode across all three scenarios ensuring AI agents
-    respond realistically to human inputs.
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
 
-### Milestone 4 (Week 7--8 \| \~10 Hours)
+## Environment Configuration
 
-1.  Build Outcome Screen --- displays final agreement terms, concession
-    timeline, rounds elapsed, and per-agent objective satisfaction
-    score.
-2.  Implement downloadable negotiation transcript and summary report.
-3.  Conduct end-to-end testing across both modes, all scenarios, and all
-    personality combinations.
-4.  Prepare technical documentation, project report, and final
-    demonstration.
+Create `backend/.env` for database, LLM, CORS, or voice settings.
+
+```env
+MONGODB_URI=mongodb://localhost:27017
+MONGODB_DB_NAME=negotiation_arena
+
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash
+ANTHROPIC_API_KEY=
+OPENAI_API_KEY=
+OLLAMA_HOST=http://localhost:11434
+OLLAMA_MODEL=llama3.2
+
+DEEPGRAM_API_KEY=
+DEEPGRAM_LANGUAGE=en-IN
+
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+```
+
+The negotiation engine can run without an external LLM provider. Without a
+configured provider, the wording engine uses template-based responses.
+
+## API Overview
+
+The FastAPI routes are available below `/api/v1`.
+
+| Area | Description |
+|---|---|
+| `/health` | Backend health status |
+| `/negotiate/run` | Run a complete negotiation |
+| `/negotiate/run/stream` | Stream negotiation progress |
+| `/negotiate/step` | Run a single negotiation turn |
+| `/negotiate/analyze` | Analyze negotiation state |
+| `/negotiate/mediate` | Mediate a negotiation |
+| `/negotiate/wording` | Generate or evaluate agent wording |
+| `/sessions` | Session create, read, update, list, and delete operations |
+| `/voice` | Voice transcription, speech synthesis, and streaming |
+
+The interactive API contract is available at `/docs`.
+
+## Negotiation Scenarios
+
+| Scenario | Negotiation issues |
+|---|---|
+| Vendor pricing | Unit price, delivery days, warranty, and payment terms |
+| Job offer | Salary, bonus, start date, and remote work |
+| Project budget | Engineering, marketing, operations, and timeline |
+
+Personalities include aggressive, collaborative, and risk-averse behavior.
+Agents may also have different skill levels and role-specific objectives.
+
+## Running Tests
+
+Backend:
+
+```bash
+cd backend
+python -m pytest tests/ -v
+python -m pytest llm_wording_engine/tests/ -v
+```
+
+Frontend unit tests:
+
+```bash
+cd frontend
+npm test
+```
+
+Frontend browser tests:
+
+```bash
+cd frontend
+npx playwright install
+npm run test:e2e
+```
+
+Lint and build:
+
+```bash
+cd frontend
+npm run lint
+npm run build
+```
+
+## Documentation
+
+- [Complete documentation index](docs/README.md)
+- [Project report](docs/PROJECT_REPORT.md)
+- [Installation guide](docs/INSTALLATION.md)
+- [Configuration guide](docs/CONFIGURATION.md)
+- [User guide](docs/USER_GUIDE.md)
+- [System architecture](docs/SYSTEM_ARCHITECTURE.md)
+- [API contract](docs/API_CONTRACT.md)
+- [Testing guide](docs/TESTING.md)
+- [Security notes](docs/SECURITY.md)
+- [Backend documentation](backend/README.md)
+- [Frontend documentation](frontend/README.md)
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
