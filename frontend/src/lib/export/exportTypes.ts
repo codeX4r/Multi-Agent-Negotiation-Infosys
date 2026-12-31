@@ -22,6 +22,8 @@ export interface ExportData {
   finalTerms: ExportTerms | null;
   /** Complete transcript */
   transcript: ExportTranscriptEntry[];
+  /** Deadlock detections shown in the report overview */
+  deadlockEvents?: Array<{ round: number; message: string }>;
   /** All offers made during negotiation */
   offers: ExportOffer[];
   /** Analytics data */

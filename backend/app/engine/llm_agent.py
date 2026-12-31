@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import time
 from typing import Callable, Optional, List, Dict, Any
@@ -46,7 +47,7 @@ _NEGATION_BEFORE_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _FIRST_PERSON_ACCEPTANCE = re.compile(
-    rf"\b(?:i|we)\s+(?:(?:do|can|will|would|have|has|am)\s+)*"
+    rf"\b(?:i|we)\s+(?:(?:do|will|have|has|am)\s+)*"
     rf"{_ACCEPTANCE_CLAIM_VERB}\b",
     re.IGNORECASE,
 )
@@ -298,6 +299,40 @@ def _latest_human_price_preference(context: NegotiationContext) -> Optional[Dict
 
 def _format_lakh_price(value: float) -> str:
     return f"₹{value / 100000:g}L"
+
+
+def _snap_terms_to_issues(
+    raw_terms: dict[str, Any],
+    issues: List[NegotiationIssue],
+) -> dict[str, Any]:
+    """Snap in-range LLM values to the nearest configured issue increment."""
+    terms = dict(raw_terms)
+    for issue in issues:
+        field = IssueTermField[issue.id]
+        value = terms.get(field)
+        if value is None:
+            continue
+        try:
+            numeric_value = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(numeric_value) or not issue.min <= numeric_value <= issue.max:
+            continue
+
+        units = (numeric_value - issue.min) / issue.step
+        if abs(units - round(units)) > 1e-8:
+            max_units = math.floor(
+                (issue.max - issue.min) / issue.step + 1e-8
+            )
+            precision = max(
+                0,
+                len(str(issue.step).partition(".")[2].rstrip("0")),
+            )
+            terms[field] = round(
+                issue.min + min(round(units), max_units) * issue.step,
+                precision,
+            )
+    return terms
 
 
 def _decision_message_errors(
@@ -879,6 +914,38 @@ class LLMAgent:
                 "on the table. You must choose the \"open\" action and provide the opening terms in "
                 "proposed_terms. Do not counter, accept, or reject."
             )
+        else:
+            fields = ", ".join(
+                IssueTermField[issue.id] for issue in issues
+            )
+            system_prompt += (
+                f"\n\nSTRUCTURED OFFER REQUIREMENTS: For open or counter, "
+                f"proposed_terms must include every required field exactly once: {fields}. "
+                "Use the configured range and step size for each field shown under ISSUES."
+            )
+            if context.round_number >= context.max_rounds:
+                offer_within_limits = (
+                    first_issue_beyond_batna(
+                        self._agent_profile,
+                        context.current_offer,
+                        issues,
+                    ) is None
+                    and not any(
+                        stated_constraint_errors(
+                            self.config.constraints,
+                            self.config.role,
+                            issue.id,
+                            getattr(context.current_offer, IssueTermField[issue.id]),
+                        )
+                        for issue in issues
+                    )
+                )
+                if offer_within_limits:
+                    system_prompt += (
+                        "\n\nFINAL TURN: The current offer is within your walk-away limits "
+                        "and satisfies your hard constraints. Accept this exact offer now; "
+                        "do not counter or reject it."
+                    )
         system_prompt += (
             "\n\nMESSAGE LENGTH: Keep the user-facing message to at most two short sentences "
             "and no more than 280 characters. Include a separate, specific reasoning_summary "
@@ -944,7 +1011,10 @@ class LLMAgent:
         # Handle proposed_terms
         proposed_terms = None
         if data.get("proposed_terms") is not None:
-            raw_terms = dict(data["proposed_terms"])
+            raw_terms = _snap_terms_to_issues(
+                dict(data["proposed_terms"]),
+                self._resolve_issues(scenario),
+            )
             if scenario == "budget":
                 normalized = normalize_budget_terms(
                     raw_terms,

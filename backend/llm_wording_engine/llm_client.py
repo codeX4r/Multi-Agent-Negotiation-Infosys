@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Union
 
 logger = logging.getLogger(__name__)
+MAX_OUTPUT_TOKENS = 4096
 
 _CALL_CONTEXT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar(
     "llm_call_context", default=None
@@ -308,7 +309,7 @@ class GeminiClient(LLMClient):
             "generationConfig": {
                 "temperature": self.temperature,
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 2048,
+                "maxOutputTokens": MAX_OUTPUT_TOKENS,
             },
         }
         tc = None if getattr(self, "_no_thinking_cfg", False) else self._thinking_config()
@@ -401,7 +402,7 @@ class GeminiClient(LLMClient):
             "generationConfig": {
                 "temperature": self.temperature,
                 "responseMimeType": "application/json",
-                "maxOutputTokens": 2048,
+                "maxOutputTokens": MAX_OUTPUT_TOKENS,
             },
         }
         thinking_config = None if getattr(self, "_no_thinking_cfg", False) else self._thinking_config()
@@ -459,7 +460,7 @@ class ClaudeClient(LLMClient):
 
     def complete(self, system, user):
         r = _post("https://api.anthropic.com/v1/messages",
-                  {"model": self.model, "max_tokens": 2048, "temperature": self.temperature, "system": system,
+                  {"model": self.model, "max_tokens": MAX_OUTPUT_TOKENS, "temperature": self.temperature, "system": system,
                    "messages": [{"role": "user", "content": user}]},
                   {"x-api-key": self.key, "anthropic-version": "2023-06-01"})
         try:
@@ -482,7 +483,7 @@ class ClaudeClient(LLMClient):
     def complete_streaming(self, system, user, on_text):
         body = {
             "model": self.model,
-            "max_tokens": 2048,
+            "max_tokens": MAX_OUTPUT_TOKENS,
             "temperature": self.temperature,
             "system": system,
             "messages": [{"role": "user", "content": user}],
@@ -527,7 +528,7 @@ class OpenAIClient(LLMClient):
     def complete(self, system, user):
         r = _post("https://api.openai.com/v1/chat/completions",
                   {"model": self.model, "temperature": self.temperature,
-                   "max_completion_tokens": 2048, "response_format": {"type": "json_object"},
+                   "max_completion_tokens": MAX_OUTPUT_TOKENS, "response_format": {"type": "json_object"},
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {"Authorization": f"Bearer {self.key}"})
         try:
@@ -552,7 +553,7 @@ class OpenAIClient(LLMClient):
         body = {
             "model": self.model,
             "temperature": self.temperature,
-            "max_completion_tokens": 2048,
+            "max_completion_tokens": MAX_OUTPUT_TOKENS,
             "response_format": {"type": "json_object"},
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -594,7 +595,7 @@ class OllamaClient(LLMClient):
     def complete(self, system, user):
         r = _post(f"{self.host}/api/chat",
                   {"model": self.model, "stream": False, "format": "json",
-                   "options": {"temperature": self.temperature, "num_predict": 2048},
+                   "options": {"temperature": self.temperature, "num_predict": MAX_OUTPUT_TOKENS},
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]},
                   {}, timeout=180, attempts=2)
         try:
@@ -624,7 +625,7 @@ class OllamaClient(LLMClient):
                 "model": self.model,
                 "stream": True,
                 "format": "json",
-                "options": {"temperature": self.temperature, "num_predict": 2048},
+                "options": {"temperature": self.temperature, "num_predict": MAX_OUTPUT_TOKENS},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             },
             {},

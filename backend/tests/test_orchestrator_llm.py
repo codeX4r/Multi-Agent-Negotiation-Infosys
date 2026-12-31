@@ -553,7 +553,9 @@ def test_negotiate_step_returns_one_llm_turn():
         "payment_days": 30,
     }
     assert result["speaker_id"] == "buyer"
-    assert result["message"] == "We can meet at ₹10,00,000."
+    for field in ("price", "delivery", "warranty", "payment"):
+        assert field in result["message"].casefold()
+    assert "₹10,00,000" in result["message"]
     assert result["reasoning"] == "Adjusting the price"
     assert mock_provider.complete.call_count == 1
     system_prompt, _ = mock_provider.complete.call_args.args
@@ -833,10 +835,14 @@ def test_vendor_step_responses_apply_buyers_price_range_and_match_offers():
     vendor_result = responses["vendor"].json()
     assert responses["finance"].status_code == 200
     assert finance_result["offer"]["price"] == 970000
-    assert "within our ₹11.5L maximum" in finance_result["message"]
+    for field in ("price", "delivery", "warranty", "payment"):
+        assert field in finance_result["message"].casefold()
+    assert "₹9,70,000" in finance_result["message"]
     assert responses["vendor"].status_code == 200
     assert vendor_result["offer"]["price"] == 980000
-    assert "₹9.8L minimum" in vendor_result["message"]
+    for field in ("price", "delivery", "warranty", "payment"):
+        assert field in vendor_result["message"].casefold()
+    assert "₹9,80,000" in vendor_result["message"]
     assert mock_provider.complete.call_count == 3
     vendor_user_prompt = "\n".join(mock_provider.complete.call_args_list[1].args)
     _, vendor_retry_prompt = mock_provider.complete.call_args_list[2].args
@@ -1116,6 +1122,14 @@ def test_builtin_scenarios_reach_deal_and_report_llm_and_fallback_sources(
     ]
     assert result["outcome"] == "deal"
     assert len(participant_turns) == len(config.parties) + 1
+    required_message_fields = {
+        "vendor": ("price", "days", "months", "payment"),
+        "job": ("salary", "LPA", "bonus", "weeks", "remote days/week"),
+        "budget": ("Engineering", "Marketing", "Operations", "Timeline"),
+    }[scenario]
+    for turn in participant_turns:
+        for field in required_message_fields:
+            assert field.casefold() in turn["message"].casefold()
     assert generation["llm_turns"] == len(config.parties) + 1
     assert generation["fallback_turns"] == 0
     assert generation["slowest_turn_seconds"] >= 0
@@ -1491,12 +1505,18 @@ def test_negotiate_run_returns_inr_formatted_llm_messages():
     transcript = response.json()["transcript"]
     opening = next(entry for entry in transcript if entry.get("decision") == "open")
     assert opening["offer"]["price"] == 1050000
-    assert "My offer: ₹10,50,000" in opening["message"]
+    for field in ("price", "delivery", "warranty", "payment"):
+        assert field in opening["message"].casefold()
+    assert "₹10,50,000" in opening["message"]
     assignments = [entry for entry in transcript if entry.get("kind") == "turn_assignment"]
     assert assignments
     assert "assigned the Round" in assignments[0]["message"]
     messages = [entry["message"] for entry in transcript]
-    assert "Agreed at ₹10,50,000." in messages
+    assert any(
+        all(field in message.casefold() for field in ("price", "delivery", "warranty", "payment"))
+        and "₹10,50,000" in message
+        for message in messages
+    )
     assert all(not any(symbol in message for symbol in "$€£¥") for message in messages)
     assert mock_provider.complete.call_count == 3
 

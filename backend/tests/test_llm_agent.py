@@ -3,7 +3,7 @@
 import json
 import pytest
 from unittest.mock import Mock
-from app.engine.llm_agent import LLMAgent
+from app.engine.llm_agent import LLMAgent, _snap_terms_to_issues
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
 from app.models import (
     AgentProfile,
@@ -100,6 +100,128 @@ def test_llm_prompt_requires_open_action_when_no_offer_exists():
 
     assert "OPENING TURN REQUIREMENT" in system_prompt
     assert 'must choose the "open" action' in system_prompt
+
+
+def test_prompt_requires_all_structured_fields_and_final_round_acceptance():
+    agent = LLMAgent(make_vendor_config(), Mock(spec=LLMProvider))
+    final_context = make_context(
+        scenario="vendor",
+        round_number=10,
+        current_offer=agent.config.target,
+    )
+
+    system_prompt, _ = agent._build_prompt(final_context)
+
+    assert "proposed_terms must include every required field exactly once" in system_prompt
+    for field in ("price", "delivery_days", "warranty_months", "payment_days"):
+        assert field in system_prompt
+    assert "configured range and step size" in system_prompt
+    assert "FINAL TURN" in system_prompt
+    assert "Accept this exact offer now" in system_prompt
+
+    earlier_context = make_context(
+        scenario="vendor",
+        round_number=9,
+        current_offer=agent.config.target,
+    )
+    earlier_prompt, _ = agent._build_prompt(earlier_context)
+    assert "FINAL TURN" not in earlier_prompt
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_prompt_lists_required_fields_ranges_and_steps_for_each_scenario(scenario):
+    scenario_config = build_frontend_config(
+        scenario, "collaborative", "collaborative", 4
+    )
+    party = scenario_config.parties[0]
+    agent = LLMAgent(
+        _party_to_llm_config(party, scenario_config.issues),
+        Mock(spec=LLMProvider),
+        issues=scenario_config.issues,
+        constraint=scenario_config.constraint,
+    )
+    context = NegotiationContext(
+        scenario=scenario,
+        round_number=1,
+        max_rounds=scenario_config.rounds_limit,
+        current_offer=agent.config.target,
+        previous_offer=None,
+        conversation_history=[],
+    )
+
+    system_prompt, _ = agent._build_prompt(context)
+
+    required_fields = ", ".join(
+        str(IssueTermField[issue.id]) for issue in scenario_config.issues
+    )
+    assert required_fields in system_prompt
+    for issue in scenario_config.issues:
+        issue_line = next(
+            line for line in system_prompt.splitlines()
+            if f"{issue.id} (" in line
+        )
+        assert "range=[" in issue_line
+        assert f"step={issue.step}" in issue_line
+
+
+def test_off_step_open_offer_is_snapped_to_the_nearest_configured_increment():
+    provider = Mock(spec=LLMProvider)
+    provider.complete.return_value = json.dumps({
+        "action": "open",
+        "reasoning_summary": "I opened with a price position that reflects my priorities.",
+        "message": "I propose a package focused on price.",
+        "proposed_terms": {
+            "price": 1254000,
+            "delivery_days": 30,
+            "warranty_months": 24,
+            "payment_days": 30,
+        },
+        "concessions": [],
+        "confidence": 0.9,
+    })
+    agent = LLMAgent(make_vendor_config(), provider)
+
+    decision = agent.decide(make_context(scenario="vendor", round_number=0))
+
+    assert decision.action == "open"
+    assert decision.proposed_terms.price == 1250000
+
+
+def test_step_snapping_stays_within_the_highest_valid_increment():
+    issue = NegotiationIssue(id="price", min=0, max=10, step=6)
+
+    snapped = _snap_terms_to_issues({"price": 10}, [issue])
+
+    assert snapped["price"] == 6
+
+
+def test_capability_wording_does_not_reject_a_valid_counteroffer():
+    provider = Mock(spec=LLMProvider)
+    provider.complete.return_value = json.dumps({
+        "action": "counter",
+        "reasoning_summary": "I countered on price and warranty to balance the package.",
+        "message": "I can accept a revised package if we adjust price to ₹1,210,000 and warranty to 18 months.",
+        "proposed_terms": {
+            "price": 1210000,
+            "delivery_days": 30,
+            "warranty_months": 18,
+            "payment_days": 30,
+        },
+        "concessions": [],
+        "confidence": 0.8,
+    })
+    agent = LLMAgent(make_vendor_config(), provider)
+    context = make_context(
+        scenario="vendor",
+        round_number=1,
+        current_offer=agent.config.target,
+    )
+
+    decision = agent.decide(context)
+
+    assert decision.action == "counter"
+    assert decision.proposed_terms.price == 1210000
+    provider.complete.assert_called_once()
 
 
 def test_llm_agent_treats_first_proposed_terms_as_the_opening_offer():

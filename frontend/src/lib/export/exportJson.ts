@@ -185,6 +185,16 @@ export function buildExportData(
     outcome: outcomeExport,
     finalTerms: finalTermsExport,
     transcript: transcriptExport,
+    deadlockEvents: (engineState.deadlock.detections ?? []).map((detection) => {
+      const event = engineState.transcript.find(
+        (entry) => entry.kind === 'deadlock' && entry.round === detection.round,
+      );
+      return {
+        round: detection.round,
+        message: event?.text ||
+          `Talks stalled for ${detection.stalledRounds} rounds before deadlock was detected.`,
+      };
+    }),
     offers: offersExport,
     analytics: analyticsExport,
     tokenUsage: tokenUsageExport,

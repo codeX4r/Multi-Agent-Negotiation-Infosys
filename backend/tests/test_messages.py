@@ -65,14 +65,34 @@ class MessageTests(unittest.TestCase):
         self.assertIn("payment timing", message)
 
     def test_accept_message_waits_until_the_whole_negotiation_is_agreed(self):
-        for personality in ("aggressive", "collaborative", "risk_averse"):
-            with self.subTest(personality=personality):
-                agent, _ = build_scenario("vendor", personality, "collaborative")
+        cases = (
+            ("vendor", ("price", "delivery", "warranty", "payment")),
+            ("job", ("salary", "bonus", "start", "remote days/week")),
+            ("budget", ("Engineering", "Marketing", "Operations", "Timeline")),
+        )
+        for scenario, terms in cases:
+            with self.subTest(scenario=scenario):
+                agent, _ = build_scenario(scenario, "collaborative", "collaborative")
 
                 message = write_message(agent, "accept", agent.target)
 
-                self.assertEqual(message, "I can accept this, if the others agree.")
+                for term in terms:
+                    self.assertIn(term.casefold(), message.casefold())
                 self.assertNotIn("Deal", message)
+
+    def test_final_accept_message_includes_the_complete_offer(self):
+        agent, _ = build_scenario("budget", "collaborative", "collaborative")
+
+        message = write_message(
+            agent,
+            "accept",
+            agent.target,
+            deal_reached=True,
+        )
+
+        self.assertIn("Deal", message)
+        for field in ("Engineering", "Marketing", "Operations", "Timeline"):
+            self.assertIn(field, message)
 
     def test_only_the_final_acceptance_uses_the_agreement_message(self):
         config = build_frontend_config(
@@ -98,9 +118,12 @@ class MessageTests(unittest.TestCase):
             entry["message"] for entry in result["transcript"]
             if entry["decision"] == "accept"
         ]
-        self.assertEqual(len(acceptance_messages), 2)
-        self.assertEqual(acceptance_messages[0], "I can accept this, if the others agree.")
+        self.assertGreaterEqual(len(acceptance_messages), 2)
+        self.assertNotIn("Deal", acceptance_messages[0])
+        self.assertIn("salary", acceptance_messages[0])
+        self.assertIn("remote days/week", acceptance_messages[0])
         self.assertIn("Deal", acceptance_messages[-1])
+        self.assertIn("salary", acceptance_messages[-1])
 
     def test_api_result_includes_reason_and_consecutive_counters_vary(self):
         with patch("app.engine.llm_provider.create_provider", return_value=None):

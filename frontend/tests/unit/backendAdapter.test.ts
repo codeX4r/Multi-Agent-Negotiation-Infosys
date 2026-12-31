@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { fmtVal, type Agent, type SimulationState } from '@/engine/types';
+import { fmtVal, type Agent, type SimulationState, type TranscriptEntry } from '@/engine/types';
 import { buildEngineConfig } from '@/engine/simulation';
 import { SCENARIOS } from '@/engine/scenarios';
 import {
@@ -704,6 +704,88 @@ describe('backend adapter', () => {
     );
 
     expect(update.state.accepts).toEqual(['manager']);
+  });
+
+  it.each([
+    {
+      scenario: 'Vendor Pricing',
+      ids: ['vendor', 'buyer', 'finance'],
+      opener: 'vendor',
+      counterer: 'buyer',
+      firstOffer: { price: 1200000, delivery_days: 35, warranty_months: 12, payment_days: 45 },
+      counterOffer: { price: 1100000, delivery_days: 30, warranty_months: 18, payment_days: 30 },
+    },
+    {
+      scenario: 'Job Offer',
+      ids: ['candidate', 'recruiter', 'manager'],
+      opener: 'recruiter',
+      counterer: 'candidate',
+      firstOffer: { salary: 18, bonus: 1, start: 6, remote: 3 },
+      counterOffer: { salary: 19, bonus: 1.5, start: 5, remote: 3 },
+    },
+    {
+      scenario: 'Project Budget',
+      ids: ['eng', 'mkt', 'ops'],
+      opener: 'eng',
+      counterer: 'mkt',
+      firstOffer: { eng: 20, mkt: 15, ops: 15, timeline: 6 },
+      counterOffer: { eng: 18, mkt: 17, ops: 15, timeline: 5 },
+    },
+  ])('clears old acceptance badges when a new $scenario offer arrives', ({
+    ids,
+    opener,
+    counterer,
+    firstOffer,
+    counterOffer,
+  }) => {
+    const participants = ids.map((id, index) => ({
+      ...vendor,
+      id,
+      name: id,
+      seat: index + 1,
+    }));
+    const oldAcceptances = ids
+      .filter((id) => id !== opener)
+      .map((id, index): TranscriptEntry => ({
+        turn: index + 2,
+        round: 1,
+        by: id,
+        name: id,
+        kind: 'accept',
+        decision: 'accept',
+        text: 'Accepted.',
+        offerVersion: 1,
+      }));
+    const transcript: TranscriptEntry[] = [
+      {
+        turn: 1,
+        round: 1,
+        by: opener,
+        name: opener,
+        kind: 'offer',
+        decision: 'open',
+        text: 'Opening offer.',
+        x: firstOffer,
+        offerVersion: 1,
+      },
+      ...oldAcceptances,
+      {
+        turn: ids.length + 1,
+        round: 2,
+        by: counterer,
+        name: counterer,
+        kind: 'offer',
+        decision: 'counter',
+        text: 'Counteroffer.',
+        x: counterOffer,
+        offerVersion: 2,
+      },
+    ];
+
+    const state = getProgressiveStateFromTranscript(transcript, participants);
+
+    expect(state.table?.offerVersion).toBe(2);
+    expect(state.accepts).toEqual([]);
   });
 
   it('accepts older Vendor terms without payment_days', () => {
