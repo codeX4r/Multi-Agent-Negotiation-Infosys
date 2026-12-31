@@ -465,7 +465,7 @@ def _run_configured_negotiation_impl(
         if opening_decision.action != "open" or opening_decision.proposed_terms is None:
             raise RuntimeError(f"Configured opener {opener_id} did not produce an opening offer")
         on_table = opening_decision.proposed_terms
-        opening_message = opening_decision.message
+        opening_message = write_message(opener_profile, "open", on_table)
         opening_reasoning = opening_decision.reasoning_summary
         generation_stats = opener_agent.get_generation_stats()
         logger.info(
@@ -580,7 +580,12 @@ def _run_configured_negotiation_impl(
                     "speaker_id": speaker_id,
                     "decision": "accept",
                     "utility": utility(speaker_profile, on_table, issues),
-                    "message": "I maintain my acceptance of the current offer.",
+                    "message": write_message(
+                        speaker_profile,
+                        "accept",
+                        on_table,
+                        deal_reached=len(approvals) == len(config.parties),
+                    ),
                     "offer": None,
                     "offer_version": offer_version,
                     "accepted_parties": sorted(approvals),
@@ -739,6 +744,23 @@ def _run_configured_negotiation_impl(
                     speaker_id,
                     action,
                     turn_elapsed,
+                )
+
+            if action in ("open", "counter", "accept"):
+                message_terms = (
+                    proposed_terms
+                    if action == "counter"
+                    else on_table
+                )
+                message = write_message(
+                    speaker_profile,
+                    action,
+                    message_terms,
+                    counter_index=counter_index,
+                    deal_reached=(
+                        action == "accept"
+                        and len(approvals | {speaker_id}) == len(config.parties)
+                    ),
                 )
 
             # Handle decision
@@ -1414,6 +1436,7 @@ def _run_negotiation_step_impl(
             profile,
             **opening_kwargs,
         )
+        opening_message = write_message(profile, "open", decision.proposed_terms)
         tu = agent.get_token_usage()
         in_tok = int(tu.get("input", 0) or 0)
         out_tok = int(tu.get("output", 0) or 0)
@@ -1423,7 +1446,7 @@ def _run_negotiation_step_impl(
             "speaker_id": acting_party_id,
             "decision": decision.action,
             "utility": utility(profile, offer, config.issues),
-            "message": decision.message,
+            "message": opening_message,
             "offer": offer.model_dump(exclude_none=True),
             "reasoning": decision.reasoning_summary,
             "deal_reached": False,
@@ -1465,7 +1488,7 @@ def _run_negotiation_step_impl(
         profile,
     )
     action = decision.action
-    offer = decision.proposed_terms if action == "counter" else None
+    offer = decision.proposed_terms if action in ("open", "counter") else None
 
     evaluated_terms = offer if action in ("open", "counter") else table
     turn_utility = utility(profile, evaluated_terms, config.issues) if evaluated_terms else 0.0
@@ -1490,14 +1513,31 @@ def _run_negotiation_step_impl(
     tu = agent.get_token_usage()
     in_tok = int(tu.get("input", 0) or 0)
     out_tok = int(tu.get("output", 0) or 0)
+    message = (
+        write_message(
+            profile,
+            action,
+            evaluated_terms,
+            deal_reached=(
+                action == "accept"
+                and len(approvals | {acting_party_id}) == len(config.parties)
+            ),
+        )
+        if action in ("open", "counter", "accept")
+        else decision.message
+    )
     return {
         "round": current_round,
         "speaker": party.role,
         "speaker_id": acting_party_id,
         "decision": action,
         "utility": turn_utility,
-        "message": decision.message,
-        "offer": offer.model_dump(exclude_none=True) if offer is not None else None,
+        "message": message,
+        "offer": (
+            decision.proposed_terms.model_dump(exclude_none=True)
+            if action == "open" and decision.proposed_terms is not None
+            else offer.model_dump(exclude_none=True) if offer is not None else None
+        ),
         "reasoning": decision.reasoning_summary,
         "deal_reached": action == "accept" and len(approvals | {acting_party_id}) == len(config.parties),
         "token_usage": {

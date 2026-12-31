@@ -90,7 +90,9 @@ def write_message(
         base = tone["accept"] if deal_reached else "I can accept this, if the others agree."
     else:
         base = tone.get(decision, tone["reject"])
-    if terms and decision in ("open", "counter"):
+    if terms and decision == "accept":
+        base += f" Agreed terms: {format_terms(terms)}."
+    elif terms and decision in ("open", "counter"):
         if terms.eng is not None and terms.mkt is not None and terms.ops is not None and terms.timeline is not None:
             base += (
                 f" My offer: Engineering ₹{terms.eng:,.0f}L, Marketing ₹{terms.mkt:,.0f}L, "
@@ -99,14 +101,16 @@ def write_message(
             return base
         if terms.salary is not None:
             base += (
-                f" My offer: ₹{terms.salary:.1f} LPA salary, "
-                f"₹{_format_lakh(terms.bonus)}L joining bonus, "
-                f"{terms.start} weeks, {terms.remote} remote days/week."
+                f" My offer: salary ₹{terms.salary:.1f} LPA, "
+                f"joining bonus ₹{_format_lakh(terms.bonus)}L, "
+                f"start in {terms.start} weeks, {terms.remote} remote days/week."
             )
             return base
         base += (
-            f" My offer: ₹{_format_inr(terms.price)}, {terms.delivery_days} days, "
-            f"{terms.warranty_months} months, payment {terms.payment_days} days after delivery."
+            f" My offer: price ₹{_format_inr(terms.price)}, "
+            f"delivery in {terms.delivery_days} days, "
+            f"warranty {terms.warranty_months} months, "
+            f"payment {terms.payment_days} days after delivery."
         )
     return base
 
@@ -120,12 +124,15 @@ def format_terms(terms: Terms) -> str:
         )
     if "salary" in values:
         return (
-            f"₹{values['salary']:.1f} LPA salary, ₹{_format_lakh(values['bonus'])}L joining bonus, "
-            f"{values['start']} weeks, {values['remote']} remote days/week"
+            f"salary ₹{values['salary']:.1f} LPA, "
+            f"joining bonus ₹{_format_lakh(values['bonus'])}L, "
+            f"start in {values['start']} weeks, {values['remote']} remote days/week"
         )
     if "price" in values:
         return (
-            f"₹{_format_inr(values['price'])}, {values['delivery_days']} days, "
-            f"{values['warranty_months']} months, payment {values['payment_days']} days"
+            f"price ₹{_format_inr(values['price'])}, "
+            f"delivery in {values['delivery_days']} days, "
+            f"warranty {values['warranty_months']} months, "
+            f"payment {values['payment_days']} days"
         )
     return ""

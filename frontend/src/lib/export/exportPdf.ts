@@ -22,6 +22,17 @@ const MARGIN = 15;
 const PAGE_WIDTH = 210; // A4 in mm
 const CONTENT_WIDTH = PAGE_WIDTH - 2 * MARGIN;
 
+function replacePdfCurrencySymbols(value: unknown): unknown {
+  if (typeof value === 'string') return value.replace(/₹/g, 'Rs. ');
+  if (Array.isArray(value)) return value.map(replacePdfCurrencySymbols);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, nestedValue]) => [key, replacePdfCurrencySymbols(nestedValue)]),
+    );
+  }
+  return value;
+}
+
 /** Color palette */
 const COLORS = {
   primary: [11, 16, 32] as [number, number, number],      // #0b1020 (header & table headers)
@@ -43,6 +54,7 @@ const COLORS = {
  * Generate professional PDF report
  */
 export function generatePdfExport(data: ExportData, options: ExportOptions): Blob {
+  const pdfData = replacePdfCurrencySymbols(data) as ExportData;
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -51,55 +63,56 @@ export function generatePdfExport(data: ExportData, options: ExportOptions): Blo
 
   // Set default font
   doc.setFont('helvetica');
+  doc.setCharSpace(0);
 
   let y = MARGIN;
 
   // ============================================================
   // HEADER SECTION
   // ============================================================
-  y = drawHeader(doc, data, y);
+  y = drawHeader(doc, pdfData, y);
 
   // ============================================================
   // NEGOTIATION OVERVIEW
   // ============================================================
-  y = drawNegotiationOverview(doc, data, y);
+  y = drawNegotiationOverview(doc, pdfData, y);
 
   // ============================================================
   // PARTICIPANTS
   // ============================================================
-  y = drawParticipants(doc, data, y);
+  y = drawParticipants(doc, pdfData, y);
 
   // ============================================================
   // FINAL OUTCOME
   // ============================================================
-  y = drawFinalOutcome(doc, data, y);
+  y = drawFinalOutcome(doc, pdfData, y);
 
   // ============================================================
   // ANALYTICS (if available and option enabled)
   // ============================================================
-  if (options.includeAnalytics && data.analytics) {
-    y = drawAnalytics(doc, data, y);
+  if (options.includeAnalytics && pdfData.analytics) {
+    y = drawAnalytics(doc, pdfData, y);
   }
 
   // ============================================================
   // TOKEN USAGE (if available and option enabled)
   // ============================================================
-  if (options.includeTokenUsage && data.tokenUsage) {
-    y = drawTokenUsage(doc, data, y);
+  if (options.includeTokenUsage && pdfData.tokenUsage) {
+    y = drawTokenUsage(doc, pdfData, y);
   }
 
   // ============================================================
   // TRANSCRIPT (if option enabled)
   // ============================================================
-  if (options.includeTranscript && data.transcript.length > 0) {
-    y = drawTranscript(doc, data, y);
+  if (options.includeTranscript && pdfData.transcript.length > 0) {
+    y = drawTranscript(doc, pdfData, y);
   }
 
   // ============================================================
   // OFFERS (if option enabled)
   // ============================================================
-  if (options.includeOffers && data.offers.length > 0) {
-    y = drawOffers(doc, data, y);
+  if (options.includeOffers && pdfData.offers.length > 0) {
+    y = drawOffers(doc, pdfData, y);
   }
 
   // ============================================================
@@ -232,7 +245,6 @@ function drawNegotiationOverview(doc: jsPDF, data: ExportData, y: number): numbe
     { label: 'Negotiation Mode', value: data.metadata.mode.charAt(0).toUpperCase() + data.metadata.mode.slice(1) },
     { label: 'Scenario', value: data.scenario.name },
     { label: 'Climate', value: data.scenario.climate.charAt(0).toUpperCase() + data.scenario.climate.slice(1) },
-    { label: 'Outcome Reason', value: outcome.reason },
   ];
 
   for (let i = 0; i < overviewItems.length; i += 2) {
@@ -270,6 +282,18 @@ function drawNegotiationOverview(doc: jsPDF, data: ExportData, y: number): numbe
     y += rowHeight + 2;
   }
 
+  const reasonLines = doc.splitTextToSize(outcome.reason || 'Not provided', CONTENT_WIDTH);
+  y = checkPageBreak(doc, y, 10 + reasonLines.length * 4.5);
+  doc.setFontSize(8);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(...COLORS.muted);
+  doc.text('Outcome Reason', MARGIN, y);
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(...COLORS.text);
+  doc.text(reasonLines, MARGIN, y + 4);
+  y += 8 + reasonLines.length * 4.5;
+
   y += 4;
   return y;
 }
@@ -278,7 +302,30 @@ function drawNegotiationOverview(doc: jsPDF, data: ExportData, y: number): numbe
  * Draw participants section
  */
 function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
-  y = checkPageBreak(doc, y, 10 + data.agents.length * 18);
+  const transcriptDeadlocks = data.transcript
+    .filter((entry) => entry.kind === 'deadlock')
+    .map((entry) => ({ round: entry.round, message: entry.message }));
+  const deadlockEvents = data.deadlockEvents?.length ? data.deadlockEvents : transcriptDeadlocks;
+  const deadlockLines = deadlockEvents.flatMap((entry) =>
+    doc.splitTextToSize(
+      `Round ${entry.round}: ${entry.message || 'Negotiation reached a deadlock.'}`,
+      CONTENT_WIDTH,
+    ),
+  );
+  const deadlockNoticeHeight = deadlockLines.length ? 9 + deadlockLines.length * 4.5 : 0;
+  y = checkPageBreak(doc, y, deadlockNoticeHeight + 20);
+
+  if (deadlockLines.length) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(...COLORS.danger);
+    doc.text('Deadlock Detected', MARGIN, y);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(...COLORS.text);
+    doc.text(deadlockLines, MARGIN, y + 5);
+    y += deadlockNoticeHeight;
+  }
 
   // Section title
   doc.setFontSize(13);
@@ -304,6 +351,7 @@ function drawParticipants(doc: jsPDF, data: ExportData, y: number): number {
     head: [['#', 'Name', 'Role', 'Personality', 'Skill', 'Human', 'Satisfaction']],
     body: tableData,
     theme: 'striped',
+    styles: { font: 'helvetica' },
     headStyles: {
       fillColor: COLORS.primary,
       textColor: COLORS.headerText,
@@ -386,6 +434,7 @@ function drawFinalOutcome(doc: jsPDF, data: ExportData, y: number): number {
     head: [['Issue', data.outcome.status === 'deal' ? 'Agreed Value' : 'Last Offer', 'Best For']],
     body: termsData,
     theme: 'striped',
+    styles: { font: 'helvetica' },
     headStyles: {
       fillColor: data.outcome.status === 'deal' ? COLORS.success : COLORS.danger,
       textColor: data.outcome.status === 'deal' ? [0, 0, 0] : [255, 255, 255],
@@ -466,6 +515,7 @@ function drawAnalytics(doc: jsPDF, data: ExportData, y: number): number {
       head: [['Issue', 'ZOPA Exists', 'Low', 'High', 'Overlap']],
       body: zopaIssueData,
       theme: 'striped',
+      styles: { font: 'helvetica' },
       headStyles: { fillColor: COLORS.secondary, textColor: [0, 0, 0], fontSize: 8 },
       bodyStyles: { fontSize: 8, textColor: COLORS.text },
       margin: { left: MARGIN, right: MARGIN },
@@ -582,16 +632,26 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
   doc.text('Negotiation Transcript', MARGIN, y);
   y += 8;
 
-  // Table
-  const tableData = data.transcript.map((entry) => [
-    `R${entry.round}`,
-    `T${entry.turn}`,
-    entry.speaker,
-    entry.action?.toUpperCase() || entry.kind.toUpperCase(),
-    truncateText(entry.message, 60),
-    entry.offer ? 'Yes' : 'No',
-    entry.utility !== null ? entry.utility.toFixed(2) : '—',
-  ]);
+  const columnWidths = [12, 12, 24, 16, 82, 14, 20];
+  const cellContentWidths = columnWidths.map((width) => width - 2);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setCharSpace(0);
+
+  const tableData = data.transcript.map((entry) => {
+    const values = [
+      `R${entry.round}`,
+      `T${entry.turn}`,
+      entry.speaker,
+      entry.action?.toUpperCase() || entry.kind.toUpperCase(),
+      entry.message,
+      entry.offer ? 'Yes' : 'No',
+      entry.utility !== null ? entry.utility.toFixed(2) : '—',
+    ];
+    return values.map((value, index) =>
+      doc.splitTextToSize(String(value), cellContentWidths[index]).join('\n'),
+    );
+  });
 
   // @ts-ignore
   autoTable(doc, {
@@ -599,18 +659,44 @@ function drawTranscript(doc: jsPDF, data: ExportData, y: number): number {
     head: [['Round', 'Turn', 'Speaker', 'Action', 'Message', 'Offer?', 'Utility']],
     body: tableData,
     theme: 'striped',
-    headStyles: { fillColor: COLORS.primary, textColor: COLORS.headerText, fontSize: 7 },
-    bodyStyles: { fontSize: 7, textColor: COLORS.text, cellPadding: 2 },
-    alternateRowStyles: { fillColor: [20, 30, 50] },
-    columnStyles: {
-      0: { cellWidth: 14, halign: 'center' },
-      1: { cellWidth: 14, halign: 'center' },
-      2: { cellWidth: 22 },
-      3: { cellWidth: 18, halign: 'center' },
-      4: { cellWidth: 80 },
-      5: { cellWidth: 16, halign: 'center' },
-      6: { cellWidth: 18, halign: 'center' },
+    styles: {
+      font: 'helvetica',
+      fontStyle: 'normal',
+      fontSize: 7,
+      textColor: COLORS.text,
+      lineWidth: 0,
+      cellPadding: { top: 2, right: 1, bottom: 2, left: 1 },
+      overflow: 'linebreak',
+      valign: 'top',
     },
+    headStyles: {
+      fillColor: COLORS.primary,
+      textColor: COLORS.headerText,
+      font: 'helvetica',
+      fontStyle: 'normal',
+      fontSize: 7,
+      halign: 'left',
+      valign: 'middle',
+    },
+    bodyStyles: {
+      font: 'helvetica',
+      fontStyle: 'normal',
+      fontSize: 7,
+      textColor: COLORS.text,
+      overflow: 'linebreak',
+      valign: 'top',
+    },
+    alternateRowStyles: { fillColor: COLORS.altRow },
+    columnStyles: {
+      0: { cellWidth: columnWidths[0], halign: 'center' },
+      1: { cellWidth: columnWidths[1], halign: 'center' },
+      2: { cellWidth: columnWidths[2], halign: 'left' },
+      3: { cellWidth: columnWidths[3], halign: 'center' },
+      4: { cellWidth: columnWidths[4], halign: 'left' },
+      5: { cellWidth: columnWidths[5], halign: 'center' },
+      6: { cellWidth: columnWidths[6], halign: 'center' },
+    },
+    rowPageBreak: 'auto',
     margin: { left: MARGIN, right: MARGIN },
     tableWidth: CONTENT_WIDTH,
     didDrawPage: (pageInfo: { settings: { margin: { top: number } } }) => {
@@ -711,29 +797,21 @@ function checkPageBreak(doc: jsPDF, y: number, neededSpace: number): number {
 }
 
 /**
- * Truncate text for table cells
- */
-function truncateText(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  return text.slice(0, maxLength - 3) + '...';
-}
-
-/**
  * Format issue value for display
  */
 function formatIssueValue(issue: ExportData['scenario']['issues'][0], value: number | undefined): string {
   if (value === undefined || value === null) return 'N/A';
 
   const formatters: Record<string, (v: number) => string> = {
-    inr: (v) => '₹' + Math.round(v).toLocaleString('en-IN'),
+    inr: (v) => 'Rs. ' + Math.round(v).toLocaleString('en-IN'),
     days: (v) => Math.round(v) + ' days',
     net: (v) => 'Net-' + Math.round(v),
     months: (v) => Math.round(v) + ' mo',
-    lpa: (v) => '₹' + (+v).toFixed(1) + ' LPA',
-    lakh: (v) => '₹' + (+v).toFixed(2).replace(/\.00$/, '') + ' L',
+    lpa: (v) => 'Rs. ' + (+v).toFixed(1) + ' LPA',
+    lakh: (v) => 'Rs. ' + (+v).toFixed(2).replace(/\.00$/, '') + ' L',
     weeks: (v) => Math.round(v) + ' wks',
     dpw: (v) => Math.round(v) + ' d/wk',
-    share: (v) => '₹' + Math.round(v) + ' L',
+    share: (v) => 'Rs. ' + Math.round(v) + ' L',
     num: (v) => (Math.round(v * 100) / 100) + '',
   };
 

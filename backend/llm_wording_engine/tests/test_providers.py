@@ -175,12 +175,12 @@ def test_turn_generation_has_sufficient_output_budget_and_json_mode(monkeypatch)
     openai_body = next(body for url, body in bodies if "openai" in url)
     ollama_body = next(body for url, body in bodies if "/api/chat" in url)
 
-    assert gemini_body["generationConfig"]["maxOutputTokens"] == 2048
+    assert gemini_body["generationConfig"]["maxOutputTokens"] == 4096
     assert gemini_body["generationConfig"]["responseMimeType"] == "application/json"
-    assert claude_body["max_tokens"] == 2048
-    assert openai_body["max_completion_tokens"] == 2048
+    assert claude_body["max_tokens"] == 4096
+    assert openai_body["max_completion_tokens"] == 4096
     assert openai_body["response_format"] == {"type": "json_object"}
-    assert ollama_body["options"]["num_predict"] == 2048
+    assert ollama_body["options"]["num_predict"] == 4096
     assert ollama_body["format"] == "json"
     assert [response.finish_reason for response in responses] == [
         "STOP",

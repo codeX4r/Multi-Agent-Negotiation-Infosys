@@ -1,5 +1,6 @@
 import itertools
 import unittest
+from unittest.mock import patch
 from pydantic import ValidationError
 
 from app.engine.evaluation import _beyond_batna, _concede, utility
@@ -145,7 +146,7 @@ class PaymentDaysTests(unittest.TestCase):
             collaborative_result["transcript"],
         )
 
-    def test_walkaway_rejection_does_not_force_a_deadlock_deal(self):
+    def test_walkaway_deadlock_breakdown_does_not_force_a_deal(self):
         config_data = {
             **VENDOR_CONFIG,
             "deadlock_after_stalled_rounds": 2,
@@ -166,19 +167,44 @@ class PaymentDaysTests(unittest.TestCase):
                 "walk_away": fixed_terms,
             })
 
-        result = run_negotiation(
-            "vendor",
-            "aggressive",
-            "collaborative",
-            config=NegotiationConfig.model_validate(config_data),
-        )
+        with patch("app.engine.llm_provider.create_provider", return_value=None):
+            result = run_negotiation(
+                "vendor",
+                "aggressive",
+                "collaborative",
+                config=NegotiationConfig.model_validate(config_data),
+            )
 
         self.assertEqual(result["outcome"], "breakdown")
         self.assertLess(result["rounds"], config_data["rounds_limit"])
-        self.assertEqual(
-            result["outcome_reason"],
-            "Buyer rejected at round 1: offer was unacceptable.",
+        self.assertIn("Breakdown after deadlock detection", result["outcome_reason"])
+        deadlock_event = next(
+            entry for entry in result["transcript"]
+            if entry.get("kind") == "deadlock"
         )
+        self.assertEqual(deadlock_event["deadlock_status"]["stalled_rounds"], 2)
+        self.assertEqual(deadlock_event["deadlock_status"]["threshold"], 2)
+        buyer_turns = [
+            entry for entry in result["transcript"]
+            if entry.get("speaker_id") == "buyer"
+            and entry.get("decision") in ("counter", "accept", "reject")
+        ]
+        self.assertTrue(buyer_turns)
+        self.assertFalse(any(entry["decision"] == "accept" for entry in buyer_turns))
+        self.assertTrue(all(
+            entry["offer"] == {
+                "price": 900000.0,
+                "delivery_days": 20,
+                "warranty_months": 12,
+                "payment_days": 15,
+            }
+            for entry in buyer_turns
+            if entry["decision"] == "counter"
+        ))
+        self.assertFalse(any(
+            entry.get("kind") == "deal" or entry.get("deal_reached") is True
+            for entry in result["transcript"]
+        ))
         self.assertIsNone(result["final_terms"])
 
     def test_sellers_and_buyers_have_payment_targets_and_limits(self):

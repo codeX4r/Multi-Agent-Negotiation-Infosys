@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { getScenario, PERSONALITIES, CLIMATES, BACKDROPS, AUTONOMY, SEAT_COLORS, fmtVal } from '@/engine/scenarios';
 import { computeFrontendAnalytics } from '@/engine/analytics';
-import type { Agent, Scenario, SimulationState } from '@/engine/types';
+import type { Agent, Scenario, SimulationState, TranscriptEntry } from '@/engine/types';
 import {
   buildExportData,
   downloadJsonExport,
@@ -404,7 +404,7 @@ export function OutcomeScreen() {
             {report.turning.slice(0, 5).map((t: any, idx: number) => (
               <div key={idx} className="habit">
                 <span>{t.event ? '⚡' : t.d >= 0 ? '📈' : '📉'}</span>
-                <span><b>R{t.round}, {t.who}</b> {truncateWords(t.text, 110)}</span>
+                <span className="report-turning-text"><b>R{t.round}, {t.who}</b> {t.text}</span>
               </div>
             ))}
 
@@ -612,14 +612,6 @@ function findBestAgentsForIssue(issue: any, report: Report) {
     }
   });
   return best;
-}
-
-function truncateWords(text: string | undefined, maxLen: number): string {
-  if (!text) return '';
-  if (text.length <= maxLen) return text;
-  const sliced = text.slice(0, maxLen);
-  const lastSpace = sliced.lastIndexOf(' ');
-  return `${(lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced).trimEnd()}…`;
 }
 
 function calculateVIssue(agent: any, issueId: string, val: number) {
