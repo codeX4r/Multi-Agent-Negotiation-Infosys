@@ -35,7 +35,7 @@ from app.engine.deadlock import DeadlockDetector
 from app.engine.llm_mediator import (
     MediationProposalError,
     MediatorProviderUnavailableError,
-    generate_mediation,
+    generate_mediation_with_fallback,
 )
 from app.engine.message_intent import (
     MessageIntentClassificationError,
@@ -166,7 +166,7 @@ async def classify_message_intent(req: MessageIntentRequest):
 async def mediate_negotiation(req: MediationRequest):
     """Generate an LLM-backed mediation analysis and validated recommendation."""
     try:
-        return generate_mediation(req)
+        return generate_mediation_with_fallback(req)
     except MediatorProviderUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except MediationProposalError as exc:

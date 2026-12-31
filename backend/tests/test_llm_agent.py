@@ -3,7 +3,13 @@
 import json
 import pytest
 from unittest.mock import Mock
-from app.engine.llm_agent import LLMAgent
+from app.engine.llm_agent import (
+    LLMAgent,
+    _ISSUE_DISPLAY_NAMES,
+    _PRIVATE_REASONING_DETAIL,
+    _REASON_MOTIVE,
+    build_mind_reveal_reasoning,
+)
 from app.schemas.llm_negotiation import LLMAgentConfig, LLMAgentDecision
 from app.models import (
     AgentProfile,
@@ -189,7 +195,7 @@ def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
 
     assert decision.message == "We offer ₹12,50,000 or ₹50."
     assert decision.action == "open"
-    assert "opened" in decision.reasoning_summary.lower()
+    assert _REASON_MOTIVE.search(decision.reasoning_summary)
     assert any(
         factor in decision.reasoning_summary.lower()
         for factor in ("price", "delivery")
@@ -198,7 +204,7 @@ def test_llm_agent_normalizes_foreign_currency_symbols_and_labels():
 
 
 @pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
-@pytest.mark.parametrize("reason_kind", ["generic", "private", "specific"])
+@pytest.mark.parametrize("reason_kind", ["generic", "private", "restated", "specific"])
 def test_mind_reveal_reason_normalizes_without_changing_llm_decision(
     scenario, reason_kind,
 ):
@@ -234,7 +240,8 @@ def test_mind_reveal_reason_normalizes_without_changing_llm_decision(
     reason = {
         "generic": "I made this decision to achieve a good outcome.",
         "private": f"I countered by adjusting {factor} against my hidden target.",
-        "specific": f"I countered by adjusting {factor} in response to the current offer.",
+        "specific": f"I let other terms slide because {factor} is where I need them to move.",
+        "restated": f"I countered by adjusting {factor} in response to the current offer.",
     }[reason_kind]
     response = {
         "action": "counter",
@@ -267,9 +274,10 @@ def test_mind_reveal_reason_normalizes_without_changing_llm_decision(
     if reason_kind == "specific":
         assert decision.reasoning_summary == reason
     else:
-        assert "countered" in decision.reasoning_summary.lower()
+        assert decision.reasoning_summary != reason
+        assert _REASON_MOTIVE.search(decision.reasoning_summary)
         assert any(
-            issue.id.replace("_", " ").lower() in decision.reasoning_summary.lower()
+            _ISSUE_DISPLAY_NAMES.get(issue.id, issue.id) in decision.reasoning_summary.lower()
             for issue in scenario_config.issues
         )
     assert not any(character.isdigit() for character in decision.reasoning_summary)
@@ -1169,3 +1177,27 @@ def test_human_price_range_enforces_correct_finance_and_vendor_responses():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("round_number", range(1, 9))
+@pytest.mark.parametrize("personality", ["aggressive", "collaborative", "risk_averse"])
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_mind_reveal_fallback_explains_a_motive(scenario, personality, round_number):
+    config = build_frontend_config(scenario, "aggressive", "collaborative", 8)
+    parties = [
+        (Terms(**{IssueTermField[key]: value for key, value in party.target.items()}), party.weights)
+        for party in config.parties
+    ]
+    for index, (target, weights) in enumerate(parties):
+        other = parties[(index + 1) % len(parties)][0]
+        for action in ("open", "counter", "accept", "reject", "message"):
+            for proposed, previous in ((target, None), (target, other), (other, target)):
+                reason = build_mind_reveal_reasoning(
+                    action, config.issues, other, proposed, weights,
+                    target=target, previous_offer=previous, personality=personality,
+                    round_number=round_number, max_rounds=8,
+                )
+                assert len(reason) <= 180
+                assert _REASON_MOTIVE.search(reason) or action in ("accept", "reject")
+                assert not _PRIVATE_REASONING_DETAIL.search(reason)
+                assert "I countered" not in reason and "I opened" not in reason

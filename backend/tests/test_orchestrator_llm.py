@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from fastapi import BackgroundTasks
 from fastapi.testclient import TestClient
+from app.engine.llm_agent import _ISSUE_DISPLAY_NAMES, _REASON_MOTIVE
 from app.engine.orchestrator import run_negotiation
 from app.api.routes.negotiation import negotiate_stream
 from app.main import app
@@ -501,7 +502,7 @@ def test_negotiate_step_returns_one_llm_turn():
     with patch("app.engine.llm_provider.create_provider") as mock_create:
         mock_provider = Mock()
         mock_provider.complete.return_value = (
-            '{"action": "counter", "reasoning_summary": "Adjusting the price", '
+            '{"action": "counter", "reasoning_summary": "They need cash quickly, so I pressed on price while I have leverage.", '
             '"message": "We can meet at $1,000,000.", "proposed_terms": '
             '{"price": 1000000, "delivery_days": 20, "warranty_months": 18, '
             '"payment_days": 30}, "concessions": [], "confidence": 0.9}'
@@ -554,7 +555,9 @@ def test_negotiate_step_returns_one_llm_turn():
     }
     assert result["speaker_id"] == "buyer"
     assert result["message"] == "We can meet at ₹10,00,000."
-    assert result["reasoning"] == "Adjusting the price"
+    assert result["reasoning"] == (
+        "They need cash quickly, so I pressed on price while I have leverage."
+    )
     assert mock_provider.complete.call_count == 1
     system_prompt, _ = mock_provider.complete.call_args.args
     assert "price=₹1,250,000" in system_prompt
@@ -1291,13 +1294,10 @@ def test_model_timeout_retries_once_then_uses_fallback(scenario, caplog):
             for private_term in ("batna", "walk-away", "reservation", "reserve")
         )
         assert any(
-            issue.id.replace("_", " ").lower() in lowered
+            _ISSUE_DISPLAY_NAMES.get(issue.id, issue.id) in lowered
             for issue in config.issues
         )
-        if entry["decision"] == "open":
-            assert "opened" in lowered
-        elif entry["decision"] == "counter":
-            assert "countered" in lowered
+        assert _REASON_MOTIVE.search(reason)
 
 
 def test_mediation_threshold_leaves_at_least_one_round_for_responses():

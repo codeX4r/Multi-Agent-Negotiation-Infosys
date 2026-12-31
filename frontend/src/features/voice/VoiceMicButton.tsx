@@ -1,12 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { buildVoiceStreamWsUrl, getVoiceStatus, type VoiceScenario } from './voice-api';
 
 interface VoiceMicButtonProps {
   scenarioId: string;
   currentText?: string;
+  /** Change this value to stop listening and discard anything not yet sent. */
+  resetKey?: number;
   disabled?: boolean;
   onTranscriptChange?: (text: string) => void;
   onTranscript?: (text: string) => void;
@@ -39,6 +41,7 @@ function joinParts(...parts: string[]): string {
 export function VoiceMicButton({
   scenarioId,
   currentText = '',
+  resetKey = 0,
   disabled = false,
   onTranscriptChange,
   onTranscript,
@@ -166,6 +169,17 @@ export function VoiceMicButton({
       finalizeSession(false);
     };
   }, [finalizeSession]);
+
+  // The message was sent: stop listening so late transcripts cannot refill the box.
+  const lastResetKeyRef = useRef(resetKey);
+  useLayoutEffect(() => {
+    if (lastResetKeyRef.current === resetKey) return;
+    lastResetKeyRef.current = resetKey;
+    sessionIdRef.current += 1;
+    finalizedRef.current = '';
+    interimRef.current = '';
+    finalizeSession(false);
+  }, [resetKey, finalizeSession]);
 
   const handleClick = useCallback(async () => {
     if (state === 'finishing') return;

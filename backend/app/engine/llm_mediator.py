@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import math
@@ -9,13 +10,13 @@ import re
 from typing import Any
 
 from app.engine.constraint_validation import stated_constraint_errors
-from app.engine.evaluation import first_issue_beyond_batna
+from app.engine.evaluation import first_issue_beyond_batna, utility
 from app.engine.llm_agent import _parse_json_response
 from app.engine.llm_provider import create_provider
 from app.engine.orchestrator import _party_to_profile
 from app.engine.validation import validate_terms
-from llm_wording_engine.llm_client import reset_call_context, set_call_context
-from app.models import IssueTermField, Terms
+from llm_wording_engine.llm_client import LLMError, reset_call_context, set_call_context
+from app.models import IssueTermField, SumConstraint, Terms
 from app.schemas.negotiation import MediationRequest
 
 logger = logging.getLogger(__name__)
@@ -497,3 +498,93 @@ or counter these exact terms in their next turn."""
         f"The mediator could not produce a feasible recommendation after {max_attempts} attempts: "
         + "; ".join(prior_errors)
     )
+
+
+def _evenly_spaced(values: list[float], limit: int) -> list[float]:
+    if len(values) <= limit:
+        return values
+    last = len(values) - 1
+    return [values[round(index * last / (limit - 1))] for index in range(limit)]
+
+
+def build_rule_based_mediation(request: MediationRequest) -> dict[str, Any]:
+    """Calculate a feasible compromise when the LLM mediator cannot answer.
+
+    Picks the package that leaves the least satisfied party as well off as
+    possible, inside every range, reservation value and stated constraint.
+    Raises MediationProposalError when no package suits everyone.
+    """
+    config = request.config
+    issues = config.issues
+    bounds = _joint_reservation_bounds(config)
+    constraint: SumConstraint | None = config.constraint
+    derived = constraint.derived if constraint is not None else None
+    free_issues = [issue for issue in issues if issue.id != derived]
+
+    options = []
+    for issue in free_issues:
+        steps = int(math.floor((issue.max - issue.min) / issue.step + 1e-8))
+        values = [round(issue.min + index * issue.step, 6) for index in range(steps + 1)]
+        allowed = [
+            value for value in values
+            if bounds[issue.id]["minimum"] - 1e-9 <= value <= bounds[issue.id]["maximum"] + 1e-9
+            and not any(
+                stated_constraint_errors(party.constraints, party.role, issue.id, value)
+                for party in config.parties
+            )
+        ]
+        options.append(_evenly_spaced(allowed, 27 if constraint is not None else 9))
+
+    profiles = [_party_to_profile(party, issues) for party in config.parties]
+    ranked = []
+    for combination in itertools.product(*options):
+        values = {issue.id: value for issue, value in zip(free_issues, combination)}
+        if constraint is not None:
+            values[derived] = constraint.total - sum(values[key] for key in constraint.of)
+        try:
+            terms = Terms(**{IssueTermField[key]: value for key, value in values.items()})
+        except ValueError:
+            continue
+        scores = [utility(profile, terms, issues) for profile in profiles]
+        ranked.append(((min(scores), sum(scores)), terms))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+
+    for _, candidate in ranked:
+        try:
+            terms = _validated_terms(candidate.model_dump(exclude_none=True), request)
+        except ValueError:
+            continue
+        roles = [party.role for party in config.parties]
+        names = f"{', '.join(roles[:-1])} and {roles[-1]}"
+        return {
+            "analysis": (
+                f"{names} have stopped making progress and nobody has accepted the current "
+                "offer. The AI mediator did not reply in time, so this compromise was "
+                "calculated from the terms each side can accept."
+            ),
+            "recommendation_message": (
+                "I recommend a balanced package that every side can work with. Each of you "
+                "gives up something, and it leaves the least satisfied party as well off as possible."
+            ),
+            "reasoning": "Calculated compromise that maximises the lowest satisfaction at the table.",
+            "terms": terms.model_dump(exclude_none=True),
+            "token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+        }
+    raise MediationProposalError("No package satisfies every participant's limits.")
+
+
+def generate_mediation_with_fallback(
+    request: MediationRequest,
+    request_timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Use the LLM mediator, or a calculated compromise if it cannot answer."""
+    try:
+        return generate_mediation(request, request_timeout_seconds=request_timeout_seconds)
+    except (LLMError, MediationProposalError, MediatorProviderUnavailableError) as exc:
+        logger.warning(
+            "[MEDIATOR FALLBACK] Scenario=%s Round=%s Cause=%s; calculating a compromise",
+            request.scenario,
+            request.current_round,
+            exc,
+        )
+        return build_rule_based_mediation(request)

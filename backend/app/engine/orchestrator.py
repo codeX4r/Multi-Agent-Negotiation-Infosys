@@ -33,6 +33,11 @@ from app.engine.evaluation import evaluate_offer, first_issue_beyond_batna, util
 
 logger = logging.getLogger(__name__)
 
+# Real replies often take longer than eight seconds; cutting them off replaced
+# live AI turns with templates and ended negotiations that only needed a mediator.
+AGENT_TIMEOUT_SECONDS = 20
+MEDIATOR_TIMEOUT_SECONDS = 30
+
 _CLIMATE_PRESSURE = {"stable": 0.12, "volatile": 0.32, "crisis": 0.55}
 
 
@@ -158,6 +163,11 @@ def _decide_llm_turn(
                 context.current_offer,
                 terms,
                 profile.weights,
+                target=profile.target,
+                previous_offer=context.previous_offer,
+                personality=profile.personality,
+                round_number=context.round_number,
+                max_rounds=context.max_rounds,
             ),
             message=message,
             proposed_terms=terms,
@@ -303,7 +313,7 @@ def _run_configured_negotiation_impl(
             llm_agents[party.id] = LLMAgent(
                 agent_config,
                 provider,
-                request_timeout_seconds=8,
+                request_timeout_seconds=AGENT_TIMEOUT_SECONDS,
                 issues=issues,
                 constraint=config.constraint,
                 currency=config.currency,
@@ -485,7 +495,7 @@ def _run_configured_negotiation_impl(
         )
         opening_message = write_message(opener_profile, "open", on_table)
         opening_reasoning = build_mind_reveal_reasoning(
-            "open", issues, None, on_table, opener_profile.weights
+            "open", issues, None, on_table, opener_profile.weights, target=opener_profile.target
         )
 
     opening_elapsed = time.perf_counter() - opening_started
@@ -590,6 +600,7 @@ def _run_configured_negotiation_impl(
                         on_table,
                         None,
                         speaker_profile.weights,
+                        reaffirming=True,
                     ),
                     "climate_pressure": climate_pressure,
                     "deadlock_status": {
@@ -707,6 +718,11 @@ def _run_configured_negotiation_impl(
                     on_table,
                     eval_decision.counter_offer,
                     speaker_profile.weights,
+                    target=speaker_profile.target,
+                    previous_offer=last_offer_by_party[speaker_id],
+                    personality=speaker_profile.personality,
+                    round_number=round_no,
+                    max_rounds=effective_round_limit,
                 )
                 proposed_terms = eval_decision.counter_offer
                 turn_utility = eval_decision.utility
@@ -968,12 +984,12 @@ def _run_configured_negotiation_impl(
                 from app.engine.llm_mediator import (
                     MediationProposalError,
                     MediatorProviderUnavailableError,
-                    generate_mediation,
+                    generate_mediation_with_fallback,
                 )
                 from app.schemas.negotiation import MediationRequest
 
                 try:
-                    mediation = generate_mediation(
+                    mediation = generate_mediation_with_fallback(
                         MediationRequest(
                             scenario=scenario,
                             config=config,
@@ -981,7 +997,7 @@ def _run_configured_negotiation_impl(
                             table=on_table.model_dump(exclude_none=True) if on_table else None,
                             transcript_so_far=transcript,
                         ),
-                        request_timeout_seconds=8,
+                        request_timeout_seconds=MEDIATOR_TIMEOUT_SECONDS,
                     )
                 except (
                     LLMError,

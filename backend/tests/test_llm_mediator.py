@@ -636,3 +636,27 @@ def test_mediation_endpoint_returns_reasoned_validated_recommendation(mediation_
     assert response.json()["recommendation_message"].startswith("The vendor gives")
     assert response.json()["terms"]["price"] == 1100000
     assert response.json()["token_usage"]["total_tokens"] == 60
+
+
+@pytest.mark.parametrize("scenario", ["vendor", "job", "budget"])
+def test_calculated_compromise_replaces_a_slow_llm_mediator(scenario):
+    """A mediator timeout must not end a negotiation that has a feasible deal."""
+    from app.engine.llm_mediator import _validated_terms, generate_mediation_with_fallback
+    from app.engine.scenarios import build_frontend_config
+    from llm_wording_engine.llm_client import LLMError
+
+    request = MediationRequest(
+        scenario=scenario,
+        config=build_frontend_config(scenario, "aggressive", "collaborative", 8),
+        current_round=3,
+        table=None,
+        transcript_so_far=[],
+    )
+    with patch(
+        "app.engine.llm_mediator.generate_mediation",
+        side_effect=LLMError("network error or timeout after 30s"),
+    ):
+        result = generate_mediation_with_fallback(request)
+
+    assert _validated_terms(result["terms"], request)
+    assert "timeout" not in result["analysis"]

@@ -85,35 +85,27 @@ _PRIVATE_REASONING_DETAIL = re.compile(
     r"(?:instructions?|objectives?|strategy)\b",
     re.IGNORECASE,
 )
-_REASON_ACTION_PATTERNS = {
-    "open": re.compile(
-        r"\b(?:open(?:ed|ing)?|start(?:ed|ing)?|propos(?:e|ed|ing|al)|anchor(?:ed|ing)?)\b",
-        re.IGNORECASE,
-    ),
-    "counter": re.compile(
-        r"\b(?:counter(?:ed|ing|offer)?|revis(?:e|ed|ing)|adjust(?:ed|ing)|"
-        r"conced(?:e|ed|ing)|mov(?:e|ed|ing))\b",
-        re.IGNORECASE,
-    ),
-    "accept": re.compile(
-        r"\b(?:accept(?:ed|ing)?|agree(?:d|ing)?|approv(?:e|ed|ing)|"
-        r"workable|suitable|works?)\b",
-        re.IGNORECASE,
-    ),
-    "reject": re.compile(
-        r"\b(?:reject(?:ed|ing)?|declin(?:e|ed|ing)|unacceptable|"
-        r"did not meet|does not meet|failed to meet)\b",
-        re.IGNORECASE,
-    ),
-    "message": re.compile(
-        r"\b(?:address(?:ed|ing)?|respond(?:ed|ing)?|answer(?:ed|ing)?|"
-        r"clarif(?:y|ied|ying)|discuss(?:ed|ing)?)\b",
-        re.IGNORECASE,
-    ),
-    "walk": re.compile(
-        r"\b(?:walk(?:ed|ing)? away|leave|left|withdraw(?:ing)?)\b",
-        re.IGNORECASE,
-    ),
+_REASON_MOTIVE = re.compile(
+    r"\b(?:because|since|so|matters?|priorit(?:y|ies)|rather than|risk(?:s|ed|ing|y)?|"
+    r"leverage|outweighs?|worth|afford|in (?:exchange|return)|"
+    r"to (?:protect|avoid|secure|offset|preserve|test|signal|win))\b",
+    re.IGNORECASE,
+)
+# Sentences that only describe the move and never explain it.
+_REASON_RESTATEMENT = re.compile(
+    r"\bin response to the current offer\b|\bunder discussion\b|"
+    r"\bon the table for discussion\b|\bworks across\b|"
+    r"\bwithout changing the offer\b",
+    re.IGNORECASE,
+)
+_ISSUE_DISPLAY_NAMES = {
+    "eng": "engineering",
+    "mkt": "marketing",
+    "ops": "operations",
+    "bonus": "joining bonus",
+    "start": "joining date",
+    "remote": "remote days",
+    "payment": "payment terms",
 }
 _REASONING_FACTOR_ALIASES = {
     "price": ("price", "cost"),
@@ -131,60 +123,164 @@ _REASONING_FACTOR_ALIASES = {
 }
 
 
+def _issue_name(issue: NegotiationIssue) -> str:
+    return _ISSUE_DISPLAY_NAMES.get(issue.id, issue.id.replace("_", " "))
+
+
 def build_mind_reveal_reasoning(
     action: str,
     issues: List[NegotiationIssue],
     current_offer: Optional[Terms],
     proposed_terms: Optional[Terms],
     weights: Optional[Dict[str, float]] = None,
+    *,
+    target: Optional[Terms] = None,
+    previous_offer: Optional[Terms] = None,
+    personality: str = "",
+    round_number: Optional[int] = None,
+    max_rounds: Optional[int] = None,
+    reaffirming: bool = False,
 ) -> str:
-    """Build a concise, factual, action-specific fallback without private values."""
+    """Explain the motive behind a move from the party's own priorities.
+
+    The text says why the move was made, not what it was, and never contains
+    numbers or private limits.
+    """
     action = action.casefold()
     weights = weights or {}
-    terms = proposed_terms if action in ("open", "counter") else current_offer or proposed_terms
-    available = [
-        issue for issue in issues
-        if terms is not None
-        and getattr(terms, IssueTermField[issue.id], None) is not None
-    ]
-    changed = []
-    if action == "counter" and current_offer is not None and proposed_terms is not None:
-        changed = [
-            issue for issue in available
-            if getattr(current_offer, IssueTermField[issue.id], None)
-            != getattr(proposed_terms, IssueTermField[issue.id], None)
-        ]
-    if changed:
-        selected = changed[:2]
-    else:
-        selected = sorted(
-            available,
-            key=lambda issue: weights.get(issue.id, 0),
-            reverse=True,
-        )[:2]
-    factors = [
-        getattr(issue, "label", None) or issue.id.replace("_", " ")
-        for issue in selected
-    ]
-    factor_text = (
-        f"{factors[0]} and {factors[1]}"
-        if len(factors) == 2
-        else factors[0] if factors else "the current terms"
-    )
+    ranked = sorted(
+        (issue for issue in issues if not weights or weights.get(issue.id, 0) > 0),
+        key=lambda issue: weights.get(issue.id, 0),
+        reverse=True,
+    ) or list(issues)
+    if not ranked:
+        return "I made this move to protect what matters most to me."
 
-    if action == "open":
-        return f"I opened by putting {factor_text} on the table for discussion."
+    def gap(terms: Optional[Terms], issue: NegotiationIssue) -> Optional[float]:
+        """Distance from this party's ideal, as a share of the issue range."""
+        field = IssueTermField[issue.id]
+        value, ideal = getattr(terms, field, None), getattr(target, field, None)
+        if value is None or ideal is None:
+            return None
+        return abs(value - ideal) / (issue.max - issue.min)
+
+    top = ranked[0]
+    top_name = _issue_name(top)
+    least_name = _issue_name(ranked[-1]) if len(ranked) > 1 else None
+    late = bool(round_number and max_rounds and round_number >= max_rounds * 0.75)
+
+    def vary(*options: str) -> str:
+        """Change the phrasing between rounds so a long game does not repeat itself."""
+        return options[(round_number or 0) % len(options)]
+
+    if action in ("open", "offer"):
+        if least_name:
+            return (
+                f"I led with a strong position on {top_name} because it matters most to me, "
+                f"which leaves me room to trade on {least_name} later."
+            )
+        return f"I led with a strong position on {top_name} because it matters most to me."
+
     if action == "counter":
-        if changed:
-            return f"I countered by revising {factor_text} in response to the current offer."
-        return f"I countered to keep {factor_text} under discussion against the current offer."
+        wanted, given = [], []
+        for issue in ranked:
+            now, then, before = (
+                gap(current_offer, issue), gap(proposed_terms, issue), gap(previous_offer, issue)
+            )
+            if now is not None and then is not None and then < now - 1e-9:
+                wanted.append(issue)
+            if before is not None and then is not None and then > before + 1e-9:
+                given.append(issue)
+        given_only = [issue for issue in given if issue not in wanted]
+        if wanted:
+            name = _issue_name(wanted[0])
+            lead = (
+                vary(
+                    f"{name.capitalize()} matters most to me and the current offer falls short on it",
+                    f"I cannot afford to lose on {name} and this offer is not there yet",
+                    f"My priority is still {name} and they have not moved far enough on it",
+                )
+                if wanted[0].id == top.id
+                else f"I still need more on {name}"
+            )
+            if given_only:
+                chip = _issue_name(given_only[-1])
+                return f"{lead}, so I " + vary(
+                    f"gave ground on {chip} to win movement there.",
+                    f"used {chip} as a bargaining chip.",
+                    f"traded away some {chip}, which costs me less.",
+                )
+            if given:
+                return f"{lead}, so I " + vary(
+                    "softened my last ask to keep them talking",
+                    "eased my last ask to avoid a stalemate",
+                    "moved a little to show I still want a deal",
+                ) + (" while time is short." if late else ".")
+            if late:
+                return f"{lead}, so I pressed the point before time runs out."
+            style = {
+                "aggressive": "so I held firm to test whether they would move first",
+                "risk_averse": "so I stayed cautious rather than lock in weak terms",
+            }.get(personality, "so I asked for movement there and kept the door open")
+            return f"{lead}, {style}."
+        if given:
+            eased = _issue_name(given[-1])
+            return vary(
+                f"I could afford to ease off on {eased} because closing the deal matters more "
+                "to me than winning every point.",
+                f"The offer is close enough on {top_name}, so I used {eased} to nudge them over the line.",
+                f"Holding out on {eased} would risk the whole deal, and it matters less to me.",
+            )
+        return (
+            f"I kept the focus on {top_name} because it matters most to me "
+            "and I am not ready to trade it."
+        )
+
     if action == "accept":
-        return f"I accepted because the current package works across {factor_text}."
-    if action == "walk":
-        return f"I walked away because the available package did not meet my needs on {factor_text}."
-    if action in ("reject", "breakdown"):
-        return f"I rejected because the current package did not meet my needs on {factor_text}."
-    return f"I addressed the current point on {factor_text} without changing the offer."
+        if reaffirming:
+            return (
+                f"Nothing has changed and the offer still covers {top_name}, "
+                "so reopening it would only put the deal at risk."
+            )
+        scored = [(issue, gap(current_offer, issue)) for issue in ranked]
+        scored = [(issue, value) for issue, value in scored if value is not None]
+        weakest = max(scored, key=lambda item: item[1])[0] if scored else None
+        closing = "with little time left, " if late else ""
+        if weakest is not None and weakest.id == top.id and len(scored) > 1:
+            best = min(scored, key=lambda item: item[1])[0]
+            return (
+                f"I wanted more on {top_name}, but {closing}the gains on {_issue_name(best)} "
+                "make this worth more than risking no deal."
+            )
+        if weakest is not None and weakest.id != top.id:
+            return (
+                f"It gives me enough on {top_name}, my top priority, so {closing}"
+                + vary(
+                    f"I would not risk the deal over {_issue_name(weakest)}.",
+                    f"I can live with less on {_issue_name(weakest)}.",
+                )
+            )
+        return (
+            f"It gives me enough on {top_name}, my top priority, "
+            "so pushing further would only risk the deal."
+        )
+
+    if action in ("reject", "breakdown", "walk"):
+        scored = [(issue, gap(current_offer, issue)) for issue in ranked]
+        scored = [
+            (issue, value * (weights.get(issue.id, 0) or 1))
+            for issue, value in scored if value is not None
+        ]
+        worst = _issue_name(max(scored, key=lambda item: item[1])[0]) if scored else top_name
+        return (
+            f"The offer falls too far short on {worst}, "
+            "so agreeing would cost me more than having no deal."
+        )
+
+    return (
+        f"I wanted to settle the point raised before moving, because {top_name} "
+        "matters most to me."
+    )
 
 
 def _reasoning_factor_aliases(issues: List[NegotiationIssue]) -> tuple[str, ...]:
@@ -196,20 +292,32 @@ def _reasoning_factor_aliases(issues: List[NegotiationIssue]) -> tuple[str, ...]
     return tuple(alias for alias in aliases if alias)
 
 
+def _repeats_message(reason: str, message: str) -> bool:
+    """True when the reason mostly reuses the words of the public message."""
+    def words(text: str) -> set[str]:
+        return {word for word in re.findall(r"[a-z]+", text.casefold()) if len(word) > 3}
+
+    reason_words = words(reason)
+    return len(reason_words) >= 4 and (
+        len(reason_words & words(message)) / len(reason_words) >= 0.7
+    )
+
+
 def _reasoning_is_specific(
     reason: str,
     action: str,
     issues: List[NegotiationIssue],
-    current_offer: Optional[Terms],
-    proposed_terms: Optional[Terms],
+    message: str = "",
 ) -> bool:
+    """Accept only a private motive tied to an issue, not a restated move."""
     first_sentence = re.split(r"(?<=[.!?])\s+", reason.strip())[0]
     if not first_sentence or len(reason.strip()) > 180:
         return False
     if _PRIVATE_REASONING_DETAIL.search(reason):
         return False
-    action_pattern = _REASON_ACTION_PATTERNS.get(action)
-    if action_pattern is None or not action_pattern.search(first_sentence):
+    if not _REASON_MOTIVE.search(first_sentence) or _REASON_RESTATEMENT.search(first_sentence):
+        return False
+    if _repeats_message(first_sentence, message):
         return False
     if action == "accept" and _FIRST_PERSON_REJECTION.search(first_sentence):
         return False
@@ -219,28 +327,9 @@ def _reasoning_is_specific(
                 first_sentence[max(0, match.start() - 30):match.start()]
             ):
                 return False
-    relevant_issues = issues
-    if action == "counter" and current_offer is not None and proposed_terms is not None:
-        relevant_issues = [
-            issue for issue in issues
-            if getattr(current_offer, IssueTermField[issue.id], None)
-            != getattr(proposed_terms, IssueTermField[issue.id], None)
-        ]
-        if not relevant_issues:
-            return False
-    elif action == "open" and proposed_terms is not None:
-        relevant_issues = [
-            issue for issue in issues
-            if getattr(proposed_terms, IssueTermField[issue.id], None) is not None
-        ]
-    elif action in ("accept", "reject") and current_offer is not None:
-        relevant_issues = [
-            issue for issue in issues
-            if getattr(current_offer, IssueTermField[issue.id], None) is not None
-        ]
     return any(
         re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", first_sentence, re.IGNORECASE)
-        for alias in _reasoning_factor_aliases(relevant_issues)
+        for alias in _reasoning_factor_aliases(issues)
     )
 
 
@@ -435,7 +524,7 @@ DECISION REQUIRED: Choose ONE action:
 RESPOND WITH VALID JSON ONLY. Give one short, specific, number-free reason for your decision and a clear public response:
 {{
   "action": "{action_options}",
-  "reasoning_summary": "one concise, specific Why sentence explaining your decision",
+  "reasoning_summary": "one sentence giving the private motive behind this move, not a summary of it",
   "message": "one or two short public sentences",
   "proposed_terms": {{"price": 1200000, "delivery_days": 30, ...}} or null
 }}
@@ -884,7 +973,14 @@ class LLMAgent:
             "and no more than 280 characters. Include a separate, specific reasoning_summary "
             "of at most 180 characters. Mind Reveal may show the reasoning_summary publicly "
             "beside your message, so do not include numbers, currency, BATNA, or reservation "
-            "values in it. The "
+            "values in it. "
+            "The reasoning_summary must reveal WHY you made this move: the priority you are "
+            "protecting, what you were willing to trade for it, how you read the other side, or "
+            "the pressure you feel. Name the issue it concerns. It must add something the public "
+            "message does not say: never restate, paraphrase or list the terms or the action. "
+            "Bad: 'I countered by adjusting the price and delivery.' "
+            "Good style (write your own, do not copy): 'They keep dodging warranty, so I "
+            "eased off on delivery to see if it buys me movement there.' The "
             "public message must never reveal your private target, reservation/BATNA value, or "
             "hard constraint, including as a range or paraphrase. Only state numeric terms that "
             "are already in the current offer or your proposed_terms."
@@ -987,8 +1083,7 @@ class LLMAgent:
             reasoning,
             decision.action,
             issues,
-            context.current_offer,
-            decision.proposed_terms,
+            decision.message,
         ):
             first_sentence = re.split(r"(?<=[.!?])\s+", reasoning)[0]
             return decision.model_copy(update={"reasoning_summary": first_sentence})
@@ -1011,6 +1106,11 @@ class LLMAgent:
                 context.current_offer,
                 decision.proposed_terms,
                 self.config.weights,
+                target=self.config.target,
+                previous_offer=context.previous_offer,
+                personality=self.config.personality,
+                round_number=context.round_number,
+                max_rounds=context.max_rounds,
             )
         })
 

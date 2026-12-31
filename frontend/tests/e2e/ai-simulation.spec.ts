@@ -270,7 +270,7 @@ test.describe('AI-AI Simulation Mode - End-to-End', () => {
       'Why: I accepted because the package meets my engineering and timeline priorities.',
     );
     await expect(whyLines.nth(4)).toContainText(
-      'Why: I accepted because the current package works across engineering and marketing.',
+      /Why: It gives me enough on \w+, my top priority, so pushing further would only risk the deal\./,
     );
     await expect(whyLines.nth(5)).toContainText(
       'Why: I accepted because the package supports operations and timeline.',

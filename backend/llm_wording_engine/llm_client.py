@@ -56,6 +56,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class _RetryableRateLimit(LLMError):
+    """A rate limit that has been waited out and may be retried once."""
+
+
 _LOG = None
 
 
@@ -92,6 +96,74 @@ def load_dotenv(path: Optional[str] = None) -> None:
                 os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
+class _RequestPacer:
+    """Spread requests out so a per-minute quota is never exceeded.
+
+    Allows a short burst, then one request at a steady pace. In any 60 seconds it
+    lets through at most ``per_minute`` requests.
+    """
+
+    BURST = 4
+
+    def __init__(self, per_minute: int, clock=time.monotonic, sleep=time.sleep):
+        self.per_minute = per_minute
+        self.burst = max(1, min(self.BURST, per_minute // 3))
+        self.interval = 60.0 / max(1, per_minute - self.burst)
+        self._clock, self._sleep = clock, sleep
+        self._tokens = float(self.burst)
+        self._updated = clock()
+        self._lock = threading.Lock()
+
+    def wait(self) -> float:
+        """Block until a request may be sent; return the seconds waited."""
+        with self._lock:
+            now = self._clock()
+            self._tokens = min(
+                float(self.burst), self._tokens + (now - self._updated) / self.interval
+            )
+            self._updated = now
+            self._tokens -= 1
+            delay = max(0.0, -self._tokens * self.interval)
+        if delay > 0:
+            self._sleep(delay)
+        return delay
+
+
+_GEMINI_HOST = "generativelanguage.googleapis.com"
+_RATE_LIMIT_WAIT_SECONDS = 20
+_pacer: Optional[_RequestPacer] = None
+_pacer_lock = threading.Lock()
+
+
+def _pace(url: str) -> None:
+    """Respect the Gemini free-tier limit. Set GEMINI_RPM=0 for a paid key."""
+    global _pacer
+    if _GEMINI_HOST not in url:
+        return
+    try:
+        per_minute = int(os.environ.get("GEMINI_RPM", "") or 14)
+    except ValueError:
+        per_minute = 14
+    if per_minute <= 0:
+        return
+    with _pacer_lock:
+        if _pacer is None or _pacer.per_minute != per_minute:
+            _pacer = _RequestPacer(per_minute)
+        pacer = _pacer
+    waited = pacer.wait()
+    if waited:
+        logger.info("[GEMINI PACING] Waited %.1fs to stay within %d requests/minute", waited, per_minute)
+
+
+def _wait_out_rate_limit(url: str, code: int, attempt: int, attempts: int) -> bool:
+    """Callers that forbid retries still get one after a Gemini rate limit."""
+    if code != 429 or _GEMINI_HOST not in url or attempts > 1 or attempt > 1:
+        return False
+    logger.warning("[GEMINI RATE LIMIT] Waiting %ss before one retry", _RATE_LIMIT_WAIT_SECONDS)
+    time.sleep(_RATE_LIMIT_WAIT_SECONDS)
+    return True
+
+
 def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int = 3) -> dict:
     call_context = _CALL_CONTEXT.get() or {}
     request_timeout = call_context.get("request_timeout_seconds")
@@ -102,7 +174,10 @@ def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int 
         attempts = min(attempts, transport_attempts)
     data = json.dumps(body).encode("utf-8")
     last = None
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, max(attempts, 2) + 1):
+        if attempt > attempts and not isinstance(last, _RetryableRateLimit):
+            break
+        _pace(url)
         req = urllib.request.Request(url, data=data, method="POST",
                                      headers={"Content-Type": "application/json", **headers})
         try:
@@ -111,6 +186,9 @@ def _post(url: str, body: dict, headers: dict, timeout: int = 45, attempts: int 
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:400]
             last = LLMError(f"HTTP {e.code}: {detail}")
+            if _wait_out_rate_limit(url, e.code, attempt, attempts):
+                last = _RetryableRateLimit(str(last))
+                continue
             if e.code in (429, 500, 502, 503, 529) and attempt < attempts:   # rate limit / overloaded
                 wait = 15 * attempt if e.code == 429 else 3 * attempt
                 _log(f"HTTP {e.code} ({'rate limit' if e.code == 429 else 'server busy'}), retry {attempt}/{attempts - 1} in {wait}s")
@@ -135,7 +213,10 @@ def _open_stream(url: str, body: dict, headers: dict, timeout: int = 45, attempt
         attempts = min(attempts, transport_attempts)
     data = json.dumps(body).encode("utf-8")
     last = None
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, max(attempts, 2) + 1):
+        if attempt > attempts and not isinstance(last, _RetryableRateLimit):
+            break
+        _pace(url)
         req = urllib.request.Request(
             url,
             data=data,
@@ -147,6 +228,9 @@ def _open_stream(url: str, body: dict, headers: dict, timeout: int = 45, attempt
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:400]
             last = LLMError(f"HTTP {exc.code}: {detail}")
+            if _wait_out_rate_limit(url, exc.code, attempt, attempts):
+                last = _RetryableRateLimit(str(last))
+                continue
             if exc.code in (429, 500, 502, 503, 529) and attempt < attempts:
                 wait = 15 * attempt if exc.code == 429 else 3 * attempt
                 _log(f"HTTP {exc.code} while streaming, retry {attempt}/{attempts - 1} in {wait}s")

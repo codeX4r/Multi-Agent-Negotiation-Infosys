@@ -1197,9 +1197,11 @@ export class NegotiationEngine {
     updateEmotions(S, agent, tone, this.scenario!);
     this.recordUtility();
 
-    // Check for deal
+    // Check for deal. In Practice mode whoever made the offer on the table has
+    // already agreed to it, so only the other participants need to accept.
     if (S.table) {
-      if (S.agents.every(party => S.accepts.includes(party.id))) {
+      const proposerId = this.config!.mode === 'practice' ? S.table.by : null;
+      if (S.agents.every(party => party.id === proposerId || S.accepts.includes(party.id))) {
         this.snapshot();
         this.end('deal', 'All parties accepted');
         return;

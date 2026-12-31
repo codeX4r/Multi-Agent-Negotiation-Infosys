@@ -898,7 +898,7 @@ export function useSimulation() {
       } catch (error) {
         if (!(error instanceof BackendUnavailableError)) throw error;
 
-        ui.showToast('FastAPI is unavailable. Continuing with the local simulation.');
+        ui.showToast('The backend is not running, so this is an offline game without live AI. Start the backend and begin a new session for AI agents.');
         setBackendPhase('Running local simulation…');
         clearPendingTurn();
         session.setTranscript([]);
@@ -944,6 +944,9 @@ export function useSimulation() {
             }
           }
           if (!stepped || !nextState || nextState.status !== 'running') break;
+          // Without a network round trip the whole game would finish in about a second.
+          const speed = useUIStore.getState().simulationSpeed || 1;
+          await new Promise((resolve) => setTimeout(resolve, Math.max(400, 1800 / speed)));
         }
         return;
       }

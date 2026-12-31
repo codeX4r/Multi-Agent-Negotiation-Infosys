@@ -645,6 +645,11 @@ export function ArenaScreen() {
 
   const msgInputRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
+  const [voiceResetKey, setVoiceResetKey] = useState(0);
+  const clearDraft = useCallback(() => {
+    setDraft('');
+    setVoiceResetKey((key) => key + 1);
+  }, []);
   const lastHumanEmotion = human && latest.get(human.id)?.emotion;
   const preview = useMemo(() => {
     if (!myTurn || !draft.trim()) return;
@@ -708,7 +713,7 @@ export function ArenaScreen() {
       showToast('The offer was adjusted to meet the scenario constraints. Review it and send again.');
       return;
     }
-    setDraft('');
+    clearDraft();
     setShowOfferForm(false);
     setOfferFormValues({});
     if (
@@ -717,7 +722,7 @@ export function ArenaScreen() {
     ) {
       await runLoop(true);
     }
-  }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop]);
+  }, [draft, showOfferForm, offerFormValues, myTurn, sendMessage, showToast, runLoop, clearDraft]);
 
   const handleAccept = useCallback(async () => {
     if (!myTurn) return;
@@ -726,11 +731,11 @@ export function ArenaScreen() {
       showToast(result.err);
       return;
     }
-    setDraft('');
+    clearDraft();
     if (useSessionStore.getState().engineState?.status === 'running') {
       await runLoop(true);
     }
-  }, [draft, myTurn, acceptOffer, showToast, runLoop]);
+  }, [draft, myTurn, acceptOffer, showToast, runLoop, clearDraft]);
 
   const handleWalkAway = useCallback(async () => {
     if (!myTurn) return;
@@ -739,8 +744,8 @@ export function ArenaScreen() {
       showToast(result.err);
       return;
     }
-    setDraft('');
-  }, [draft, myTurn, walkAway, showToast]);
+    clearDraft();
+  }, [draft, myTurn, walkAway, showToast, clearDraft]);
 
   const handleMakeOffer = useCallback(() => {
     if (!human || !scenario) return;
@@ -1117,6 +1122,7 @@ export function ArenaScreen() {
                   onSpeakingChange={setMicSpeaking}
                   scenarioId={scenario.id}
                   currentText={draft}
+                  resetKey={voiceResetKey}
                   disabled={!myTurn}
                   onTranscriptChange={(nextText) => {
                     const el = msgInputRef.current;
@@ -1381,7 +1387,7 @@ const TranscriptMsg = memo(function TranscriptMsg({
   const isDeal = entry.kind === 'deal';
   const isBreakdown = entry.kind === 'breakdown';
   const why = agent && showMindReveal
-    ? safeWhy(entry.rationale, entry.decision ?? entry.kind, scenario)
+    ? safeWhy(entry.rationale, entry.decision ?? entry.kind, scenario, agent)
     : null;
   let className = 'msg';
   if (isMe) className += ' me';
@@ -1482,20 +1488,15 @@ function safeWhy(
   reason: string | undefined,
   action: string,
   scenario: Scenario | null,
+  agent: Agent,
 ): string {
   const text = reason?.trim();
   const privateDetail =
     /[\d₹$€£¥]|\b(?:batna|walk[\s-]?away|reserve|reservation|reserved|lakh|crore|lpa|rupees?|inr|thousand|million|billion|dozen|half|quarter|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b|\b(?:my|our)\s+(?:private\s+|hidden\s+)?target\b|\b(?:system prompt|chain of thought|(?:private|internal|confidential|hidden)\s+(?:instructions?|objectives?|strategy))\b/i;
   const firstSentence = text?.split(/(?<=[.!?])\s+/)[0].trim();
-  const actionPatterns: Record<string, RegExp> = {
-    open: /\b(?:open(?:ed|ing)?|start(?:ed|ing)?|propos(?:e|ed|ing|al)|anchor(?:ed|ing)?)\b/i,
-    counter: /\b(?:counter(?:ed|ing|offer)?|revis(?:e|ed|ing)|adjust(?:ed|ing)|conced(?:e|ed|ing)|mov(?:e|ed|ing))\b/i,
-    accept: /\b(?:accept(?:ed|ing)?|agree(?:d|ing)?|approv(?:e|ed|ing)|workable|suitable|works?)\b/i,
-    reject: /\b(?:reject(?:ed|ing)?|declin(?:e|ed|ing)|unacceptable|did not meet|does not meet|failed to meet)\b/i,
-    message: /\b(?:address(?:ed|ing)?|respond(?:ed|ing)?|answer(?:ed|ing)?|clarif(?:y|ied|ying)|discuss(?:ed|ing)?)\b/i,
-    walk: /\b(?:walk(?:ed|ing)? away|leave|left|withdraw(?:ing)?)\b/i,
-    offer: /\b(?:open(?:ed|ing)?|propos(?:e|ed|ing|al))\b/i,
-  };
+  // Descriptions of the move itself. Mind Reveal should explain the motive instead.
+  const restatesMove =
+    /\b(?:in response to the current offer|under discussion|on the table for discussion|works across|without changing the offer)\b/i;
   const factorTerms = (scenario?.issues ?? []).flatMap((issue) => [
     issue.label,
     issue.id.replace(/_/g, ' '),
@@ -1505,7 +1506,6 @@ function safeWhy(
     const escaped = factor.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return escaped && new RegExp(`(^|[^\\w])${escaped}($|[^\\w])`, 'i').test(value);
   });
-  const pattern = actionPatterns[action];
   const contradictory =
     (action === 'accept' && /\b(?:reject|decline|cannot accept|won't accept|not acceptable)\b/i.test(firstSentence ?? '')) ||
     (action !== 'accept' && /\b(?:i|we)\s+(?:accept|agree|approve)(?:ed|s|d)?\b/i.test(firstSentence ?? ''));
@@ -1513,31 +1513,26 @@ function safeWhy(
     firstSentence &&
     firstSentence.length <= 180 &&
     !privateDetail.test(text ?? '') &&
-    pattern?.test(firstSentence) &&
+    !restatesMove.test(firstSentence) &&
     !contradictory &&
     hasFactor(firstSentence)
   ) {
     return firstSentence;
   }
 
-  const factors = (scenario?.issues ?? []).slice(0, 2).map((issue) => issue.label.toLowerCase());
-  const factorText = factors.length > 1
-    ? `${factors[0]} and ${factors[1]}`
-    : factors[0] ?? 'the current terms';
+  const top = [...(scenario?.issues ?? [])]
+    .sort((a, b) => (agent.w[b.id] ?? 0) - (agent.w[a.id] ?? 0))[0]?.label.toLowerCase() ?? 'the main terms';
   if (action === 'open' || action === 'offer') {
-    return `I opened by putting ${factorText} on the table for discussion.`;
+    return `I led with a strong position on ${top} because it matters most to me.`;
   }
   if (action === 'counter') {
-    return `I countered to keep ${factorText} under discussion against the current offer.`;
+    return `I kept the focus on ${top} because it matters most to me and I am not ready to trade it.`;
   }
   if (action === 'accept') {
-    return `I accepted because the current package works across ${factorText}.`;
+    return `It gives me enough on ${top}, my top priority, so pushing further would only risk the deal.`;
   }
-  if (action === 'walk') {
-    return `I walked away because the available package did not meet my needs on ${factorText}.`;
+  if (action === 'walk' || action === 'reject') {
+    return `The offer falls too far short on ${top}, so agreeing would cost me more than having no deal.`;
   }
-  if (action === 'reject') {
-    return `I rejected because the current package did not meet my needs on ${factorText}.`;
-  }
-  return `I addressed the current point on ${factorText} without changing the offer.`;
+  return `I wanted to settle the point raised before moving, because ${top} matters most to me.`;
 }
