@@ -11,4 +11,4 @@ test-results/
 Replay-Lab-Guide.pdf
 .agents
 AGENT.md
-skills-lock.json
+/skills-lock.json
