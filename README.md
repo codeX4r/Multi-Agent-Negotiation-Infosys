@@ -4,11 +4,9 @@ Multi-Agent Negotiation Arena is an AI-powered negotiation training and
 simulation platform. It supports AI-versus-AI simulation and human-versus-AI
 practice across vendor pricing, job offer, and project budget scenarios.
 
-<div align="center">
-  <video src="docs/NegotiationArena.mp4" width="100%" controls autoplay muted loop>
-    Your browser does not support the video tag.
-  </video>
-</div>
+
+https://github.com/user-attachments/assets/732aa8b5-ac43-4710-8af4-4d85dc886c0c
+
 
 <table align="center">
   <tr>
