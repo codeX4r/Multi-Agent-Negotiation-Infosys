@@ -1,0 +1,59 @@
+name: Bug report
+description: Report a reproducible problem in the frontend, backend, or documentation.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, search existing issues for a similar report.
+        Do not include API keys, credentials, private negotiation data, or other secrets.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Where did you encounter the problem?
+      options:
+        - Frontend
+        - Backend API
+        - Negotiation engine or LLM integration
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected to happen.
+      placeholder: Include the expected and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: List the steps or inputs needed to reproduce the problem.
+      placeholder: |
+        1. Start ...
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include relevant OS, browser, Python, or Node.js versions.
+      placeholder: e.g. Windows 11, Chrome, Node.js 20
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Add sanitized error messages or screenshots. Remove secrets and personal data.
+      render: text
+    validations:
+      required: false

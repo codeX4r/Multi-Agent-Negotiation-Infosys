@@ -1,0 +1,45 @@
+name: Feature request
+description: Suggest an improvement to negotiation practice, simulation, or project tooling.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting, search existing issues for a similar suggestion.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the project would this improve?
+      options:
+        - Frontend experience
+        - Backend API
+        - Negotiation engine or scenarios
+        - LLM integration
+        - Documentation or developer tooling
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What need or difficulty would this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or outcome you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any alternative approaches or additional context?
+    validations:
+      required: false
