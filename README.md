@@ -4,28 +4,13 @@ Multi-Agent Negotiation Arena is an AI-powered negotiation training and
 simulation platform. It supports AI-versus-AI simulation and human-versus-AI
 practice across vendor pricing, job offer, and project budget scenarios.
 
-The repository contains a Next.js frontend and a FastAPI backend. Agents use
-personas, goals, constraints, and personality traits to create offers,
-evaluate concessions, detect deadlocks, and generate negotiation outcomes.
+<div align="center">
+  <video src="docs/NegotiationArena.mp4" width="100%" controls autoplay muted loop>
+    Your browser does not support the video tag.
+  </video>
+</div>
 
-## Features
-
-- **Simulation Mode:** Observe autonomous AI agents negotiate
-- **Practice Mode:** Participate as a human negotiator against AI agents
-- **Three scenarios:** Vendor pricing, job offer, and project budget
-- **Negotiation engine:** Turn orchestration, offer evaluation, concessions,
-  utility scoring, mediation, and deadlock detection
-- **LLM providers:** Gemini, Anthropic Claude, OpenAI, or local Ollama
-- **Offline fallback:** Template-based wording when no LLM provider is available
-- **Session management:** Create, retrieve, update, summarize, and delete sessions
-- **Optional persistence:** MongoDB session storage through Motor
-- **Voice support:** Speech transcription and text-to-speech through the API
-- **Outcome reporting:** Final terms, satisfaction scores, transcript, exports,
-  analytics, and replay
-
-## Screenshots
-
-<table>
+<table align="center">
   <tr>
     <td align="center"><strong>Home screen</strong><br><img src="docs/screenshots/home-screen.png" alt="Negotiation Arena home screen" width="100%"></td>
     <td align="center"><strong>Mode selection</strong><br><img src="docs/screenshots/mode-selection.png" alt="Simulation and practice mode selection" width="100%"></td>
@@ -38,16 +23,17 @@ evaluate concessions, detect deadlocks, and generate negotiation outcomes.
 
 ## Technology Stack
 
-| Area | Technology |
-|---|---|
-| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS 4 |
-| Frontend state | Zustand |
-| Frontend forms | React Hook Form and Zod |
-| Frontend testing | Vitest and Playwright |
-| Backend | Python, FastAPI, Pydantic |
-| Database | MongoDB with Motor |
-| LLM providers | Gemini, Anthropic, OpenAI, Ollama |
-| Voice | Deepgram integration |
+<table align="center">
+  <tr><th>Area</th><th>Technology</th></tr>
+  <tr><td>Frontend</td><td>Next.js 15, React 19, TypeScript, Tailwind CSS 4</td></tr>
+  <tr><td>Frontend state</td><td>Zustand</td></tr>
+  <tr><td>Frontend forms</td><td>React Hook Form and Zod</td></tr>
+  <tr><td>Frontend testing</td><td>Vitest and Playwright</td></tr>
+  <tr><td>Backend</td><td>Python, FastAPI, Pydantic</td></tr>
+  <tr><td>Database</td><td>MongoDB with Motor</td></tr>
+  <tr><td>LLM providers</td><td>Gemini, Anthropic, OpenAI, Ollama</td></tr>
+  <tr><td>Voice</td><td>Deepgram integration</td></tr>
+</table>
 
 ## Repository Structure
 
@@ -140,26 +126,6 @@ DEEPGRAM_LANGUAGE=en-IN
 CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 ```
 
-The negotiation engine can run without an external LLM provider. Without a
-configured provider, the wording engine uses template-based responses.
-
-## API Overview
-
-The FastAPI routes are available below `/api/v1`.
-
-| Area | Description |
-|---|---|
-| `/health` | Backend health status |
-| `/negotiate/run` | Run a complete negotiation |
-| `/negotiate/run/stream` | Stream negotiation progress |
-| `/negotiate/step` | Run a single negotiation turn |
-| `/negotiate/analyze` | Analyze negotiation state |
-| `/negotiate/mediate` | Mediate a negotiation |
-| `/negotiate/wording` | Generate or evaluate agent wording |
-| `/sessions` | Session create, read, update, list, and delete operations |
-| `/voice` | Voice transcription, speech synthesis, and streaming |
-
-The interactive API contract is available at `/docs`.
 
 ## Negotiation Scenarios
 
@@ -209,15 +175,7 @@ npm run build
 
 - [Complete documentation index](docs/README.md)
 - [Project report](docs/PROJECT_REPORT.md)
-- [Installation guide](docs/INSTALLATION.md)
-- [Configuration guide](docs/CONFIGURATION.md)
-- [User guide](docs/USER_GUIDE.md)
-- [System architecture](docs/SYSTEM_ARCHITECTURE.md)
-- [API contract](docs/API_CONTRACT.md)
-- [Testing guide](docs/TESTING.md)
-- [Security notes](docs/SECURITY.md)
-- [Backend documentation](backend/README.md)
-- [Frontend documentation](frontend/README.md)
+
 
 ## License
 
